@@ -5298,6 +5298,12 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
             case NI_System_Math_ReciprocalEstimate:
             case NI_System_Math_ReciprocalSqrtEstimate:
             {
+#ifdef TARGET_INTERP
+                if (!mustExpand)
+                {
+                    break; // call the method, see impDependsOnHardware
+                }
+#endif // TARGET_INTERP
                 retNode = impEstimateIntrinsic(method, sig, callJitType, ni);
                 break;
             }
@@ -9918,6 +9924,9 @@ bool Compiler::IsTargetIntrinsic(NamedIntrinsic intrinsicName)
         case NI_System_Math_Floor:
         case NI_System_Math_MaxNative:
         case NI_System_Math_MinNative:
+        case NI_System_Math_MultiplyAddEstimate:
+        case NI_System_Math_ReciprocalEstimate:
+        case NI_System_Math_ReciprocalSqrtEstimate:
         case NI_System_Math_Round:
         case NI_System_Math_Sqrt:
         case NI_System_Math_Truncate:
@@ -11758,6 +11767,9 @@ bool Compiler::impDependsOnHardware(NamedIntrinsic ni)
         case NI_PRIMITIVE_ConvertToIntegerNative:
         case NI_System_Math_MaxNative:
         case NI_System_Math_MinNative:
+        case NI_System_Math_MultiplyAddEstimate:
+        case NI_System_Math_ReciprocalEstimate:
+        case NI_System_Math_ReciprocalSqrtEstimate:
         case NI_System_Numerics_Intrinsic:
         case NI_System_Runtime_Intrinsics_Intrinsic:
         case NI_System_Runtime_Intrinsics_PlatformIntrinsic:
