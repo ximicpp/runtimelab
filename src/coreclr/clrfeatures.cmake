@@ -124,12 +124,21 @@ if(NOT DEFINED FEATURE_INTERPRETER)
   endif()
 endif()
 
+# FEATURE_JIT_AS_INTERP_BACKEND: Experimental. Use the JIT as the only compiler of the interpreter, and leave out the
+# interpreter's own compiler.
+if(NOT DEFINED FEATURE_JIT_AS_INTERP_BACKEND)
+  set(FEATURE_JIT_AS_INTERP_BACKEND 0)
+endif()
+
 # FEATURE_STATIC_INTERPRETER_OPTIMIZER: Link the optimizing compiler for interpreted code into runtimes that contain the
 # interpreter. All other runtimes load it from a separate library.
 if(NOT DEFINED FEATURE_STATIC_INTERPRETER_OPTIMIZER)
   set(FEATURE_STATIC_INTERPRETER_OPTIMIZER 0)
+  if(FEATURE_JIT_AS_INTERP_BACKEND AND NOT FEATURE_DYNAMIC_CODE_COMPILED)
+    set(FEATURE_STATIC_INTERPRETER_OPTIMIZER 1)
+  endif()
 endif()
-if(FEATURE_STATIC_INTERPRETER_OPTIMIZER AND NOT (CLR_CMAKE_TARGET_ARCH_AMD64 OR CLR_CMAKE_TARGET_ARCH_ARM64))
+if((FEATURE_STATIC_INTERPRETER_OPTIMIZER OR FEATURE_JIT_AS_INTERP_BACKEND) AND NOT (CLR_CMAKE_TARGET_ARCH_AMD64 OR CLR_CMAKE_TARGET_ARCH_ARM64))
   message(FATAL_ERROR "The optimizing compiler for interpreted code supports only x64 and arm64.")
 endif()
 

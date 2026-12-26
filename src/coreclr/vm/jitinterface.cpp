@@ -13253,7 +13253,7 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
     }
 #endif // defined(ALLOW_SXS_JIT)
 
-#ifdef FEATURE_INTERPRETER
+#if defined(FEATURE_INTERPRETER) && !defined(FEATURE_JIT_AS_INTERP_BACKEND)
     // The optimizing compiler skips the methods that it does not support
     jitCompiler = (InterpreterTieringManager::IsOneCompiler() || comp->getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER1)) ? jitMgr->GetOptimizingCompiler() : NULL;
     if (jitCompiler != NULL)
@@ -13275,7 +13275,7 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
             }
         }
     }
-#endif // FEATURE_INTERPRETER
+#endif // FEATURE_INTERPRETER && !FEATURE_JIT_AS_INTERP_BACKEND
 
     if (ret == CORJIT_SKIPPED)
     {

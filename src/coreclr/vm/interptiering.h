@@ -43,7 +43,11 @@ public:
     static bool IsOneCompiler()
     {
         LIMITED_METHOD_CONTRACT;
+#ifdef FEATURE_JIT_AS_INTERP_BACKEND
+        return true;
+#else
         return s_isOneCompiler;
+#endif
     }
 
     static bool IsOptimizerNeeded()

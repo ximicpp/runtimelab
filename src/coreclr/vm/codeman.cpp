@@ -1997,7 +1997,9 @@ JIT_LOAD_DATA g_JitLoadData;
 #endif // FEATURE_DYNAMIC_CODE_COMPILED
 
 #ifdef FEATURE_INTERPRETER
+#ifndef FEATURE_JIT_AS_INTERP_BACKEND
 JIT_LOAD_DATA g_interpreterLoadData;
+#endif
 JIT_LOAD_DATA g_interpreterOptimizerLoadData;
 #endif // FEATURE_INTERPRETER
 
@@ -3886,7 +3888,9 @@ BOOL InterpreterJitManager::LoadInterpreter()
 // If both JIT and interpret are available, statically link the JIT. Interpreter can be loaded dynamically
 // via config switch for testing purposes.
 #if defined(FEATURE_STATICALLY_LINKED) && !defined(FEATURE_DYNAMIC_CODE_COMPILED)
+#ifndef FEATURE_JIT_AS_INTERP_BACKEND
     newInterpreter = InitializeStaticJIT(jitStartup, getJit);
+#endif
 
 #ifdef FEATURE_STATIC_INTERPRETER_OPTIMIZER
     if (InterpreterTieringManager::IsOptimizerNeeded())
@@ -3899,6 +3903,7 @@ BOOL InterpreterJitManager::LoadInterpreter()
     }
 #endif // FEATURE_STATIC_INTERPRETER_OPTIMIZER
 #else // FEATURE_STATICALLY_LINKED && !FEATURE_DYNAMIC_CODE_COMPILED
+#ifndef FEATURE_JIT_AS_INTERP_BACKEND
     g_interpreterLoadData.jld_id = JIT_LOAD_INTERPRETER;
 
     LPWSTR interpreterPath = NULL;
@@ -3906,6 +3911,7 @@ BOOL InterpreterJitManager::LoadInterpreter()
     IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::INTERNAL_InterpreterPath, &interpreterPath));
 #endif
     LoadAndInitializeJIT(ExecutionManager::GetInterpreterName() DEBUGARG(interpreterPath), &m_interpreterHandle, &newInterpreter, &g_interpreterLoadData, getClrVmOs());
+#endif // !FEATURE_JIT_AS_INTERP_BACKEND
 
     if (InterpreterTieringManager::IsOptimizerNeeded())
     {
@@ -3919,6 +3925,10 @@ BOOL InterpreterJitManager::LoadInterpreter()
         // Not every build contains it. No method has been compiled yet, so none has counters.
         InterpreterTieringManager::Disable();
     }
+
+#ifdef FEATURE_JIT_AS_INTERP_BACKEND
+    newInterpreter = m_optimizer;
+#endif
 
     InterpInitialize();
 

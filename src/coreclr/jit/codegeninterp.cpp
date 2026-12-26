@@ -74,7 +74,11 @@ void DECLSPEC_NORETURN interpSkipMethod(Compiler* comp, const char* reason)
     {
         JitMetadata::report(comp, JitMetadata::InterpSkipReason, reason, strlen(reason));
     }
+#ifdef FEATURE_JIT_AS_INTERP_BACKEND
+    const bool isOnlyCompiler = true;
+#else
     const bool isOnlyCompiler = (JitConfig.InterpOneCompiler() > 1);
+#endif
     if (isOnlyCompiler)
     {
         IMPL_LIMITATION(reason);

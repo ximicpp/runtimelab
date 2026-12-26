@@ -274,7 +274,7 @@ include_directories("hosts/inc")
 include_directories("interpreter/inc")
 include_directories("minipal")
 
-if(FEATURE_INTERPRETER)
+if(FEATURE_INTERPRETER AND NOT FEATURE_JIT_AS_INTERP_BACKEND)
   add_subdirectory(interpreter)
 endif()
 
