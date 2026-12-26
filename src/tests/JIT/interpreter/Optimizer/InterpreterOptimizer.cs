@@ -969,6 +969,22 @@ public unsafe class InterpreterOptimizer
     private static int ConvertToInt32NativeNotOptimized(double x) => double.ConvertToIntegerNative<int>(x);
 
     [MethodImpl(NoInlining)]
+    private static double Estimates(double x) =>
+        double.ReciprocalEstimate(x) + double.ReciprocalSqrtEstimate(x) + double.MultiplyAddEstimate(x, x, -10.0);
+
+    [MethodImpl(NoInlining | MethodImplOptions.NoOptimization)]
+    private static double EstimatesNotOptimized(double x) =>
+        double.ReciprocalEstimate(x) + double.ReciprocalSqrtEstimate(x) + double.MultiplyAddEstimate(x, x, -10.0);
+
+    [MethodImpl(NoInlining)]
+    private static float EstimatesSingle(float x) =>
+        float.ReciprocalEstimate(x) + float.ReciprocalSqrtEstimate(x) + float.MultiplyAddEstimate(x, x, -10.0f);
+
+    [MethodImpl(NoInlining | MethodImplOptions.NoOptimization)]
+    private static float EstimatesSingleNotOptimized(float x) =>
+        float.ReciprocalEstimate(x) + float.ReciprocalSqrtEstimate(x) + float.MultiplyAddEstimate(x, x, -10.0f);
+
+    [MethodImpl(NoInlining)]
     private static float Sum(Vector64<float> x) => Vector64.Sum(x);
 
     [MethodImpl(NoInlining | MethodImplOptions.NoOptimization)]
@@ -991,6 +1007,8 @@ public unsafe class InterpreterOptimizer
         long max = BitConverter.DoubleToInt64Bits(MaxNativeNotOptimized(0.0, -0.0));
         int min = BitConverter.SingleToInt32Bits(MinNativeNotOptimized(-0.0f, 0.0f));
         int converted = ConvertToInt32NativeNotOptimized(double.NaN);
+        double estimates = EstimatesNotOptimized(3.1);
+        float estimatesSingle = EstimatesSingleNotOptimized(3.1f);
         int sum = BitConverter.SingleToInt32Bits(SumNotOptimized(Vector64.Create(-0.0f)));
         int sumOfFour = BitConverter.SingleToInt32Bits(SumOfFourNotOptimized(-0.0f));
         for (int i = 0; i < WarmUp; i++)
@@ -1000,6 +1018,8 @@ public unsafe class InterpreterOptimizer
             Assert.Equal(max, BitConverter.DoubleToInt64Bits(MaxNative(0.0, -0.0)));
             Assert.Equal(min, BitConverter.SingleToInt32Bits(MinNative(-0.0f, 0.0f)));
             Assert.Equal(converted, ConvertToInt32Native(double.NaN));
+            Assert.Equal(estimates, Estimates(3.1));
+            Assert.Equal(estimatesSingle, EstimatesSingle(3.1f));
             Assert.Equal(sum, BitConverter.SingleToInt32Bits(Sum(Vector64.Create(-0.0f))));
             Assert.Equal(sumOfFour, BitConverter.SingleToInt32Bits(SumOfFour(-0.0f)));
         }
