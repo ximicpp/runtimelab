@@ -3257,7 +3257,9 @@ size_t Lowering::MarkPutArgAndFieldListNodes(GenTree* node)
 //     method epilogs in case there are inlined pinvokes.
 void Lowering::LowerFastTailCall(GenTreeCall* call)
 {
-#if FEATURE_FASTTAILCALL
+#ifdef TARGET_INTERP
+    // Nothing to do, the arguments are not in their final place yet.
+#elif FEATURE_FASTTAILCALL
     // Tail call restrictions i.e. conditions under which tail prefix is ignored.
     // Most of these checks are already done by importer or fgMorphTailCall().
     // This serves as a double sanity check.

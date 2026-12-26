@@ -2644,10 +2644,6 @@ bool InterpCodeGen::IsNativeStructCall(GenTreeCall* call)
 
 void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
 {
-    if (call->IsTailCall())
-    {
-        Bailout("tail call");
-    }
     if (call->IsAsync())
     {
         Bailout("async call");
@@ -2685,6 +2681,13 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         }
     }
 
+    const bool isTailCall = call->IsTailCall();
+    if (isTailCall)
+    {
+        dst = AllocReturnHome();
+    }
+
+    CORINFO_METHOD_HANDLE method = call->gtCallMethHnd;
     if (call->IsHelperCall())
     {
         if (retBuf != nullptr)
@@ -2757,41 +2760,39 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
             // CalliFlags in interpretershared.h: PInvoke, SuppressGCTransition
             flags = (1 << 2) | (call->IsSuppressGCTransition() ? (1 << 1) : 0);
         }
-        Emit(INTOP_CALLI, dst, m_callArgs, target, DataItem(cookie), flags);
+        Emit(isTailCall ? INTOP_CALLI_TAIL : INTOP_CALLI, dst, m_callArgs, target, DataItem(cookie), flags);
     }
     else if (call->IsDelegateInvoke())
     {
-        Emit(INTOP_CALLDELEGATE, dst, m_callArgs, DataItem(call->gtCallMethHnd), sizeBeforeAlignment);
+        Emit(isTailCall ? INTOP_CALLDELEGATE_TAIL : INTOP_CALLDELEGATE, dst, m_callArgs, DataItem(method),
+             sizeBeforeAlignment);
     }
     else if (call->IsVirtualVtable())
     {
-        int32_t method = DataItem(call->gtCallMethHnd);
-        int32_t cache  = NewDataItem(nullptr);
+        int32_t methodItem = DataItem(method);
+        int32_t cache      = NewDataItem(nullptr);
         NewDataItem(nullptr);
-        Emit(INTOP_CALLVIRT, dst, m_callArgs, method, cache);
+        Emit(isTailCall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT, dst, m_callArgs, methodItem, cache);
     }
     else if (call->IsVirtual())
     {
         Bailout("stub call");
     }
-    else if (call->IsPInvoke() && !IsMarshaledPInvoke(call->gtCallMethHnd))
+    else if (call->IsPInvoke() && !IsMarshaledPInvoke(method))
     {
-        // As in the interpreter's compiler, because the call stub of the method remembers the native target
-        CORINFO_CONST_LOOKUP lookup;
-        m_compiler->info.compCompHnd->getAddressOfPInvokeTarget(call->gtCallMethHnd, &lookup);
-        if (lookup.accessType == IAT_PPVALUE)
+        EmitCallPInvoke(dst, method, call->IsSuppressGCTransition());
+    }
+    else if (isTailCall)
+    {
+        if (call->NeedsNullCheck())
         {
-            Bailout("indirect pinvoke target");
+            Emit(INTOP_J_NULLCHECK, m_callArgs);
         }
-        // PInvokeCallFlags in interpretershared.h: Indirect, SuppressGCTransition
-        int32_t flags =
-            ((lookup.accessType == IAT_PVALUE) ? (1 << 0) : 0) | (call->IsSuppressGCTransition() ? (1 << 1) : 0);
-        Emit(INTOP_CALL_PINVOKE, dst, m_callArgs, DataItem(call->gtCallMethHnd), DataItem(lookup.addr), flags);
+        Emit(INTOP_CALL_TAIL, dst, m_callArgs, DataItem(method));
     }
     else
     {
-        Emit(call->NeedsNullCheck() ? INTOP_CALL_NULLCHECK : INTOP_CALL, dst, m_callArgs,
-             DataItem(call->gtCallMethHnd));
+        Emit(call->NeedsNullCheck() ? INTOP_CALL_NULLCHECK : INTOP_CALL, dst, m_callArgs, DataItem(method));
     }
 
     // The callee may have to be compiled first, so the arguments are live during the call.
@@ -2835,6 +2836,13 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         }
     }
 
+    if (isTailCall)
+    {
+        // After a compiled method. An interpreted method returns to the caller of this one.
+        EmitReturnFrom(dst);
+        return;
+    }
+
     if (retTemp >= 0)
     {
         // The buffer is somewhere else, copy the result there.
@@ -2854,6 +2862,109 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
             Emit(INTOP_STIND_VT_NOREF, addr, retTemp, 0, (int32_t)size);
         }
     }
+}
+
+void InterpCodeGen::EmitCallPInvoke(int32_t dst, CORINFO_METHOD_HANDLE method, bool suppressGCTransition)
+{
+    // As in the interpreter's compiler, because the call stub of the method remembers the native target
+    CORINFO_CONST_LOOKUP lookup;
+    m_compiler->info.compCompHnd->getAddressOfPInvokeTarget(method, &lookup);
+    if (lookup.accessType == IAT_PPVALUE)
+    {
+        Bailout("indirect pinvoke target");
+    }
+    // PInvokeCallFlags in interpretershared.h: Indirect, SuppressGCTransition
+    int32_t flags = ((lookup.accessType == IAT_PVALUE) ? (1 << 0) : 0) | (suppressGCTransition ? (1 << 1) : 0);
+    Emit(INTOP_CALL_PINVOKE, dst, m_callArgs, DataItem(method), DataItem(lookup.addr), flags);
+}
+
+//------------------------------------------------------------------------
+// EmitJmp: Call a method with the current values of this method's parameters, as a tail call.
+//
+void InterpCodeGen::EmitJmp(GenTreeVal* jmp)
+{
+    Compiler*             comp   = m_compiler;
+    CORINFO_METHOD_HANDLE method = (CORINFO_METHOD_HANDLE)jmp->gtVal1;
+
+    m_hasCall         = true;
+    int32_t dst       = AllocReturnHome();
+    int32_t next      = m_callArgs;
+    size_t  numRanges = m_argRanges.size();
+    for (unsigned lclNum = 0; lclNum < comp->info.compArgsCount; lclNum++)
+    {
+        if (lclNum == comp->info.compRetBuffArg)
+        {
+            continue;
+        }
+        LclVarDsc*   varDsc = comp->lvaGetDesc(lclNum);
+        ClassLayout* layout = varTypeIsStruct(varDsc) ? varDsc->GetLayout() : nullptr;
+        int32_t      offset = PlaceArg(&next, layout);
+        assert(!varDsc->lvPromoted);
+        if (layout != nullptr)
+        {
+            EmitStructMove(offset, m_lclOffset[lclNum], layout->GetSize());
+        }
+        else
+        {
+            Emit(LocalLoadOp(varDsc->TypeGet()), offset, m_lclOffset[lclNum]);
+        }
+        for (int32_t slot = 0; m_final && (slot < ((layout != nullptr) ? (int32_t)layout->GetSlotCount() : 1)); slot++)
+        {
+            if ((layout != nullptr) ? layout->IsGCPtr(slot) : varTypeIsGC(varDsc))
+            {
+                ArgRange range;
+                range.offset = offset + slot * 8;
+                m_argRanges.push_back(range);
+            }
+        }
+    }
+    m_maxCallArgs = max(m_maxCallArgs, next - m_callArgs);
+
+    JoinLastInstrs();
+    int32_t callStart = (int32_t)m_code.size();
+    if (((comp->info.compCompHnd->getMethodAttribs(method) & CORINFO_FLG_PINVOKE) != 0) && !IsMarshaledPInvoke(method))
+    {
+        EmitCallPInvoke(dst, method, /* suppressGCTransition */ false);
+    }
+    else
+    {
+        Emit(INTOP_CALL_TAIL, dst, m_callArgs, DataItem(method));
+    }
+    for (size_t i = numRanges; i < m_argRanges.size(); i++)
+    {
+        m_argRanges[i].start = callStart;
+        m_argRanges[i].end   = (int32_t)m_code.size();
+    }
+    EmitReturnFrom(dst);
+}
+
+// AllocReturnHome: Find a place for the result of a call that this method returns
+int32_t InterpCodeGen::AllocReturnHome()
+{
+    if (m_retLayout != nullptr)
+    {
+        return m_retHome;
+    }
+    var_types type = m_compiler->info.compRetType;
+    if (type == TYP_VOID)
+    {
+        return AllocReleased(TK_Other);
+    }
+    if (varTypeIsStruct(type))
+    {
+        int32_t temp = AllocStructTemp(m_compiler->typGetObjLayout(m_compiler->info.compMethodInfo->args.retTypeClass));
+        m_toRelease.push_back(EncodeRelease(TK_Count, temp));
+        return m_structTemps[temp].offset;
+    }
+    return AllocReleased(KindOf(type));
+}
+
+// AllocReleased: Allocate a temp that is free again after the current node
+int32_t InterpCodeGen::AllocReleased(TempKind kind)
+{
+    int32_t temp = AllocTemp(kind);
+    m_toRelease.push_back(EncodeRelease(kind, temp));
+    return temp;
 }
 
 void InterpCodeGen::EmitReturnStruct(int32_t src, unsigned size)
@@ -2909,9 +3020,24 @@ void InterpCodeGen::EmitReturn(GenTree* node)
         EmitReturnStruct(src, layout->GetSize());
         return;
     }
-    int32_t src = Use(value);
+    EmitReturnFrom(Use(value));
+}
+
+// EmitReturnFrom: Return the value at this offset of the frame
+void InterpCodeGen::EmitReturnFrom(int32_t src)
+{
+    Compiler* comp = m_compiler;
+    if (m_retLayout != nullptr)
+    {
+        assert(src == m_retHome);
+        EmitReturnStruct(m_retHome, m_retLayout->GetSize());
+        return;
+    }
     switch (comp->info.compRetType)
     {
+        case TYP_VOID:
+            Op(comp->compLocallocUsed ? INTOP_RET_VOID_LOCALLOC : INTOP_RET_VOID);
+            break;
         case TYP_BYTE:
             Emit(INTOP_RET_I1, src);
             break;
@@ -3385,6 +3511,10 @@ void InterpCodeGen::EmitNode(int32_t index)
 
         case GT_STORE_BLK:
             EmitBlockStore(node->AsBlk());
+            break;
+
+        case GT_JMP:
+            EmitJmp(node->AsVal());
             break;
 
         case GT_NULLCHECK:
@@ -5495,15 +5625,14 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     {
         Bailout("varargs");
     }
-    if (comp->compJmpOpUsed)
-    {
-        Bailout("jmp");
-    }
 
     if (comp->opts.OptimizationEnabled())
     {
         comp->fgLateLiveness();
-        LocalCoalescer(comp).Run();
+        if (!comp->compJmpOpUsed) // GT_JMP uses all parameters
+        {
+            LocalCoalescer(comp).Run();
+        }
         m_lclRanges = new (comp, CMK_Codegen) LiveRange[comp->lvaCount + 1];
         m_blockPos  = new (comp, CMK_Codegen) int32_t[comp->fgBBNumMax + 1];
     }

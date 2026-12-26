@@ -222,6 +222,8 @@ class InterpCodeGen
 
     // Temps
     int32_t  AllocTemp(TempKind kind);
+    int32_t  AllocReleased(TempKind kind);
+    int32_t  AllocReturnHome();
     TempKind KindOf(var_types type);
     int32_t  AllocStructTemp(ClassLayout* layout);
     void     ReleaseConsumed(size_t mark = 0);
@@ -275,6 +277,9 @@ class InterpCodeGen
     void    EmitJTrue(GenTree* node);
     void    EmitSwitch(GenTree* node);
     void    EmitReturn(GenTree* node);
+    void    EmitCallPInvoke(int32_t dst, CORINFO_METHOD_HANDLE method, bool suppressGCTransition);
+    void    EmitJmp(GenTreeVal* jmp);
+    void    EmitReturnFrom(int32_t src);
     void    EmitReturnStruct(int32_t src, unsigned size);
     int32_t ParentFrame();
     void    EmitParentLoad(var_types type, int32_t dst, GenTreeLclVarCommon* lcl, unsigned size);

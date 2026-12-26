@@ -303,6 +303,10 @@ Native functions can write a struct result while they still read the memory that
 Structs that need more than eight bytes of alignment, such as `Vector128<T>`, start at a multiple of 16 bytes in the argument area
 (`InterpClassifier::PlaceArg`). Delegate calls remove the first argument, so they need to know where the first of these structs is.
 
+Explicit tail calls and `jmp` use the tail call instructions of the interpreter. These copy the arguments to the parameter area of the
+caller after all of them have been computed, so the order of the copies does not matter. If the target turns out to be compiled code,
+it is called in the normal way. Other calls before a `ret` stay normal calls.
+
 P/Invoke methods without marshalling are called with `INTOP_CALL_PINVOKE`, and all others through their IL stub. The two compilers
 have to make the same choice, because the call stub of a method remembers its target.
 
@@ -439,7 +443,6 @@ more in the programs that they were chosen from, but less than pairs in all othe
 The optimizer finds out whether it supports a method before it allocates memory for the result. It returns `CORJIT_SKIPPED` for
 
 - runtime async methods,
-- explicit tail calls that would need a helper, because the helpers identify the caller by its native return address, and `jmp`,
 - `varargs` methods and methods with `UnmanagedCallersOnlyAttribute`,
 - LIR nodes without an implementation.
 
