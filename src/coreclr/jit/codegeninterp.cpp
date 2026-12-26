@@ -5632,6 +5632,12 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
     encoder->DefineInterruptibleRange(0, codeLength);
     encoder->SetSizeOfStackOutgoingAndScratchArea(0);
 
+    if (comp->opts.IsReversePInvoke())
+    {
+        // Mark the unmanaged boundary for the exception stack walk, as in the interpreter's compiler.
+        encoder->SetReversePInvokeFrameSlot(0);
+    }
+
     if (comp->info.compTypeCtxtArg != BAD_VAR_NUM)
     {
         unsigned ctxt = comp->info.compMethodInfo->options & CORINFO_GENERICS_CTXT_MASK;
