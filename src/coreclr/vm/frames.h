@@ -2325,6 +2325,12 @@ public:
     // Make the frame that the execution resumes in after a catch the topmost one. The frames that it called are gone.
     void SetResumeAfterCatchFrame(InterpMethodContextFrame* pResumeFrame, const int32_t* resumeIP);
 
+    TADDR* GetResumeFPAddress()
+    {
+        LIMITED_METHOD_CONTRACT;
+        return &m_resumeFP;
+    }
+
 #endif // DACCESS_COMPILE
 
     BOOL NeedsUpdateRegDisplay_Impl()
@@ -2434,6 +2440,8 @@ private:
     PTR_Object m_continuation;
     // Only set if an exception clause is executed
     struct ExceptionClauseArgs* m_pExceptionClauseArgs;
+    // The native frame that InterpResumeAfterCatch returns to, on platforms that don't use a C++ exception for this
+    TADDR m_resumeFP;
 
     friend struct cdac_data<InterpreterFrame>;
 };
