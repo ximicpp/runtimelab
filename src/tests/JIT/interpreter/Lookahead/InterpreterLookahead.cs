@@ -15,6 +15,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 // Background threads compile the callees of a method before it calls them (DOTNET_InterpLookahead). Apart from the
@@ -94,6 +95,35 @@ public class InterpreterLookahead
     {
         long compiled = CallMethods(out int result);
         Assert.Equal(21, result);
+        if (HasInterpreter)
+        {
+            Assert.Equal(0, compiled);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)] private static int CalleeOfSynchronizedMethod(int x) => x * 2;
+    [MethodImpl(MethodImplOptions.NoInlining)] private static int CalleeOfAsyncMethod(int x) => x * 3;
+
+    // The interpreter's compiler extends the IL of these two methods
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.Synchronized)]
+    private static int SynchronizedMethod(bool condition) => condition ? CalleeOfSynchronizedMethod(1) : 0;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<int> AsyncMethod(bool condition)
+    {
+        await Task.CompletedTask;
+        return condition ? CalleeOfAsyncMethod(1) : 0;
+    }
+
+    [Fact]
+    public static void CalleesOfMethodsWithExtendedILAreCompiledInAdvance()
+    {
+        Assert.Equal(0, SynchronizedMethod(false) + AsyncMethod(false).Result);
+        WaitForOtherThreads(count: 2);
+        long before = JitInfo.GetCompiledMethodCount(currentThread: true);
+        int result = SynchronizedMethod(true) + AsyncMethod(true).Result;
+        long compiled = JitInfo.GetCompiledMethodCount(currentThread: true) - before;
+        Assert.Equal(5, result);
         if (HasInterpreter)
         {
             Assert.Equal(0, compiled);
