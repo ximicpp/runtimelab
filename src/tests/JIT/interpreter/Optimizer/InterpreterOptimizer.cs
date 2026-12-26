@@ -4415,6 +4415,60 @@ public unsafe class InterpreterOptimizer
     }
 
     // ------------------------------------------------------------------------------------------------------------
+    // Bit counting instructions
+
+    // The leading zeros, the trailing zeros and the set bits
+    private static (int, int, int) CountBits(ulong value, int bits)
+    {
+        int leading = 0, trailing = 0, set = 0;
+        while (leading < bits && ((value >> (bits - 1 - leading)) & 1) == 0) leading++;
+        while (trailing < bits && ((value >> trailing) & 1) == 0) trailing++;
+        for (int i = 0; i < bits; i++) set += (int)((value >> i) & 1);
+        return (leading, trailing, set);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CountBits(ulong value, int[] results)
+    {
+        results[0] = BitOperations.LeadingZeroCount((uint)value);
+        results[1] = BitOperations.TrailingZeroCount((uint)value);
+        results[2] = BitOperations.PopCount((uint)value);
+        results[3] = BitOperations.LeadingZeroCount(value);
+        results[4] = BitOperations.TrailingZeroCount(value);
+        results[5] = BitOperations.PopCount(value);
+        results[6] = (int)long.LeadingZeroCount((long)value);
+        results[7] = int.TrailingZeroCount((int)value);
+        results[8] = (int)nuint.PopCount((nuint)value);
+        results[9] = byte.LeadingZeroCount((byte)value);
+        results[10] = sbyte.TrailingZeroCount((sbyte)value);
+        results[11] = short.PopCount((short)value);
+        results[12] = BitOperations.Log2((uint)value);
+        results[13] = BitOperations.Log2(value);
+    }
+
+    [Fact]
+    public static void BitCounting()
+    {
+        int[] results = new int[14];
+        ulong random = 88172645463325252;
+        for (int i = 0; i < WarmUp + 2000; i++)
+        {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            ulong value = i < 64 ? 1ul << i : i < 128 ? (1ul << (i - 64)) - 1 : i < 192 ? ulong.MaxValue << (i - 128) : random >> (i % 64) << (i % 7);
+            CountBits(value, results);
+            (int, int, int) r32 = CountBits((uint)value, 32), r64 = CountBits(value, 64), r16 = CountBits((ushort)value, 16), r8 = CountBits((byte)value, 8);
+            Assert.Equal(r32, (results[0], results[1], results[2]));
+            Assert.Equal(r64, (results[3], results[4], results[5]));
+            Assert.Equal((r64.Item1, r32.Item2), (results[6], results[7]));
+            Assert.Equal(IntPtr.Size == 8 ? r64.Item3 : r32.Item3, results[8]);
+            Assert.Equal((r8.Item1, r8.Item2, r16.Item3), (results[9], results[10], results[11]));
+            Assert.Equal((31 - Math.Min(r32.Item1, 31), 63 - Math.Min(r64.Item1, 63)), (results[12], results[13]));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
     // Dynamic methods, which are freed when nobody uses them any more, and the marshalling code of P/Invoke methods
 
     private class DynamicMethodTarget

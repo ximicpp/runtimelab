@@ -2392,6 +2392,7 @@ void InterpCodeGen::EmitCast(GenTreeCast* cast, int32_t dst)
 void InterpCodeGen::EmitIntrinsic(GenTreeIntrinsic* node, int32_t dst)
 {
     bool         r4 = node->TypeIs(TYP_FLOAT);
+    bool         i8 = node->gtGetOp1()->TypeIs(TYP_LONG);
     InterpOpcode op;
     switch (node->gtIntrinsicName)
     {
@@ -2418,6 +2419,15 @@ void InterpCodeGen::EmitIntrinsic(GenTreeIntrinsic* node, int32_t dst)
             break;
         case NI_System_Math_MinNative:
             op = r4 ? INTOP_J_MIN_R4 : INTOP_J_MIN_R8;
+            break;
+        case NI_PRIMITIVE_LeadingZeroCount:
+            op = i8 ? INTOP_J_LZCNT_I8 : INTOP_J_LZCNT_I4;
+            break;
+        case NI_PRIMITIVE_PopCount:
+            op = i8 ? INTOP_J_POPCNT_I8 : INTOP_J_POPCNT_I4;
+            break;
+        case NI_PRIMITIVE_TrailingZeroCount:
+            op = i8 ? INTOP_J_TZCNT_I8 : INTOP_J_TZCNT_I4;
             break;
         default:
             Bailout("intrinsic");
