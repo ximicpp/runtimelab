@@ -51,6 +51,7 @@ executable.
 | `DOTNET_InterpTieringExcludeAssemblies` | none | Simple names of assemblies, separated by semicolons or white space. Case does not matter. Their methods are not optimized. |
 | `DOTNET_InterpLookahead` | 0 | 0: off. Otherwise the maximum number of background threads that compile methods before their first call, see [Lookahead](#lookahead). It does not depend on the other settings. |
 | `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
+| `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
 | `DOTNET_InterpOptimizerName` | `clrjit_universal_interp_<arch>` | File name of the optimizer. It is loaded from the directory of the runtime. |
 
 As for all `DOTNET_` settings, numbers are hexadecimal.
