@@ -51,7 +51,8 @@ public class ModuleSelection
             ProcessTextOutput result = Process.RunAndCaptureText(info);
             string output = result.StandardOutput + result.StandardError;
             Console.WriteLine($"Order={order} Selector={selector ?? "<unset>"} Exit={result.ExitStatus.ExitCode}");
-            foreach (string line in output.Split('\n'))
+            string[] lines = output.Split('\n');
+            foreach (string line in lines)
             {
                 if (result.ExitStatus.ExitCode != 100 || line.Contains("JIT compiled ModuleProbe:"))
                     Console.WriteLine(line);
@@ -66,9 +67,11 @@ public class ModuleSelection
 
             void Verify(string method, bool interpreted)
             {
-                string prefix = $"JIT compiled ModuleProbe:{method}():int [";
-                Assert.Contains(prefix, output);
-                Assert.Equal(interpreted, output.Contains(prefix + "Tier1,"));
+                string prefix = $"JIT compiled ModuleProbe:{method}()";
+                string line = Assert.Single(lines, l => l.Contains(prefix));
+                // Release omits the return type from JitDisasmSummary.
+                string tier = interpreted ? "Tier1" : "FullOpts";
+                Assert.True(line.Contains($"{prefix} [{tier},") || line.Contains($"{prefix}:int [{tier},"), line);
             }
         }
     }
