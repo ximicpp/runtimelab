@@ -1259,7 +1259,14 @@ void Compiler::fgMorphCallInlineHelper(GenTreeCall* call, InlineResult* result, 
 #ifdef TARGET_INTERP
     // More is inlined than for native targets. Without a lower limit, a few methods need so much memory that it
     // determines the footprint of the process, but they don't get faster.
-    const float maxLocals = 0.2f;
+    // With a small tracking limit even a short async state machine can exhaust 20% before its
+    // first inline. Allow a tiny force-inline with no declared locals up to half the configured
+    // limit, but never extend the budget for callers with 16 or more locals.
+    const InlineCandidateInfo* candidate = call->GetSingleInlineCandidateInfo();
+    const bool smallForceInline = (lvaCount < 16) && ((candidate->methAttr & CORINFO_FLG_FORCEINLINE) != 0) &&
+                                  (candidate->methInfo.ILCodeSize <= InlineStrategy::ALWAYS_INLINE_SIZE) &&
+                                  (candidate->methInfo.locals.numArgs == 0);
+    const float maxLocals = smallForceInline ? 0.5f : 0.2f;
 #else
     const float maxLocals = 0.9f;
 #endif // TARGET_INTERP
