@@ -13,8 +13,9 @@ simple and fast: apart from a few peephole optimizations, one IL instruction bec
 set of intrinsics is expanded. That is the right trade-off for code that runs a few times. On platforms that do not allow new
 machine code at run time, however, the same bytecode is all that a hot method ever gets.
 
-This document describes a second compiler for hot methods. It is RyuJIT with a new target, `TARGET_INTERP`, that generates
-bytecode for the existing interpreter. Everything up to rationalized LIR is shared with the other targets, so the bytecode
+This document describes a compiler for hot methods that can also handle the initial compilation. It is RyuJIT with a new
+target, `TARGET_INTERP`, that generates bytecode for the existing interpreter. Everything up to rationalized LIR is
+shared with the other targets, so the bytecode
 benefits from inlining, devirtualization, constant propagation, common subexpression elimination, loop optimizations, range check
 elimination, escape analysis and struct promotion. The output is data. No machine code is generated, and no memory has to become
 executable.
@@ -29,15 +30,14 @@ executable.
 ### Not goals
 
 - Replacing the JIT where the JIT can be used.
-- Supporting every method, as long as there are two compilers. Methods that need something rare keep the bytecode of the
-  interpreter's own compiler. In the build with [one compiler](#direction-one-compiler), supporting every method is the goal.
+- Extending the interpreter to support `varargs`. [Strict mode](#strict-mode) diagnoses unsupported methods.
 
 ## Components
 
 | Part | Location | Role |
 | --- | --- | --- |
-| Interpreter compiler (tier 0) | `interpreter/compiler.cpp` | Existing. Compiles every method on its first call. Emits counters if tiering is on. |
-| Optimizer (tier 1) | `jit/*interp.cpp`, `jit/targetinterp.h` | RyuJIT with `TARGET_INTERP`, built as `clrjit_universal_interp_<arch>`. |
+| Interpreter compiler (tier 0) | `interpreter/compiler.cpp` | By default, compiles the first version and emits counters when tiering is on. Omitted in the single-compiler build. |
+| Optimizer (tier 1 and optional tier 0) | `jit/*interp.cpp`, `jit/targetinterp.h` | RyuJIT with `TARGET_INTERP`, built as `clrjit_universal_interp_<arch>`. |
 | Execution loop | `vm/interpexec*` | Existing. Has additional opcodes for the optimizer, see [Execution](#execution). |
 | Tiering | `vm/interptiering.cpp` | New. Decides which methods are compiled again. |
 | Lookahead | `vm/interplookahead.cpp` | New. Compiles methods before their first call. |
@@ -72,7 +72,8 @@ endless loop without a message, because `InterpMethod` and the numbers of the op
 
 ### When the feature is off
 
-The optimizer is not loaded, no counters are emitted and no thread is created. Some changes to the interpreter apply in any case:
+With the original compiler and interpreter tiering and lookahead disabled, the optimizer is not loaded, no counters
+are emitted and no thread is created. Some changes to the interpreter apply in any case.
 
 - Loads and stores through a pointer with an address below 64 KB throw `NullReferenceException`, see [Null checks](#null-checks).
   Before, only address zero did, and other small addresses ended the process.
@@ -90,6 +91,10 @@ an EPYC 9V45). For linux-x64, there is only an estimate: the form with computed 
 small programs needed 3 % fewer cycles than with the interpreter before these changes in that form.
 
 ## Two-step compilation
+
+These steps describe the default compiler selection with interpreter tiering enabled. With
+`DOTNET_InterpOneCompiler=1` or `2`, RyuJIT emits the first bytecode and the same counters for eligible methods
+using minimal optimizations. When tiering is off, selected methods can be fully optimized immediately.
 
 1. `UnsafeJitFunction` compiles an interpreted method with the interpreter's compiler. If
    `InterpreterTieringManager::IsEligible` agrees, it passes `CORJIT_FLAG_TIER0`, and the compiler emits `INTOP_TIER_COUNT` at the
@@ -414,7 +419,10 @@ first. Otherwise the handler would see the cleared local when the call fails aft
 - If a debugger attaches later, a method can have two versions, and frames from before the replacement still run the old one.
   `InterpMethod::pReplacedCode` leads to it, so that breakpoints are set in both versions, and addresses in the old one belong to
   the right debug information.
-- Locations of variables are not reported.
+- For unoptimized code with scope information, `InterpCodeGen::BuildVarInfo` reports frame-relative locations for
+  arguments and locals that have a home. It also reports call results at their return offsets. Optimized code has no
+  variable location records. Bytecode for debuggable methods includes sequence points for stepping and breakpoints.
+  Checking the emitted records alone does not establish that an attached debugger can display and edit the values.
 - Crash reports tell for each interpreted method whether the initial or the optimized bytecode ran.
 - Profilers and event listeners get the compilation events for every version of a method, as with the JIT.
 
@@ -513,20 +521,19 @@ that need compilation. The interpreter settings only govern methods for which th
 
 ## Relation to the interpreter's compiler
 
-There are three ways to combine the two compilers.
+The build controls which compilers are present. Runtime settings select which of them compiles a method.
 
-1. **Two libraries** (this prototype). It is the easiest to evaluate. The cost is a second library of about 1.9 MB on arm64 (0.8 MB
-   with gzip, 0.6 MB with xz).
-2. **One library, two importers.** The interpreter's compiler is linked with the optimizer. This removes duplicated infrastructure,
-   such as the GC information encoder and the host interface, but not the second IL importer.
-3. **One library, one importer.** RyuJIT with `TARGET_INTERP` and minimal optimizations also compiles the first version, and the
-   existing compiler is removed.
+1. **Original compiler only.** Omit the interpreter optimizer. Leave `DOTNET_InterpOneCompiler` at zero.
+   Interpreted methods keep the original bytecode.
+2. **Both compilers.** Build `clr.interpjit` alongside the original compiler. The default first compilation still uses
+   the original compiler. Setting `DOTNET_InterpOneCompiler=2` exercises the strict path with this same build.
+3. **RyuJIT only.** Enable `FEATURE_INTERPRETER` and `FEATURE_JIT_AS_INTERP_BACKEND` and build the optimizer. The original
+   compiler's sources remain in the repository but its objects and library are omitted. A dynamically loaded optimizer
+   must be deployed with the runtime. The VM enforces strict mode regardless of `DOTNET_InterpOneCompiler`.
 
-The third way is the cleanest and could be the end state. It has two conditions: the optimizer has to support every method, and its
-throughput without optimizations has to be close to that of the existing compiler. The tiering part does not depend on the choice,
-because it only uses `ICorJitCompiler`.
-
-Configurations where size matters most can leave out the optimizer and its opcodes. Nothing else depends on them.
+The compilers use the same `ICorJitCompiler` interface. Compiling every selected method with RyuJIT removes one IL
+importer from the runtime. The trade-off is the cost of compiling cold methods and the need to support the full set
+of methods that the interpreter can execute.
 
 ## Direction: one compiler
 
@@ -625,10 +632,13 @@ more sensitive to size, and may be able to tier up to compiled code instead.
 
 ## Static linking
 
-Runtimes without `FEATURE_DYNAMIC_CODE_COMPILED` contain the interpreter's compiler instead of loading it. This applies to iOS,
-tvOS, Mac Catalyst and wasm. On x64 and arm64, these runtimes can contain the optimizer as well, if they are built with
-`/p:FeatureStaticInterpreterOptimizer=true` (`FEATURE_STATIC_INTERPRETER_OPTIMIZER` in CMake). It is off by default because of the
-size. Without it, `DOTNET_InterpTieredCompilation` has no effect there.
+For a statically linked runtime without `FEATURE_DYNAMIC_CODE_COMPILED`, the original interpreter compiler is
+included by default. On x64 and arm64, `/p:FeatureStaticInterpreterOptimizer=true`
+(`FEATURE_STATIC_INTERPRETER_OPTIMIZER` in CMake) also links the optimizer. In a single-compiler build without
+dynamic code, CMake defaults this option to on. It must remain enabled because the optimizer is the only backend.
+Every method that needs compilation is selected for interpretation.
+
+The following observations are from the earlier static build with both compilers.
 
 - The two compilers and the runtime are linked together, but the optimizer is built for another target. Functions and classes that
   exist twice, such as `getJit` and the encoder of the GC information, have other names in the optimizer
@@ -643,6 +653,10 @@ This was tested on macOS arm64 with `FEATURE_DYNAMIC_CODE_COMPILED=0`, which is 
 
 ## Testing
 
+- `src/tests/JIT/interpreter/StrictInterpreter` uses child processes to check normal execution, excluded methods,
+  unsupported methods with reporting on and off, and a missing optimizer. This test requires the dynamic optimizer.
+  Count it as unexecuted if the library is absent. For a static build verify the linked objects separately and
+  exercise the runtime without precompiled code.
 - `src/tests/JIT/interpreter/Optimizer` contains a test for each problem that was found so far. It runs in both modes. Some tests
   also check that methods are really optimized. They skip that if the build does not contain both the interpreter and the optimizer,
   and in the stress modes of the JIT.
@@ -668,4 +682,4 @@ These apply to the prototype. [What is missing](#what-is-missing) lists what a b
   tier 0 at their old offsets and place its own slots behind them. `INTOP_TIER_COUNT` in loops would be the patchpoint.
 - **Profile data.** Tier 0 could collect block counts and class profiles for the optimizer.
 - **32-bit targets.** The code generator assumes that a pointer fills a slot.
-- **Variable locations** for debuggers.
+- **Debugger behavior.** Verify stepping, inspecting call results, editing locals and arguments, and breaking on exceptions with an attached debugger.
