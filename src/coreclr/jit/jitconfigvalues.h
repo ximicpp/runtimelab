@@ -940,7 +940,6 @@ RELEASE_CONFIG_METHODSET(Interpreter, "Interpreter")
 // The interpreter's own compiler reads these as well
 RELEASE_CONFIG_INTEGER(InterpMode, "InterpMode", 0)
 RELEASE_CONFIG_INTEGER(InterpTieringThreshold, "InterpTieringThreshold", 1000)
-RELEASE_CONFIG_INTEGER(InterpOneCompiler, "InterpOneCompiler", 0)
 // Use the instructions in interpcombinations.def
 CONFIG_INTEGER(JitInterpCombine, "JitInterpCombine", 1)
 #endif // defined(TARGET_INTERP)

@@ -10,7 +10,7 @@
 #include <minipal/log.h>
 
 InterpreterTieringManager::Mode InterpreterTieringManager::s_mode = Mode::Disabled;
-bool InterpreterTieringManager::s_isOneCompiler = false;
+DWORD InterpreterTieringManager::s_oneCompiler = 0;
 DWORD InterpreterTieringManager::s_reportFallbacks = 0;
 AssemblyNamesList* InterpreterTieringManager::s_pExcludedAssemblies = NULL;
 CrstStatic InterpreterTieringManager::s_lock;
@@ -72,7 +72,7 @@ void InterpreterTieringManager::StaticInitialize()
         return;
     }
 
-    s_isOneCompiler = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpOneCompiler) != 0;
+    s_oneCompiler = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpOneCompiler);
     s_reportFallbacks = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpReportFallbacks);
 
     switch (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpTieredCompilation))
@@ -146,8 +146,8 @@ void InterpreterTieringManager::ReportFallbackWorker(MethodDesc* pMD, const char
 
     SString name;
     pMD->GetFullMethodInfo(name);
-    minipal_log_print_info("Interpreter fallback: %s: %s\n", reason, name.GetUTF8());
-    if (s_reportFallbacks == 2)
+    minipal_log_print_info("Interpreter %s: %s: %s\n", IsStrict() ? "error" : "fallback", reason, name.GetUTF8());
+    if (IsStrict() || (s_reportFallbacks == 2))
     {
         minipal_log_flush_info();
         EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("The optimizing compiler of the interpreter does not compile a method"));

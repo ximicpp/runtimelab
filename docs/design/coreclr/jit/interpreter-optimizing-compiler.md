@@ -53,13 +53,14 @@ executable.
 | `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
 | `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
 | `DOTNET_InterpOptimizerName` | `clrjit_universal_interp_<arch>` | File name of the optimizer. It is loaded from the directory of the runtime. |
+| `DOTNET_InterpOneCompiler` | 0 | 0 keeps the original first compiler. 1 tries RyuJIT first and allows fallback. 2 requires RyuJIT for all selected methods. |
 | `DOTNET_InterpReportFallbacks` | 0 | 1: print each method that the optimizer does not compile. 2: also stop the process, see [Fallback](#fallback). |
 
 As for all `DOTNET_` settings, numbers are hexadecimal.
 
-The subset `clr` contains the optimizer, `clr.interpjit` builds only the optimizer. If it is missing or cannot be loaded, or on an
-architecture other than x64 and arm64, a message is logged and the feature is off. Interpreted methods run as they do without the
-setting.
+The subset `clr` contains the optimizer, `clr.interpjit` builds only the optimizer. When fallback is allowed and the optimizer
+cannot be loaded, the runtime logs a message and continues with the original compiler. Only x64 and arm64 support the
+optimizer.
 
 A Release build for a platform with a JIT contains no interpreter by default, so it also needs `-clrinterpreter`. This builds
 everything: `./build.sh clr+libs -rc Release -clrinterpreter` (`build.cmd` on Windows). Delete `artifacts` before adding the switch to
@@ -485,7 +486,7 @@ The optimizer finds out whether it supports a method before it allocates memory 
 
 `varargs` calls and methods are not supported by the interpreter at all, so in practice only a few rare constructs remain.
 
-The caller then uses the interpreter's compiler. This keeps the optimizer simple: a gap costs performance, not correctness.
+When fallback is allowed, the caller then uses the interpreter's compiler.
 
 With `DOTNET_InterpReportFallbacks=1`, the runtime prints each method that keeps the bytecode of the interpreter's compiler, and the
 reason. This includes interpreted methods that it never gives to the optimizer, such as IL stubs. Methods that the interpreter
@@ -494,6 +495,18 @@ skips and the native JIT compiles are not reported. With 2, a reported fallback 
 The JIT does not optimize methods over certain limits, for example 60,000 bytes of IL or 2,000 blocks. Here, methods up to five times
 as large are optimized without the phases that need SSA and the ones for loops, whose time and memory grow faster than the method
 (`Compiler::compUseLargeMethodPhases`). Even larger methods are compiled with minimal optimizations.
+
+### Strict mode
+
+With `DOTNET_InterpOneCompiler=2` both the initial compilation and any later optimization use RyuJIT. The build option
+`FEATURE_JIT_AS_INTERP_BACKEND` leaves out the original compiler and makes this policy unconditional. The runtime stops
+if the interpreter is enabled and the required optimizer cannot be loaded. If the optimizer cannot handle a selected method,
+the runtime prints its name and the reason and terminates the process, even with `DOTNET_InterpReportFallbacks=0`.
+This includes `varargs` and methods excluded by a checked JIT filter. Invalid IL still has its normal exception semantics.
+
+On a runtime with native JIT compilation, a method outside the interpreter selection may still use the native JIT.
+The optimizer explicitly reports this case to the VM. A runtime without native JIT compilation interprets all methods
+that need compilation. The interpreter settings only govern methods for which the runtime requests code.
 
 ## Relation to the interpreter's compiler
 

@@ -1052,10 +1052,17 @@ public:
         m_pCallees = pCallees;
     }
 
+    bool IsOutsideInterpreterSelection() const
+    {
+        LIMITED_METHOD_CONTRACT;
+        return m_outsideInterpreterSelection;
+    }
+
 private:
     uint32_t GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn);
 
     InterpreterLookahead::CalleeList* m_pCallees = NULL;
+    bool m_outsideInterpreterSelection = false;
 #endif // !DACCESS_COMPILE
 };
 #endif // FEATURE_INTERPRETER

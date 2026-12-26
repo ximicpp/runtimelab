@@ -29,6 +29,7 @@ JITMETADATAINFO(MethodFullName,                          const char*,      0)
 JITMETADATAINFO(TieringName,                             const char*,      0)
 #ifdef TARGET_INTERP
 JITMETADATAINFO(InterpSkipReason,                        const char*,      0)
+JITMETADATAINFO(InterpNotSelected,                       bool,             0)
 #endif
 JITMETADATAMETRIC(ActualCodeBytes,                       int,              JIT_METADATA_LOWER_IS_BETTER)
 JITMETADATAMETRIC(AllocatedHotCodeBytes,                 int,              JIT_METADATA_LOWER_IS_BETTER)

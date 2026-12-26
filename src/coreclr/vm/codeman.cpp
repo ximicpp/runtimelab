@@ -3889,7 +3889,10 @@ BOOL InterpreterJitManager::LoadInterpreter()
 // via config switch for testing purposes.
 #if defined(FEATURE_STATICALLY_LINKED) && !defined(FEATURE_DYNAMIC_CODE_COMPILED)
 #ifndef FEATURE_JIT_AS_INTERP_BACKEND
-    newInterpreter = InitializeStaticJIT(jitStartup, getJit);
+    if (!InterpreterTieringManager::IsStrict())
+    {
+        newInterpreter = InitializeStaticJIT(jitStartup, getJit);
+    }
 #endif
 
 #ifdef FEATURE_STATIC_INTERPRETER_OPTIMIZER
@@ -3904,13 +3907,16 @@ BOOL InterpreterJitManager::LoadInterpreter()
 #endif // FEATURE_STATIC_INTERPRETER_OPTIMIZER
 #else // FEATURE_STATICALLY_LINKED && !FEATURE_DYNAMIC_CODE_COMPILED
 #ifndef FEATURE_JIT_AS_INTERP_BACKEND
-    g_interpreterLoadData.jld_id = JIT_LOAD_INTERPRETER;
+    if (!InterpreterTieringManager::IsStrict())
+    {
+        g_interpreterLoadData.jld_id = JIT_LOAD_INTERPRETER;
 
-    LPWSTR interpreterPath = NULL;
+        LPWSTR interpreterPath = NULL;
 #ifdef _DEBUG
-    IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::INTERNAL_InterpreterPath, &interpreterPath));
+        IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::INTERNAL_InterpreterPath, &interpreterPath));
 #endif
-    LoadAndInitializeJIT(ExecutionManager::GetInterpreterName() DEBUGARG(interpreterPath), &m_interpreterHandle, &newInterpreter, &g_interpreterLoadData, getClrVmOs());
+        LoadAndInitializeJIT(ExecutionManager::GetInterpreterName() DEBUGARG(interpreterPath), &m_interpreterHandle, &newInterpreter, &g_interpreterLoadData, getClrVmOs());
+    }
 #endif // !FEATURE_JIT_AS_INTERP_BACKEND
 
     if (InterpreterTieringManager::IsOptimizerNeeded())
@@ -3920,15 +3926,19 @@ BOOL InterpreterJitManager::LoadInterpreter()
     }
 #endif // FEATURE_STATICALLY_LINKED && !FEATURE_DYNAMIC_CODE_COMPILED
 
-    if (m_optimizer == NULL)
+    if (InterpreterTieringManager::IsStrict())
+    {
+        if (m_optimizer == NULL)
+        {
+            EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("Failed to load the required interpreter optimizer"));
+        }
+        newInterpreter = m_optimizer;
+    }
+    else if (m_optimizer == NULL)
     {
         // Not every build contains it. No method has been compiled yet, so none has counters.
         InterpreterTieringManager::Disable();
     }
-
-#ifdef FEATURE_JIT_AS_INTERP_BACKEND
-    newInterpreter = m_optimizer;
-#endif
 
     InterpInitialize();
 

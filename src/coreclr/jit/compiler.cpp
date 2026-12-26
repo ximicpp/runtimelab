@@ -6440,7 +6440,12 @@ int Compiler::compCompileAfterInit(CORINFO_MODULE_HANDLE classPtr,
     }
 
     // Have we been told to be more selective in our Jitting?
+#ifdef TARGET_INTERP
+    // Apply the debug filter to root methods after interpreter selection.
+    if (compIsForInlining() && skipMethod())
+#else
     if (skipMethod())
+#endif
     {
         if (compIsForInlining())
         {
@@ -6834,10 +6839,23 @@ int Compiler::compCompileHelper(CORINFO_MODULE_HANDLE classPtr,
     }
 
 #ifdef TARGET_INTERP
-    // Methods with JIT_FLAG_TIER1 have been selected before
-    if (!compIsForInlining() && !opts.jitFlags->IsSet(JitFlags::JIT_FLAG_TIER1) && !interpIsSelected(this))
+    if (!compIsForInlining())
     {
-        return CORJIT_SKIPPED;
+#ifdef FEATURE_DYNAMIC_CODE_COMPILED
+        // Only an explicit selection miss allows a strict runtime to use the native JIT.
+        if (!opts.jitFlags->IsSet(JitFlags::JIT_FLAG_TIER1) && !interpIsSelected(this))
+        {
+            const bool notSelected = true;
+            JitMetadata::report(this, JitMetadata::InterpNotSelected, &notSelected, sizeof(notSelected));
+            return CORJIT_SKIPPED;
+        }
+#endif
+#ifdef DEBUG
+        if (skipMethod())
+        {
+            interpSkipMethod(this, "excluded by the JIT method filter");
+        }
+#endif
     }
 #endif // TARGET_INTERP
 

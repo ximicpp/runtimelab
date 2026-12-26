@@ -36,17 +36,24 @@ public:
     {
         LIMITED_METHOD_CONTRACT;
         s_mode = Mode::Disabled;
-        s_isOneCompiler = false;
+        s_oneCompiler = 0;
     }
 
     // Whether the optimizing compiler also does the first compilation of each method (DOTNET_InterpOneCompiler)
     static bool IsOneCompiler()
     {
         LIMITED_METHOD_CONTRACT;
+        return IsStrict() || (s_oneCompiler == 1);
+    }
+
+    // A build without the original compiler is always strict.
+    static bool IsStrict()
+    {
+        LIMITED_METHOD_CONTRACT;
 #ifdef FEATURE_JIT_AS_INTERP_BACKEND
         return true;
 #else
-        return s_isOneCompiler;
+        return s_oneCompiler > 1;
 #endif
     }
 
@@ -56,8 +63,7 @@ public:
         return IsOneCompiler() || (s_mode != Mode::Disabled);
     }
 
-    // Whether DOTNET_InterpTieringExcludeAssemblies lists the assembly of the method. Its methods keep the bytecode of the
-    // interpreter's own compiler, and they are not inlined into optimized methods.
+    // Excluded methods keep their initial bytecode and are not inlined into optimized methods.
     static bool IsExcluded(MethodDesc* pMD)
     {
         WRAPPER_NO_CONTRACT;
@@ -74,11 +80,11 @@ public:
     // Why the method keeps the bytecode of the interpreter's own compiler, or NULL if it can be optimized
     static const char* GetIneligibleReason(NativeCodeVersion codeVersion);
 
-    // Prints a method that the optimizing compiler does not compile (DOTNET_InterpReportFallbacks)
+    // Strict mode always names the unsupported method and stops, even when reporting is off.
     static void ReportFallback(MethodDesc* pMD, const char* reason)
     {
         WRAPPER_NO_CONTRACT;
-        if ((s_reportFallbacks != 0) && IsOptimizerNeeded())
+        if (IsStrict() || ((s_reportFallbacks != 0) && IsOptimizerNeeded()))
         {
             ReportFallbackWorker(pMD, reason);
         }
@@ -105,7 +111,7 @@ private:
     static void ReportFallbackWorker(MethodDesc* pMD, const char* reason);
 
     static Mode s_mode;
-    static bool s_isOneCompiler;
+    static DWORD s_oneCompiler;
     static DWORD s_reportFallbacks;
     static AssemblyNamesList* s_pExcludedAssemblies; // NULL if there are none
     static CrstStatic s_lock; // protects the fields below

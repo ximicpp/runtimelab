@@ -11565,7 +11565,11 @@ void CInterpreterJitInfo::reportMetadata(const char* key, const void* value, siz
 {
     STANDARD_VM_CONTRACT;
 
-    if (strcmp(key, "InterpSkipReason") == 0)
+    if (strcmp(key, "InterpNotSelected") == 0)
+    {
+        m_outsideInterpreterSelection = true;
+    }
+    else if (strcmp(key, "InterpSkipReason") == 0)
     {
         JIT_TO_EE_TRANSITION();
         InterpreterTieringManager::ReportFallback(m_pMethodBeingCompiled, static_cast<const char*>(value));
@@ -13254,8 +13258,10 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
 #endif // defined(ALLOW_SXS_JIT)
 
 #if defined(FEATURE_INTERPRETER) && !defined(FEATURE_JIT_AS_INTERP_BACKEND)
-    // The optimizing compiler skips the methods that it does not support
-    jitCompiler = (InterpreterTieringManager::IsOneCompiler() || comp->getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER1)) ? jitMgr->GetOptimizingCompiler() : NULL;
+    // In strict mode GetCompiler already returns the optimizer. Never retry with the original compiler.
+    const bool tryOptimizer = !InterpreterTieringManager::IsStrict() &&
+                              (InterpreterTieringManager::IsOneCompiler() || comp->getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER1));
+    jitCompiler = tryOptimizer ? jitMgr->GetOptimizingCompiler() : NULL;
     if (jitCompiler != NULL)
     {
         ret = jitCompiler->compileMethod(comp,
@@ -13889,6 +13895,10 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
             *isInterpreterCode = true;
             // TieredCompilationManager has nothing to do with the tiers of the interpreter
             *isTier0 = !isForInterpreterTier0 && interpreterJitInfo.getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
+        }
+        else if (InterpreterTieringManager::IsStrict() && !interpreterJitInfo.IsOutsideInterpreterSelection())
+        {
+            InterpreterTieringManager::ReportFallback(ftn, "the interpreter optimizer skipped a selected method");
         }
     }
 #endif // FEATURE_INTERPRETER
