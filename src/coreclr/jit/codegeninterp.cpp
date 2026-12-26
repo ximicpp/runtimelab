@@ -3412,19 +3412,19 @@ int32_t InterpCodeGen::DestFor(int32_t index)
 
     if (varTypeIsStruct(node))
     {
-        int32_t temp  = AllocStructTemp(node->GetLayout(m_compiler));
-        info.tempKind = (int8_t)(TK_Count + temp);
-        if (temp > 100)
+        int32_t temp = AllocStructTemp(node->GetLayout(m_compiler));
+        if (temp > INT16_MAX - TK_Count)
         {
             Bailout("too many struct temps");
         }
-        info.loc = m_structTemps[temp].offset;
+        info.tempKind = (int16_t)(TK_Count + temp);
+        info.loc      = m_structTemps[temp].offset;
         return info.loc;
     }
 
     TempKind kind = KindOf(node->TypeGet());
     info.loc      = AllocTemp(kind);
-    info.tempKind = (int8_t)kind;
+    info.tempKind = (int16_t)kind;
     if (info.user < 0)
     {
         // Unused value
