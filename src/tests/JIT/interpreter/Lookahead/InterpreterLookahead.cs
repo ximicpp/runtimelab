@@ -23,6 +23,10 @@ public class InterpreterLookahead
 {
     private static long CompiledByOtherThreads => JitInfo.GetCompiledMethodCount(currentThread: false) - JitInfo.GetCompiledMethodCount(currentThread: true);
 
+    // The interpreter is not a part of every build. Runtimes without a JIT contain it, for others it is a library.
+    private static bool HasInterpreter => !RuntimeFeature.IsDynamicCodeCompiled ||
+        Directory.GetFiles(Path.GetDirectoryName(typeof(object).Assembly.Location), "*clrinterpreter*").Length != 0;
+
     // Gives the background threads time to compile what they can
     private static void WaitForOtherThreads(long count = 1)
     {
@@ -90,7 +94,10 @@ public class InterpreterLookahead
     {
         long compiled = CallMethods(out int result);
         Assert.Equal(21, result);
-        Assert.Equal(0, compiled);
+        if (HasInterpreter)
+        {
+            Assert.Equal(0, compiled);
+        }
     }
 
     private abstract class Shape
@@ -131,7 +138,10 @@ public class InterpreterLookahead
     {
         long compiled = CallVirtualMethods(out int result);
         Assert.Equal(13, result);
-        Assert.Equal(0, compiled);
+        if (HasInterpreter)
+        {
+            Assert.Equal(0, compiled);
+        }
     }
 
     private interface INamed<T>
