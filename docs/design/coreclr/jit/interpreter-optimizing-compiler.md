@@ -350,10 +350,31 @@ The information uses the existing encoder and decoder, with offsets relative to 
 - Outgoing arguments are reported as pinned interior pointers during the call instruction, also while the runtime looks up the
   target, because the callee can report them as well.
 
-An object can stay alive until the method that used it returns. That is allowed, and the JIT does the same without optimizations.
-Inlining makes it more visible, because the references of the inlined method then belong to its caller. Some tests expect that an
-object is collected earlier. They can fail if their methods are optimized on the first call, and pass with the default settings.
-Known so far:
+Inlining can extend the lifetime of an object when a copy of a reference outlives the inlined method. Reusing a frame slot
+can overwrite that copy. Returning a temporary to the free list alone leaves its value in the frame.
+
+The optimizing interpreter compiler can clear dead scalar reference slots during final emission. The GC continues
+to report the same slots for the whole method. The compiler checks for the following opportunities.
+
+- Before a non-helper call, a tracked reference local must be past the end of its live range. The compiler
+  checks for a strict gap before the next owner of the physical slot. An earlier definition can write its
+  result directly to a local, so its first position already protects the new value.
+- At the exact start of the next range, the old reference can be cleared for a direct managed call result.
+  The call must write the same slot through a single full definition of a fresh tracked reference local.
+  This exception excludes protected regions, tail calls, unmanaged calls and return buffers.
+- Reference temporaries must still be on the free list before argument setup. A release during argument setup
+  records its position without clearing any operand in the middle of the setup.
+- At a join, a gap can be skipped only if every predecessor has passed it. An unconditional backedge after
+  a non-helper call in the same block can clear dead operands before returning to an earlier loop header.
+  Both ends must be outside protected regions. Live-out ranges include the end of the block.
+
+These rules leave async methods, filters and handler bodies alone. Pinned locals, address-exposed locals,
+byrefs and struct temporaries are excluded. Some copies can still keep an object alive until return.
+Initial compilation follows a separate policy. Background optimization affects subsequent invocations.
+An active frame continues with its existing bytecode.
+
+The `InterpreterGcLifetime` regression checks both the removal of dead copies and the survival of live references across
+collections. Cases that exposed these lifetimes with first-call optimization include the following tests.
 
 - `JIT/Methodical/Arrays/misc/arrres_il_r`
 - `GC/API/GC/Finalize`, `GC/API/GC/GetGenerationWR` and `GC/API/GC/KeepAliveNull`
@@ -362,7 +383,9 @@ Known so far:
 - `GC/Features/Finalizer/finalizeio/finalizeio` and `GC/Features/KeepAlive/keepaliveother/keepalivescope`
 - `GC/Scenarios/DoublinkList/doublinknoleak`, `GC/Scenarios/Dynamo/dynamo` and `GC/Scenarios/Samples/gc`
 
-All except `arrres_il_r` pass without inlining (`DOTNET_JitNoInline=1` in checked builds).
+The initial investigation also found that setting `DOTNET_JitNoInline=1` in checked builds avoided the listed failures
+except for `arrres_il_r`. Tests such as `GC/Features/Finalizer/finalizeio` can depend on whether another
+local overwrites the stale copy. A passing case alone does not show which physical slot kept an object alive.
 
 The JIT already computes the lifetimes, and reporting them would also save zeroing the slots. The difficulty is that an interpreter
 frame that waits for a callee has the same code offset as the instruction after the call. The destination of the call has no valid

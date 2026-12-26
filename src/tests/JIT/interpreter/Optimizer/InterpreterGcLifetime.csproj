@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RequiresProcessIsolation>true</RequiresProcessIsolation>
+    <DisableProjectBuild Condition="'$(TargetArchitecture)' != 'x64' and '$(TargetArchitecture)' != 'arm64'">true</DisableProjectBuild>
+    <JitOptimizationSensitive>true</JitOptimizationSensitive>
+    <CrossGenTest>false</CrossGenTest>
+    <NativeAotIncompatible>true</NativeAotIncompatible>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+  <ItemGroup>
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpMode" Value="1" />
+    <CLRTestEnvironmentVariable Include="DOTNET_Interpreter" Value="InterpreterGcLifetime*:*" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieredCompilation" Value="2" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieringThreshold" Value="1" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpReportFallbacks" Value="1" />
+    <Compile Include="InterpreterGcLifetime.cs" />
+    <ProjectReference Include="$(TestLibraryProjectPath)" />
+  </ItemGroup>
+</Project>
