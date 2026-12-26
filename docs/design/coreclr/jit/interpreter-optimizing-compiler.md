@@ -69,6 +69,17 @@ an existing Release build. Otherwise the trimmer removes a method that interpret
 The runtime and the optimizer must have the same configuration. A Checked optimizer in a Release runtime ends in a crash or an
 endless loop without a message, because `InterpMethod` and the numbers of the opcodes differ.
 
+### Selecting modules
+
+In the default mode (`DOTNET_InterpMode=0`), a method matching `DOTNET_Interpreter` selects its module for subsequent
+interpreter compilations. Matches in different modules are independent. Methods already compiled keep their code.
+Modules without a match keep the default behavior, including when no selector was supplied.
+
+The VM records a match with an interlocked update to the module's transient flags. A compilation that reads the flags
+before that update can still use the native JIT. The flag belongs to the loaded module instance and goes away with it.
+Loading the same assembly again starts with a fresh selection. A dynamic method has its own resolver scope, so an
+explicit match selects that method alone.
+
 ### When the feature is off
 
 The optimizer is not loaded, no counters are emitted and no thread is created. Some changes to the interpreter apply in any case:

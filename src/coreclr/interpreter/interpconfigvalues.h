@@ -31,7 +31,7 @@ CONFIG_INTEGER(InterpDirectAlloc, "InterpDirectAlloc", 0); // Use direct malloc/
 CONFIG_INTEGER(ShouldInjectFault, "InjectFault", 0); // Enable fault injection in the interpreter allocator
 RELEASE_CONFIG_INTEGER(InterpTieringThreshold, "InterpTieringThreshold", 1000); // With DOTNET_InterpTieredCompilation: count at which a method is optimized. A call counts 32, a loop iteration 1.
 RELEASE_CONFIG_INTEGER(InterpMode, "InterpMode", 0); // Interpreter mode, one of the following:
-// 0: default, do not use interpreter except explicit opt-in via DOTNET_Interpreter
+// 0: default, a DOTNET_Interpreter match selects the method and subsequent compilations in its module
 // 1: use interpreter for everything except (1) methods that have R2R compiled code and (2) all code in System.Private.CoreLib. All code in System.Private.CoreLib falls back to JIT if there is no R2R available for it.
 // 2: use interpreter for everything except intrinsics. All intrinsics fallback to JIT. Implies DOTNET_ReadyToRun=0.
 // 3: use interpreter for everything, the full interpreter-only mode, no fallbacks to R2R or JIT whatsoever. Implies DOTNET_ReadyToRun=0, DOTNET_EnableHWIntrinsic=0

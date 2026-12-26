@@ -11563,6 +11563,19 @@ void CInterpreterJitInfo::reportMetadata(const char* key, const void* value, siz
         InterpreterTieringManager::ReportFallback(m_pMethodBeingCompiled, static_cast<const char*>(value));
         EE_TO_JIT_TRANSITION();
     }
+#ifdef FEATURE_DYNAMIC_CODE_COMPILED
+    else if (strcmp(key, "InterpSelectModule") == 0)
+    {
+        JIT_TO_EE_TRANSITION();
+        CORINFO_MODULE_HANDLE scope = getMethodInfoInternal()->scope;
+        // Dynamic scopes identify individual resolvers, not their hosting module.
+        if (!IsDynamicScope(scope))
+        {
+            GetModule(scope)->SelectForInterpretation();
+        }
+        EE_TO_JIT_TRANSITION();
+    }
+#endif
 }
 
 LPVOID CInterpreterJitInfo::GetCookieForInterpreterCalliSig(CORINFO_SIG_INFO* szMetaSig)
@@ -13767,6 +13780,13 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
     if (interpreterMgr->IsInterpreterLoaded())
     {
         CInterpreterJitInfo interpreterJitInfo{ config, ftn, ILHeader, interpreterMgr };
+#ifdef FEATURE_DYNAMIC_CODE_COMPILED
+        CORINFO_METHOD_INFO* info = interpreterJitInfo.getMethodInfoInternal();
+        if (!IsDynamicScope(info->scope) && GetModule(info->scope)->IsSelectedForInterpretation())
+        {
+            info->options = (CorInfoOptions)(info->options | CORINFO_OPT_INTERPRET_MODULE);
+        }
+#endif
         const bool isForInterpreterTier1 = config->IsForInterpreterTier1();
         const bool isForInterpreterTier0 = !isForInterpreterTier1 && InterpreterTieringManager::IsEligible(nativeCodeVersion);
         if (isForInterpreterTier0)

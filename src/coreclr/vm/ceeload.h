@@ -662,6 +662,7 @@ private:
         // Used to indicate that this module has had it's IJW fixups properly installed.
         IS_IJW_FIXED_UP             = 0x00080000,
         IS_BEING_UNLOADED           = 0x00100000,
+        INTERPRETER_SELECTED        = 0x00200000,
     };
 
     static_assert(DEBUGGER_ALLOW_JIT_OPTS_PRIV >> DEBUGGER_INFO_SHIFT_PRIV == DebuggerAssemblyControlFlags::DACF_ALLOW_JIT_OPTS);
@@ -952,6 +953,20 @@ protected:
 
     BOOL IsReflectionEmit() const { WRAPPER_NO_CONTRACT; SUPPORTS_DAC; return (m_dwTransientFlags & IS_REFLECTION_EMIT) != 0; }
     bool IsSystem() { WRAPPER_NO_CONTRACT; SUPPORTS_DAC; return m_pPEAssembly->IsSystem(); }
+
+#if defined(FEATURE_INTERPRETER) && defined(FEATURE_DYNAMIC_CODE_COMPILED)
+    bool IsSelectedForInterpretation() const
+    {
+        LIMITED_METHOD_CONTRACT;
+        return (m_dwTransientFlags & INTERPRETER_SELECTED) != 0;
+    }
+
+    void SelectForInterpretation()
+    {
+        LIMITED_METHOD_CONTRACT;
+        SetTransientFlagInterlocked(INTERPRETER_SELECTED);
+    }
+#endif
 
     virtual BOOL IsEditAndContinueCapable() const { return FALSE; }
 

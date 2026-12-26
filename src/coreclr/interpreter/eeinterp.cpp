@@ -58,10 +58,6 @@ extern "C" INTERP_API ICorJitCompiler* getJit()
 }
 
 
-#if defined(FEATURE_DYNAMIC_CODE_COMPILED)
-static CORINFO_MODULE_HANDLE g_interpModule = NULL;
-#endif // FEATURE_DYNAMIC_CODE_COMPILED
-
 //****************************************************************************
 CorJitResult CILInterp::compileMethod(ICorJitInfo*         comp,
                                    CORINFO_METHOD_INFO* methodInfo,
@@ -80,14 +76,12 @@ CorJitResult CILInterp::compileMethod(ICorJitInfo*         comp,
 #if defined(FEATURE_DYNAMIC_CODE_COMPILED)
     bool doInterpret = false;
 
-    if ((g_interpModule != NULL) && (methodInfo->scope == g_interpModule))
-        doInterpret = true;
-
     {
         switch (InterpConfig.InterpMode())
         {
-            // 0: default, do not use interpreter except explicit opt-in via DOTNET_Interpreter
+            // 0: an explicit match opts the module in for subsequent compilations.
             case 0:
+                doInterpret = (methodInfo->options & CORINFO_OPT_INTERPRET_MODULE) != 0;
                 break;
 
             // 1: use interpreter for everything except (1) methods that have R2R compiled code and (2) all code in System.Private.CoreLib. All code in System.Private.CoreLib falls back to JIT if there is no R2R available for it.
@@ -115,12 +109,15 @@ CorJitResult CILInterp::compileMethod(ICorJitInfo*         comp,
                 break;
         }
 
-        // NOTE: We do this check even if doInterpret==true in order to populate g_interpModule
-        const char *methodName = compHnd->getMethodNameFromMetadata(methodInfo->ftn, nullptr, nullptr, nullptr, 0);
-        if (InterpConfig.Interpreter().contains(compHnd, methodInfo->ftn, compHnd->getMethodClass(methodInfo->ftn), &methodInfo->args))
+        if (!doInterpret && InterpConfig.Interpreter().contains(compHnd, methodInfo->ftn,
+                                                               compHnd->getMethodClass(methodInfo->ftn), &methodInfo->args))
         {
             doInterpret = true;
-            g_interpModule = methodInfo->scope;
+            if (InterpConfig.InterpMode() == 0)
+            {
+                // The VM owns the selection for the lifetime of this module instance.
+                compHnd->reportMetadata("InterpSelectModule", &doInterpret, sizeof(doInterpret));
+            }
         }
     }
 
