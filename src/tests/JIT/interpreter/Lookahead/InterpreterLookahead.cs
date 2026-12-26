@@ -36,7 +36,14 @@ public class InterpreterLookahead
         {
             Thread.Sleep(10);
         }
-        Thread.Sleep(50);
+        // If the framework is interpreted too, these threads also compile its methods. Wait until nothing is left.
+        long last;
+        do
+        {
+            last = CompiledByOtherThreads;
+            Thread.Sleep(50);
+        }
+        while (CompiledByOtherThreads != last);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)] private static int First0(int x) => Second0(x) + 1;
