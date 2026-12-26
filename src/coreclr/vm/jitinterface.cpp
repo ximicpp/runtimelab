@@ -13770,10 +13770,12 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
     InterpreterJitManager* interpreterMgr = ExecutionManager::GetInterpreterJitManager();
     if (!interpreterMgr->IsInterpreterLoaded() && g_pConfig->EnableInterpreter())
     {
-        if (
-            !interpreterMgr->LoadInterpreter())
+        if (!interpreterMgr->LoadInterpreter())
         {
-            EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("Failed to load interpreter"));
+            LPCWSTR message = InterpreterTieringManager::IsStrict()
+                ? W("Failed to load the required interpreter optimizer")
+                : W("Failed to load interpreter");
+            EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, message);
         }
     }
 

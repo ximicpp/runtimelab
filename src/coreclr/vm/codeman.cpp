@@ -3930,7 +3930,8 @@ BOOL InterpreterJitManager::LoadInterpreter()
     {
         if (m_optimizer == NULL)
         {
-            EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("Failed to load the required interpreter optimizer"));
+            // Report the failure in the caller after releasing m_interpreterLoadLock.
+            return FALSE;
         }
         newInterpreter = m_optimizer;
     }

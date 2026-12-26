@@ -74,6 +74,8 @@ public class StrictInterpreter
         }
         string output = stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
         Console.WriteLine($"{scenario} report={report} exit={process.ExitCode}\n{output}");
+        Assert.DoesNotContain("Assert failure", output);
+        Assert.DoesNotContain("Assertion failed", output);
         Assert.Contains(expected, output);
         if (scenario == "supported")
         {
@@ -81,7 +83,8 @@ public class StrictInterpreter
         }
         else
         {
-            Assert.DoesNotContain(process.ExitCode, new[] { 0, 100, 101 });
+            // COR_E_EXECUTIONENGINE on Windows and SIGABRT on Unix.
+            Assert.Equal(OperatingSystem.IsWindows() ? unchecked((int)0x80131506) : 134, process.ExitCode);
             Assert.DoesNotContain("unexpected", output);
             Assert.DoesNotContain("caught invalid program", output);
             if (scenario == "varargs")
