@@ -4297,6 +4297,131 @@ public unsafe class InterpreterOptimizer
     }
 
     // ------------------------------------------------------------------------------------------------------------
+    // Execution continues after a catch, while the native frames of the code that has thrown are still on the stack
+
+    [MethodImpl(NoInlining)]
+    private static int ThrowAtDepth(int depth, int kind, object o)
+    {
+        if (depth > 0)
+        {
+            // Every other call goes through compiled code
+            return 1 + (depth % 2 == 0 ? ThrowAtDepth(depth - 1, kind, o) : Compiled.Call(x => ThrowAtDepth(x, kind, o), depth - 1));
+        }
+        return kind switch
+        {
+            0 => throw new InvalidOperationException(),
+            1 => o.GetHashCode(),
+            2 => 1 / (kind - 2),
+            3 => s_array[-kind],
+            4 => ((string)new object()).Length,
+            _ => kind,
+        };
+    }
+
+    [MethodImpl(NoInlining)]
+    private static int CatchAtDepth(int depth, int kind)
+    {
+        int before = depth * 3 + kind;
+        double number = depth + 0.25;
+        int result;
+        try
+        {
+            result = ThrowAtDepth(depth, kind, null);
+        }
+        catch (Exception e)
+        {
+            result = e is InvalidOperationException ? 100 : e is NullReferenceException ? 101 : e is DivideByZeroException ? 102 : e is IndexOutOfRangeException ? 103 : e is InvalidCastException ? 104 : -1;
+        }
+        Assert.Equal(depth * 3 + kind, before);
+        Assert.Equal(depth + 0.25, number);
+        return result;
+    }
+
+    // A catch in each frame, before and after the call of the next one
+    [MethodImpl(NoInlining)]
+    private static int CatchInEachFrame(int depth)
+    {
+        int sum = CatchAtDepth(depth % 3, depth % 5);
+        if (depth > 0)
+        {
+            sum += CatchInEachFrame(depth - 1);
+        }
+        try
+        {
+            ThrowAtDepth(1, 0, null);
+        }
+        catch (InvalidOperationException) when (sum > 0)
+        {
+            sum++;
+        }
+        finally
+        {
+            sum++;
+        }
+        return sum;
+    }
+
+    // The second exception passes native frames, which have to be unwound after the first one was caught
+    private static class FailsAfterCatch<T>
+    {
+        public static int Value = 1;
+
+        static FailsAfterCatch()
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                s_int += CatchAtDepth(i, 0);
+            }
+            throw new ApplicationException();
+        }
+    }
+
+    [MethodImpl(NoInlining)]
+    private static void UseFailingClass<T>()
+    {
+        s_int = 0;
+        TypeInitializationException e = Assert.Throws<TypeInitializationException>(() => { s_int += FailsAfterCatch<T>.Value; });
+        Assert.IsType<ApplicationException>(e.InnerException);
+        Assert.Equal(300, s_int);
+    }
+
+    [Fact]
+    public static void ResumingAfterCatches()
+    {
+        for (int i = 0; i < WarmUp; i++)
+        {
+            for (int kind = 0; kind < 5; kind++)
+            {
+                Assert.Equal(100 + kind, CatchAtDepth(i % 4, kind));
+            }
+            Assert.Equal(5 + i % 4, CatchAtDepth(i % 4, 5));
+        }
+        for (int i = 0; i < 20; i++)
+        {
+            int expected = 0;
+            for (int depth = 0; depth <= i; depth++)
+            {
+                expected += 100 + depth % 5 + 2;
+            }
+            Assert.Equal(expected, CatchInEachFrame(i));
+            Assert.Equal(Compiled.KeepValues(x => 100 + x, i % 5, i * 0.75), Compiled.KeepValues(x => CatchAtDepth(3, x), i % 5, i * 0.75));
+        }
+        UseFailingClass<int>();
+        UseFailingClass<string>();
+
+        // The native stack must not grow
+        Thread thread = new Thread(() =>
+        {
+            for (int i = 0; i < 20_000; i++)
+            {
+                Assert.Equal(100, CatchAtDepth(i % 2, 0));
+            }
+        }, 512 * 1024);
+        thread.Start();
+        thread.Join();
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
     // Bit counting instructions
 
     // The leading zeros, the trailing zeros and the set bits

@@ -1064,7 +1064,7 @@ static NOINLINE void InterpBreakpoint(const int32_t *ip, const InterpMethodConte
             // ResumeAfterCatchException.
             if ((GetIP(&ctx) != (PCODE)ip) || (GetSP(&ctx) != (DWORD64)pFrame))
             {
-                ThrowResumeAfterCatchException(GetSP(&ctx), GetIP(&ctx));
+                InterpResumeAfterCatch(pInterpreterFrame, (InterpMethodContextFrame*)GetSP(&ctx), (const int32_t*)GetIP(&ctx));
             }
 
             // No SetIP change — restore the bypass so the original opcode runs once.
@@ -5296,7 +5296,9 @@ static void InitializeOpcodeSlots()
     s_firstHandler = first;
 }
 
-void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFirstFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs)
+// Runs interpreted code until the method of the first frame returns. After a catch, execution resumes in a new call of this
+// function, see InterpResumeAfterCatch. ip is NULL if a thread abort has to be raised at the ip of the frame.
+static void InterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pFrame, const int32_t* ip, InterpThreadContext* pThreadContext)
 {
     CONTRACTL
     {
@@ -5307,60 +5309,91 @@ void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFr
 
     MAKE_CURRENT_THREAD_AVAILABLE_EX(pThreadContext->pThread);
 
-    TADDR resumeSP = 0;
-    TADDR resumeIP = 0;
+    INSTALL_MANAGED_EXCEPTION_DISPATCHER;
+    INSTALL_UNWIND_AND_CONTINUE_HANDLER;
+
+    if (ip == NULL)
+    {
+        // Look up the handlers at the resume IP itself, as INTOP_THROW does, rather than at the instruction before
+        // it, as for a return address. After a catch, the resume IP is the catch leave island, which is covered by the
+        // try regions that enclose the catch's try region and not by the catch's own try region.
+        pInterpreterFrame->SetIsFaulting(true);
+        DispatchManagedException(kThreadAbortException);
+    }
+
+    const char* firstHandler = s_firstHandler;
+    const int32_t* loopStart = NULL;
+    uint64_t words1 = ReadBytecodeWords(ip);
+    uint64_t words2 = ReadBytecodeWords(ip + 2);
+    Handler* pHandler = (Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS));
+    while (true)
+    {
+        int8_t* stack = pFrame->pStack;
+        InterpMethod* pMethod = pFrame->startIp->Method;
+        pHandler(HANDLER_ARGUMENTS);
+
+        if (LIKELY(pThreadContext->interruptedHandler.pHandler == NULL))
+        {
+            // The method of the first frame has returned. MAKE CERTAIN not to trigger any GC between here and the return.
+            return;
+        }
+
+        // The handler needs another frame. The frames have to be here, because they are still in use after a catch.
+        pHandler = (Handler*)pThreadContext->interruptedHandler.pHandler;
+        pThreadContext->interruptedHandler.pHandler = NULL;
+        ip = pThreadContext->interruptedHandler.ip;
+        pFrame = pThreadContext->interruptedHandler.pFrame;
+        words1 = pThreadContext->interruptedHandler.words1;
+        words2 = pThreadContext->interruptedHandler.words2;
+        AddFrame(pInterpreterFrame, pThreadContext, pFrame, (InterpMethodContextFrame*)alloca(sizeof(InterpMethodContextFrame)));
+    }
+
+    UNREACHABLE();
+    UNINSTALL_UNWIND_AND_CONTINUE_HANDLER;
+    UNINSTALL_MANAGED_EXCEPTION_DISPATCHER;
+}
+
+// Assembly helpers. The first one calls the function. The second one abandons all native frames that this call has created
+// below resumeSP, and calls the function again. When it returns, the first helper returns.
+typedef void InterpExecLoopFunction(InterpreterFrame*, InterpMethodContextFrame*, const int32_t*, InterpThreadContext*);
+extern "C" void CallInterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pFrame, const int32_t* ip, InterpThreadContext* pThreadContext,
+    InterpExecLoopFunction* pFunction, TADDR* pResumeFP);
+extern "C" DECLSPEC_NORETURN void ResumeInterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pFrame, const int32_t* ip, InterpThreadContext* pThreadContext,
+    InterpExecLoopFunction* pFunction, TADDR resumeFP, TADDR resumeSP);
+
+void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFirstFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs)
+{
+    WRAPPER_NO_CONTRACT;
 
     pInterpreterFrame->SetExceptionClauseArgs(pExceptionClauseArgs);
     const int32_t* ip = StartFirstFrame(pInterpreterFrame, pFirstFrame, pThreadContext, pExceptionClauseArgs);
-    InterpMethodContextFrame* pFrame = pFirstFrame;
+    CallInterpExecLoop(pInterpreterFrame, pFirstFrame, ip, pThreadContext, &InterpExecLoop, pInterpreterFrame->GetResumeFPAddress());
+}
 
-MAIN_LOOP:
-    try
+void InterpResumeAfterCatch(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pResumeFrame, const int32_t* resumeIP)
+{
+    WRAPPER_NO_CONTRACT;
+
+    InterpThreadContext* pThreadContext = GetThread()->GetInterpThreadContext();
+    InterpMethodContextFrame* pLastFrame = pResumeFrame;
+    while (pLastFrame->pNext != NULL)
     {
-        INSTALL_MANAGED_EXCEPTION_DISPATCHER;
-        INSTALL_UNWIND_AND_CONTINUE_HANDLER;
-
-        const char* firstHandler = s_firstHandler;
-        const int32_t* loopStart = NULL;
-        uint64_t words1 = ReadBytecodeWords(ip);
-        uint64_t words2 = ReadBytecodeWords(ip + 2);
-        Handler* pHandler = (Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS));
-        while (true)
-        {
-            int8_t* stack = pFrame->pStack;
-            InterpMethod* pMethod = pFrame->startIp->Method;
-            pHandler(HANDLER_ARGUMENTS);
-
-            if (LIKELY(pThreadContext->interruptedHandler.pHandler == NULL))
-            {
-                // The method of the first frame has returned. MAKE CERTAIN not to trigger any GC between here and the return.
-                return;
-            }
-
-            // The handler needs another frame. The frames have to be here, because they are still in use after a catch.
-            pHandler = (Handler*)pThreadContext->interruptedHandler.pHandler;
-            pThreadContext->interruptedHandler.pHandler = NULL;
-            ip = pThreadContext->interruptedHandler.ip;
-            pFrame = pThreadContext->interruptedHandler.pFrame;
-            words1 = pThreadContext->interruptedHandler.words1;
-            words2 = pThreadContext->interruptedHandler.words2;
-            AddFrame(pInterpreterFrame, pThreadContext, pFrame, (InterpMethodContextFrame*)alloca(sizeof(InterpMethodContextFrame)));
-        }
-        UNREACHABLE();
-        UNINSTALL_UNWIND_AND_CONTINUE_HANDLER;
-        UNINSTALL_MANAGED_EXCEPTION_DISPATCHER;
+        pLastFrame = pLastFrame->pNext;
     }
-    catch (const ResumeAfterCatchException& ex)
-    {
-        ex.GetResumeContext(&resumeSP, &resumeIP);
-    }
+    UnwindToResumeFrame(pInterpreterFrame, pThreadContext, pLastFrame, (TADDR)pResumeFrame, (TADDR)resumeIP);
+    pResumeFrame->pNext = NULL; // the frames that follow are below the new stack pointer
 
-    // The handlers know which frame was the topmost one, but this function doesn't. Start with the last one of the list.
-    pFrame = pFirstFrame;
-    while (pFrame->pNext != NULL)
-    {
-        pFrame = pFrame->pNext;
-    }
+    // If the thread is being aborted, the abort has to be raised again now that the catch handler is done, like
+    // EECodeManager::ResumeAfterCatch does for compiled code.
+    const int32_t* ip = (COMPlusCheckForAbort((UINT_PTR)resumeIP) == NULL) ? resumeIP : NULL;
+
+    // As for compiled code, nothing in the abandoned native frames needs a destructor. A C++ exception would have to be thrown
+    // several times, because it can't pass the managed frames in between.
+    TADDR resumeFP = *pInterpreterFrame->GetResumeFPAddress();
+    TADDR resumeSP = ALIGN_DOWN(min(resumeFP, (TADDR)pResumeFrame), 2 * sizeof(TADDR));
+    __asan_handle_no_return();
+    ResumeInterpExecLoop(pInterpreterFrame, pResumeFrame, ip, pThreadContext, &InterpExecLoop, resumeFP, resumeSP);
+}
 
 #else // USE_HANDLER_FUNCTIONS
 #if !USE_COMPUTED_GOTO
@@ -5375,7 +5408,6 @@ MAIN_LOOP:
     {
         ex.GetResumeContext(&resumeSP, &resumeIP);
     }
-#endif // USE_HANDLER_FUNCTIONS
 
 RESUME_AFTER_CATCH:
     {
@@ -5388,10 +5420,8 @@ RESUME_AFTER_CATCH:
 
         // Set the current interpreter context to the resume one and continue execution from there
         ip = (int32_t*)resumeIP;
-#if !USE_HANDLER_FUNCTIONS
         stack = pFrame->pStack;
         pMethod = pFrame->startIp->Method;
-#endif // !USE_HANDLER_FUNCTIONS
 
         // If the thread is being aborted, the abort has to be raised again now that the catch handler is done, like
         // EECodeManager::ResumeAfterCatch does for compiled code.
@@ -5423,17 +5453,21 @@ RESUME_AFTER_CATCH:
 
     UNREACHABLE();
 
-#if !USE_HANDLER_FUNCTIONS
 EXIT_FRAME:
     // Exit the outermost frame of this InterpExecMethod; returns to parent interpreter frames are handled
     // in the dispatch loop (INTOP_EXIT_FRAME_NO_LOCALLOC). MAKE CERTAIN not to trigger any GC between here and the return.
     pThreadContext->pStackPointer = pFrame->pStack;
     return;
-#endif // !USE_HANDLER_FUNCTIONS
 
 RETHROW_RESUME_AFTER_CATCH:
     // Rethrow the exception to let it propagate to the correct resume frame
     ThrowResumeAfterCatchException(resumeSP, resumeIP);
 }
+
+void InterpResumeAfterCatch(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pResumeFrame, const int32_t* resumeIP)
+{
+    ThrowResumeAfterCatchException((TADDR)pResumeFrame, (TADDR)resumeIP);
+}
+#endif // USE_HANDLER_FUNCTIONS
 
 #endif // FEATURE_INTERPRETER

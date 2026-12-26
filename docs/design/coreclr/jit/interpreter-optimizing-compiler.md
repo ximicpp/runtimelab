@@ -392,6 +392,16 @@ table: `InterpEncodeOpcodes` adds it, and `InterpGetOpcode` removes it.
 The source of the instructions is the same for both forms. Macros such as `INTOP_CASE` and `INTOP_NEXT` make it a case of the loop
 or a function, see `interpexechandlers.h`. All other platforms use the loop.
 
+### Resuming after a catch
+
+When a catch handler has run, the native frames of the code that has thrown the exception are still on the stack, and the runtime
+has to get back to the interpreted frame with the handler. The loop uses a C++ exception for this. It cannot pass managed frames, so
+it is caught and thrown again at each boundary, and every throw takes much longer than the rest of the exception handling.
+
+With one function per instruction, the runtime leaves the native frames as it does for compiled code. `InterpResumeAfterCatch` sets
+the stack pointer to a position below the interpreted frame and calls `InterpExecLoop` again. The registers of the native caller
+are restored in the end by the assembly helper `CallInterpExecLoop`, which has made the first call.
+
 ### Two instructions with one dispatch
 
 `interpcombinations.def` lists pairs of instructions that often follow each other. Each of them has an opcode that runs both
