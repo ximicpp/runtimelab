@@ -5365,7 +5365,7 @@ void InterpreterStepHelper::AddInterpreterPatch(const int32_t* pIP)
 {
     CONTRACTL
     {
-        NOTHROW;
+        THROWS; // AddBindAndActivateNativeManagedPatch
         GC_NOTRIGGER;
     }
     CONTRACTL_END;
@@ -5392,7 +5392,7 @@ InterpreterStepHelper::StepSetupResult InterpreterStepHelper::SetupStep(
 {
     CONTRACTL
     {
-        NOTHROW;
+        THROWS; // AddInterpreterPatch
         GC_NOTRIGGER;
     }
     CONTRACTL_END;
