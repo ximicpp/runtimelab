@@ -58,7 +58,7 @@ class InterpCodeGen
         int32_t  root;      // index of the node that this one is emitted with
         int32_t  treeEnd;   // index of the last node of the tree
         int32_t  loc;       // frame offset of the value
-        int8_t   tempKind;  // temp to release once the value is consumed, -1 if there is none
+        int16_t  tempKind;  // temp to release once the value is consumed, -1 if there is none
         bool     contained; // emitted as part of its user
         bool     done;      // already emitted together with an operand
     };
