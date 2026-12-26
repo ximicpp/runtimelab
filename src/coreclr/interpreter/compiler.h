@@ -1065,6 +1065,8 @@ private:
     void    InitializeGlobalVar(int32_t var, int bbIndex);
     void    InitializeGlobalVarCB(int32_t *pVar, void *pData);
     void    InitializeGlobalVars();
+    void    CancelPendingClear(int32_t *pVar, void *pData);
+    void    ClearDeadRefsAtJoins();
     void    EndActiveCall(InterpInst *call);
     void    CompactActiveVars(int32_t *current_offset);
 

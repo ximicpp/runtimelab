@@ -514,6 +514,17 @@ as large are optimized without the phases that need SSA and the ones for loops, 
 
 ## Relation to the interpreter's compiler
 
+An initial frame can still be running when the optimizer publishes a new version of the method. The initial
+compiler handles one common case of a stale reference on its own. A conditional branch skips a block that
+copies an object local to an argument and calls a method. At the join, both paths still report the local.
+The compiler can clear its dedicated slot there if no later instruction reads or writes that local. A later
+access cancels a pending clear, and a later conditional call can establish a new one.
+
+This check applies to tier-zero code without debug code generation. It requires forward control flow and
+excludes exception regions, switches, address-taking, stack allocation and async methods. It leaves pinned
+locals and outgoing arguments alone. The `InterpreterInitialJoins` test exercises the first invocation of
+each target while optimization runs in the background.
+
 There are three ways to combine the two compilers.
 
 1. **Two libraries** (this prototype). It is the easiest to evaluate. The cost is a second library of about 1.9 MB on arm64 (0.8 MB

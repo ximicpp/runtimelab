@@ -459,4 +459,78 @@ void InterpCompiler::AllocOffsets()
     m_totalVarsStackSize = ALIGN_UP_TO(finalVarsStackSize, INTERP_STACK_ALIGNMENT);
 
     UpdateLocalIntervalMaps();
+    ClearDeadRefsAtJoins();
+}
+
+// An access on any later path, including a call argument or a new definition, cancels the clear.
+void InterpCompiler::CancelPendingClear(int32_t *pVar, void *pData)
+{
+    if ((unsigned)*pVar < (unsigned)m_numILVars)
+        static_cast<InterpBasicBlock**>(pData)[*pVar] = nullptr;
+}
+
+// A local passed to a conditional call is still reported as a root on both paths after the join.
+// Handle just a forward branch over an argument copy and a direct call. Do not change GC ranges.
+void InterpCompiler::ClearDeadRefsAtJoins()
+{
+    if (!m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0) ||
+        m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_DEBUG_CODE) || (m_methodInfo->locals.numArgs == 0) ||
+        (getEHcount(m_methodInfo) != 0) || m_methodInfo->args.isAsyncCall() || m_isAsyncVersionOfSyncMethod ||
+        m_hasLocalloc)
+        return;
+
+    const int firstLocal = m_numILVars - m_methodInfo->locals.numArgs;
+    InterpBasicBlock **pending = nullptr;
+    InterpBasicBlock *skipTarget = nullptr;
+    for (InterpBasicBlock *bb = m_pEntryBB; bb != nullptr; bb = bb->pNextBB)
+    {
+        // Only in forward layout can a final access in emission order prove death on every path.
+        if (bb->isBackwardBranchTarget || (bb->pNextBB && (bb->pNextBB->ilOffset < bb->ilOffset)))
+            return;
+
+        for (InterpInst *ins = bb->pFirstIns; ins != nullptr; ins = ins->pNext)
+        {
+            // LDLOCA's source is not listed in g_interpOpSVars. An alias could outlive the last load.
+            if ((ins->opcode == INTOP_LDLOCA) || (ins->opcode == INTOP_SWITCH) ||
+                ((InterpOpIsUncondBranch(ins->opcode) || InterpOpIsCondBranch(ins->opcode)) &&
+                 (ins->info.pTargetBB->ilOffset <= bb->ilOffset)))
+                return;
+            if (pending != nullptr)
+                ForEachInsVar(ins, pending, &InterpCompiler::CancelPendingClear);
+        }
+
+        InterpInst *last = bb->pLastIns;
+        if ((skipTarget != nullptr) && (bb->pNextBB == skipTarget) && last && (last->opcode == INTOP_CALL))
+        {
+            InterpInst *load = FirstRealIns(bb);
+            if ((load != nullptr) && (load->opcode == INTOP_MOV_P) && (NextRealIns(load) == last))
+            {
+                int var = load->sVars[0];
+                const InterpVar &arg = m_pVars[load->dVar];
+                if ((var >= firstLocal) && (var < m_numILVars) && (m_pVars[var].interpType == InterpTypeO) &&
+                    m_pVars[var].global && m_pVars[var].ILGlobal && !m_pVars[var].pinned &&
+                    arg.callArgs && (arg.call == last))
+                {
+                    if (pending == nullptr)
+                        pending = getAllocator(IMK_AllocOffsets).allocateZeroed<InterpBasicBlock*>(m_numILVars);
+                    pending[var] = skipTarget;
+                }
+            }
+        }
+        skipTarget = (last && InterpOpIsCondBranch(last->opcode)) ? last->info.pTargetBB : nullptr;
+    }
+
+    if (pending == nullptr)
+        return;
+
+    // Emit only after inspecting the entire method. The taken path must also run the clear.
+    for (int var = firstLocal; var < m_numILVars; var++)
+    {
+        if (pending[var] != nullptr)
+        {
+            InterpInst *clear = InsertInsBB(pending[var], nullptr, INTOP_LDNULL);
+            clear->ilOffset = -1; // No new IL sequence point.
+            clear->SetDVar(var);
+        }
+    }
 }
