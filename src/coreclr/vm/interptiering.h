@@ -80,13 +80,14 @@ public:
     // Why the method keeps the bytecode of the interpreter's own compiler, or NULL if it can be optimized
     static const char* GetIneligibleReason(NativeCodeVersion codeVersion);
 
-    // Strict mode always names the unsupported method and stops, even when reporting is off.
-    static void ReportFallback(MethodDesc* pMD, const char* reason)
+    // Prints a method that the optimizing compiler does not compile, or only without optimizations
+    // (DOTNET_InterpReportFallbacks). A method without any bytecode is fatal in strict mode, even when reporting is off.
+    static void ReportFallback(MethodDesc* pMD, const char* reason, bool isFatal = IsStrict())
     {
         WRAPPER_NO_CONTRACT;
-        if (IsStrict() || ((s_reportFallbacks != 0) && IsOptimizerNeeded()))
+        if (isFatal || ((s_reportFallbacks != 0) && IsOptimizerNeeded()))
         {
-            ReportFallbackWorker(pMD, reason);
+            ReportFallbackWorker(pMD, reason, isFatal);
         }
     }
 
@@ -108,7 +109,7 @@ private:
     static WorkItem* TakeWork();
     static void ProcessWorkItem(WorkItem* pItem);
     static void Optimize(MethodDesc* pMD);
-    static void ReportFallbackWorker(MethodDesc* pMD, const char* reason);
+    static void ReportFallbackWorker(MethodDesc* pMD, const char* reason, bool isFatal);
 
     static Mode s_mode;
     static DWORD s_oneCompiler;

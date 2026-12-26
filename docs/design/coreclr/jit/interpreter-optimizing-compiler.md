@@ -508,9 +508,13 @@ as large are optimized without the phases that need SSA and the ones for loops, 
 
 With `DOTNET_InterpOneCompiler=2` both the initial compilation and any later optimization use RyuJIT. The build option
 `FEATURE_JIT_AS_INTERP_BACKEND` leaves out the original compiler and makes this policy unconditional. The runtime stops
-if the interpreter is enabled and the required optimizer cannot be loaded. If the optimizer cannot handle a selected method,
-the runtime prints its name and the reason and terminates the process, even with `DOTNET_InterpReportFallbacks=0`.
+if the interpreter is enabled and the required optimizer cannot be loaded. If the optimizer cannot handle a selected method
+with MinOpts, the runtime prints its name and the reason and terminates the process, even with `DOTNET_InterpReportFallbacks=0`.
 This includes `varargs` and methods excluded by a checked JIT filter. Invalid IL still has its normal exception semantics.
+
+A method can be too complex for the optimized compilation only, for example because inlining and struct promotion need more
+local variables. This is not an error. A method that already has bytecode keeps it, and a method that is compiled for the first
+time is compiled again with MinOpts. `DOTNET_InterpReportFallbacks=1` reports both cases and `2` terminates the process.
 
 When RyuJIT does the first compilation, it uses MinOpts for methods in assemblies listed in
 `DOTNET_InterpTieringExcludeAssemblies`, even when interpreter tiering is off. These methods are never inlined.
@@ -654,7 +658,8 @@ This was tested on macOS arm64 with `FEATURE_DYNAMIC_CODE_COMPILED=0`, which is 
 ## Testing
 
 - `src/tests/JIT/interpreter/StrictInterpreter` uses child processes to check normal execution, excluded methods,
-  unsupported methods with reporting on and off, and a missing optimizer. This test requires the dynamic optimizer.
+  unsupported methods with reporting on and off, methods that cannot be optimized, and a missing optimizer. Checked builds use
+  `DOTNET_JitInterpSkipOptimized` to make the optimization of a method fail. This test requires the dynamic optimizer.
   Count it as unexecuted if the library is absent. For a static build verify the linked objects separately and
   exercise the runtime without precompiled code.
 - `src/tests/JIT/interpreter/Optimizer` contains a test for each problem that was found so far. It runs in both modes. Some tests

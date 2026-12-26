@@ -1058,11 +1058,19 @@ public:
         return m_outsideInterpreterSelection;
     }
 
+    // Why the optimizing compiler gave up in strict mode
+    const char* GetSkipReason() const
+    {
+        LIMITED_METHOD_CONTRACT;
+        return m_skipReason;
+    }
+
 private:
     uint32_t GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn);
 
     InterpreterLookahead::CalleeList* m_pCallees = NULL;
     bool m_outsideInterpreterSelection = false;
+    char m_skipReason[256] = "skipped a selected method";
 #endif // !DACCESS_COMPILE
 };
 #endif // FEATURE_INTERPRETER

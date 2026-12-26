@@ -14,6 +14,17 @@ public static class StrictInterpreterTarget
     public static int Supported() => 42;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int Loop(int count)
+    {
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            sum += i;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void Unsupported(__arglist) => Console.WriteLine("unexpected execution");
 }
 
@@ -29,10 +40,24 @@ public class StrictInterpreter
             return 100;
         }
 
-        Console.WriteLine("preparing varargs");
+        if (scenario == "tier1" || scenario == "once")
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                if (StrictInterpreterTarget.Loop(100) != 4950)
+                {
+                    return 102;
+                }
+            }
+            Console.WriteLine("result 4950");
+            return 100;
+        }
+
+        string method = scenario == "varargs" ? nameof(StrictInterpreterTarget.Unsupported) : nameof(StrictInterpreterTarget.Supported);
+        Console.WriteLine($"preparing {method}");
         try
         {
-            RuntimeHelpers.PrepareMethod(typeof(StrictInterpreterTarget).GetMethod(nameof(StrictInterpreterTarget.Unsupported)).MethodHandle);
+            RuntimeHelpers.PrepareMethod(typeof(StrictInterpreterTarget).GetMethod(method).MethodHandle);
             Console.WriteLine("unexpected success");
         }
         catch (InvalidProgramException)
@@ -74,6 +99,21 @@ public class StrictInterpreter
             start.Environment.Remove("DOTNET_JitStdOutFile");
             start.Environment.Remove("COMPlus_JitStdOutFile");
         }
+        if (scenario == "tier1" || scenario == "once")
+        {
+            // "tier1" already has bytecode when the optimized version fails. "once" compiles the method only once, with optimizations.
+            start.Environment["DOTNET_InterpTieredCompilation"] = scenario == "tier1" ? "2" : "0";
+            start.Environment["DOTNET_InterpTieringThreshold"] = "5";
+            start.Environment["DOTNET_JitInterpSkipOptimized"] = "StrictInterpreterTarget:Loop";
+            start.Environment["DOTNET_JitDisasmSummary"] = "1";
+            start.Environment["DOTNET_JitDebuggable"] = "0";
+            start.Environment.Remove("DOTNET_JitStdOutFile");
+            start.Environment.Remove("COMPlus_JitStdOutFile");
+        }
+        if (scenario == "filtered")
+        {
+            start.Environment["DOTNET_JitExclude"] = "StrictInterpreterTarget:Supported";
+        }
         if (scenario == "missing")
         {
             start.Environment["DOTNET_InterpOptimizerName"] = "missing_interpreter_optimizer_test";
@@ -92,12 +132,19 @@ public class StrictInterpreter
         Assert.DoesNotContain("Assert failure", output);
         Assert.DoesNotContain("Assertion failed", output);
         Assert.Contains(expected, output);
-        if (scenario == "supported" || scenario == "excluded")
+        if (scenario == "supported" || scenario == "excluded" || scenario == "tier1" || scenario == "once")
         {
             Assert.Equal(100, process.ExitCode);
+            Assert.DoesNotContain("Interpreter error", output);
             if (scenario == "excluded")
             {
                 CheckExcludedMethod(output);
+            }
+            else if (scenario == "tier1" || scenario == "once")
+            {
+                string tier = scenario == "tier1" ? "Tier0" : "MinOpts";
+                Assert.Matches($@"(?m)^ *[0-9]+: JIT compiled StrictInterpreterTarget:Loop\(int\):int \[{tier},", output);
+                Assert.DoesNotMatch(@"StrictInterpreterTarget:Loop\(int\):int \[(Tier1|FullOpts),", output);
             }
         }
         else
@@ -106,10 +153,11 @@ public class StrictInterpreter
             Assert.Equal(OperatingSystem.IsWindows() ? unchecked((int)0x80131506) : 134, process.ExitCode);
             Assert.DoesNotContain("unexpected", output);
             Assert.DoesNotContain("caught invalid program", output);
-            if (scenario == "varargs")
+            if (scenario == "varargs" || scenario == "filtered")
             {
-                Assert.Contains("preparing varargs", output);
-                Assert.Contains("Unsupported", output);
+                string method = scenario == "varargs" ? "Unsupported" : "Supported";
+                Assert.Contains($"preparing {method}", output);
+                Assert.Contains($"StrictInterpreterTarget::{method}(", output);
             }
         }
     }
@@ -131,8 +179,20 @@ public class StrictInterpreter
 
         Check(root, "supported", "1", "result 42");
         Check(root, "excluded", "1", "result 42");
-        Check(root, "varargs", "0", "Interpreter error: varargs");
-        Check(root, "varargs", "1", "Interpreter error: varargs");
+        if (TestLibrary.CoreClrConfigurationDetection.IsCheckedRuntime || TestLibrary.CoreClrConfigurationDetection.IsDebugRuntime)
+        {
+            // Failing to optimize a method is no error if it has bytecode or can be compiled with MinOpts
+            Check(root, "tier1", "1", "Interpreter fallback: JitInterpSkipOptimized: int32 [StrictInterpreter] StrictInterpreterTarget::Loop");
+            Check(root, "filtered", "0", "Interpreter error: excluded by the JIT method filter");
+            Check(root, "filtered", "1", "Interpreter error: excluded by the JIT method filter");
+            Check(root, "once", "1", "Interpreter fallback: JitInterpSkipOptimized: int32 [StrictInterpreter] StrictInterpreterTarget::Loop");
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            // Other platforms do not support varargs at all
+            Check(root, "varargs", "0", "Interpreter error: varargs");
+            Check(root, "varargs", "1", "Interpreter error: varargs");
+        }
         Check(root, "missing", "1", "Failed to load the required interpreter optimizer");
         return 100;
     }

@@ -942,6 +942,8 @@ RELEASE_CONFIG_INTEGER(InterpMode, "InterpMode", 0)
 RELEASE_CONFIG_INTEGER(InterpTieringThreshold, "InterpTieringThreshold", 1000)
 // Use the instructions in interpcombinations.def
 CONFIG_INTEGER(JitInterpCombine, "JitInterpCombine", 1)
+// Methods whose optimized version is treated as not supported
+CONFIG_METHODSET(JitInterpSkipOptimized, "JitInterpSkipOptimized")
 #endif // defined(TARGET_INTERP)
 
 // Allow to enregister locals with struct type.

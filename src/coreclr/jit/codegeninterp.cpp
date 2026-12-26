@@ -6249,6 +6249,14 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     {
         Bailout("varargs");
     }
+#ifdef DEBUG
+    if (comp->opts.OptimizationEnabled() &&
+        JitConfig.JitInterpSkipOptimized().contains(comp->info.compMethodHnd, comp->info.compClassHnd,
+                                                    &comp->info.compMethodInfo->args))
+    {
+        Bailout("JitInterpSkipOptimized");
+    }
+#endif
 
     if (comp->opts.OptimizationEnabled())
     {

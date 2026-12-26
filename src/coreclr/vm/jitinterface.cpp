@@ -11571,6 +11571,13 @@ void CInterpreterJitInfo::reportMetadata(const char* key, const void* value, siz
     }
     else if (strcmp(key, "InterpSkipReason") == 0)
     {
+        if (InterpreterTieringManager::IsStrict())
+        {
+            // The method can still get bytecode, see UnsafeJitFunction
+            strncpy_s(m_skipReason, sizeof(m_skipReason), static_cast<const char*>(value), _TRUNCATE);
+            return;
+        }
+
         JIT_TO_EE_TRANSITION();
         InterpreterTieringManager::ReportFallback(m_pMethodBeingCompiled, static_cast<const char*>(value));
         EE_TO_JIT_TRANSITION();
@@ -13820,6 +13827,30 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
             ret = UnsafeJitFunctionWorker(interpreterMgr, &interpreterJitInfo, nativeCodeVersion, pSizeOfCode);
         }
 
+        if (!ret && InterpreterTieringManager::IsStrict() && !interpreterJitInfo.IsOutsideInterpreterSelection())
+        {
+            CORJIT_FLAGS* pFlags = interpreterJitInfo.getJitFlagsInternal();
+            if (isForInterpreterTier1 ||
+                (!isForInterpreterTier0 && !pFlags->IsSet(CORJIT_FLAGS::CORJIT_FLAG_MIN_OPT) && !pFlags->IsSet(CORJIT_FLAGS::CORJIT_FLAG_DEBUG_CODE)))
+            {
+                // The optimized version can fail where MinOpts does not, for example because it needs more temps
+                InterpreterTieringManager::ReportFallback(ftn, interpreterJitInfo.GetSkipReason(), /* isFatal */ false);
+                if (isForInterpreterTier1)
+                {
+                    // InterpreterTieringManager::Optimize catches this, and the method keeps the bytecode that it has
+                    ThrowExceptionForJit(CORJIT_SKIPPED);
+                }
+                pFlags->Clear(CORJIT_FLAGS::CORJIT_FLAG_TIER1);
+                pFlags->Set(CORJIT_FLAGS::CORJIT_FLAG_MIN_OPT);
+                ret = UnsafeJitFunctionWorker(interpreterMgr, &interpreterJitInfo, nativeCodeVersion, pSizeOfCode);
+            }
+            if (!ret && !interpreterJitInfo.IsOutsideInterpreterSelection())
+            {
+                InterpreterLookahead::AbortIfWorker(); // the application doesn't have to call this method
+                InterpreterTieringManager::ReportFallback(ftn, interpreterJitInfo.GetSkipReason());
+            }
+        }
+
         // If successful, record data.
         if (ret)
         {
@@ -13897,10 +13928,6 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
             *isInterpreterCode = true;
             // TieredCompilationManager has nothing to do with the tiers of the interpreter
             *isTier0 = !isForInterpreterTier0 && interpreterJitInfo.getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
-        }
-        else if (InterpreterTieringManager::IsStrict() && !interpreterJitInfo.IsOutsideInterpreterSelection())
-        {
-            InterpreterTieringManager::ReportFallback(ftn, "the interpreter optimizer skipped a selected method");
         }
     }
 #endif // FEATURE_INTERPRETER

@@ -148,14 +148,14 @@ const char* InterpreterTieringManager::GetIneligibleReason(NativeCodeVersion cod
     return NULL;
 }
 
-void InterpreterTieringManager::ReportFallbackWorker(MethodDesc* pMD, const char* reason)
+void InterpreterTieringManager::ReportFallbackWorker(MethodDesc* pMD, const char* reason, bool isFatal)
 {
     STANDARD_VM_CONTRACT;
 
     SString name;
     pMD->GetFullMethodInfo(name);
-    minipal_log_print_info("Interpreter %s: %s: %s\n", IsStrict() ? "error" : "fallback", reason, name.GetUTF8());
-    if (IsStrict() || (s_reportFallbacks == 2))
+    minipal_log_print_info("Interpreter %s: %s: %s\n", isFatal ? "error" : "fallback", reason, name.GetUTF8());
+    if (isFatal || (s_reportFallbacks == 2))
     {
         minipal_log_flush_info();
         EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("The optimizing compiler of the interpreter does not compile a method"));
