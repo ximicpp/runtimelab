@@ -97,6 +97,7 @@ extern void DECLSPEC_NORETURN NOMEM();
 extern void DECLSPEC_NORETURN fatal(int errCode);
 #ifdef TARGET_INTERP
 extern void DECLSPEC_NORETURN interpSkipMethod(Compiler* comp, const char* reason);
+extern bool                   interpIsSelected(Compiler* comp);
 #endif
 
 extern void DECLSPEC_NORETURN noWayAssertBody();

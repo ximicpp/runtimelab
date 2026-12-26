@@ -11485,7 +11485,7 @@ uint32_t CInterpreterJitInfo::GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn)
 
     JIT_TO_EE_TRANSITION();
 
-    if ((ftn != NULL) && m_jitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER1) && GetMethod(ftn)->IsExpectedToRunMachineCode())
+    if ((ftn != NULL) && (m_jitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER1) || InterpreterTieringManager::IsOneCompiler()) && GetMethod(ftn)->IsExpectedToRunMachineCode())
     {
         result = CORINFO_FLG_COMPILED;
     }
@@ -13255,7 +13255,7 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
 
 #ifdef FEATURE_INTERPRETER
     // The optimizing compiler skips the methods that it does not support
-    jitCompiler = comp->getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER1) ? jitMgr->GetOptimizingCompiler() : NULL;
+    jitCompiler = (InterpreterTieringManager::IsOneCompiler() || comp->getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER1)) ? jitMgr->GetOptimizingCompiler() : NULL;
     if (jitCompiler != NULL)
     {
         ret = jitCompiler->compileMethod(comp,
@@ -13266,18 +13266,18 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
 
         if (FAILED(ret))
         {
-            if (ret != CORJIT_SKIPPED) // see CInterpreterJitInfo::reportMetadata
-            {
-                InterpreterTieringManager::ReportFallback(nativeCodeVersion.GetMethodDesc(), (ret == CORJIT_BADCODE) ? "invalid IL" : "error in the JIT");
-            }
             comp->ResetForJitRetry();
-            ret = CORJIT_SKIPPED;
+            if ((ret != CORJIT_SKIPPED) && !InterpreterTieringManager::IsOneCompiler())
+            {
+                // See CInterpreterJitInfo::reportMetadata for CORJIT_SKIPPED
+                InterpreterTieringManager::ReportFallback(nativeCodeVersion.GetMethodDesc(), (ret == CORJIT_BADCODE) ? "invalid IL" : "error in the JIT");
+                ret = CORJIT_SKIPPED;
+            }
         }
     }
 #endif // FEATURE_INTERPRETER
 
-    // CORJIT_SKIPPED also evaluates as "FAILED"
-    if (FAILED(ret))
+    if (ret == CORJIT_SKIPPED)
     {
         jitCompiler = jitMgr->GetCompiler();
         ret = jitCompiler->compileMethod(comp,
@@ -13788,9 +13788,13 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         {
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER1);
         }
-        else if (!isForInterpreterTier0 && !isForInterpreterTier1)
+        else if (!isForInterpreterTier0 && !isForInterpreterTier1 && !InterpreterTieringManager::IsOneCompiler())
         {
             ineligibleReason = InterpreterTieringManager::GetIneligibleReason(nativeCodeVersion);
+        }
+        if (InterpreterTieringManager::IsOneCompiler() && InterpreterTieringManager::IsExcluded(ftn))
+        {
+            interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_MIN_OPT);
         }
         if (InterpreterLookahead::IsEnabled() && !isForInterpreterTier1 && !isMulticastStub)
         {

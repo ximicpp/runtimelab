@@ -305,6 +305,7 @@ RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookahead, W("InterpLookahead"), 0, "Max
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookaheadMaxCost, W("InterpLookaheadMaxCost"), 24, "How unlikely the call of a method may be for InterpLookahead to compile it. A call that always runs costs 1, a conditional call 14.")
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookaheadLog, W("InterpLookaheadLog"), 0, "Print the number of methods that InterpLookahead has compiled to stderr at exit.")
 RETAIL_CONFIG_STRING_INFO(EXTERNAL_InterpOptimizerName, W("InterpOptimizerName"), "Optimizing compiler to use for InterpTieredCompilation")
+RETAIL_CONFIG_DWORD_INFO(UNSUPPORTED_InterpOneCompiler, W("InterpOneCompiler"), 0, "1: use the optimizing compiler of the interpreter for the first compilation of a method too. Methods that it does not support still use the interpreter's own compiler. 2: never use that one.")
 RETAIL_CONFIG_DWORD_INFO(UNSUPPORTED_InterpReportFallbacks, W("InterpReportFallbacks"), 0, "With InterpTieredCompilation, 1: print each method that the optimizing compiler does not compile, and the reason; 2: also stop the process.")
 #endif // FEATURE_INTERPRETER
 

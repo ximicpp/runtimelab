@@ -3889,7 +3889,7 @@ BOOL InterpreterJitManager::LoadInterpreter()
     newInterpreter = InitializeStaticJIT(jitStartup, getJit);
 
 #ifdef FEATURE_STATIC_INTERPRETER_OPTIMIZER
-    if (InterpreterTieringManager::GetMode() != InterpreterTieringManager::Mode::Disabled)
+    if (InterpreterTieringManager::IsOptimizerNeeded())
     {
         m_optimizer = InitializeStaticJIT(interpOptimizerStartup, getInterpOptimizer);
         if (m_optimizer != NULL)
@@ -3907,7 +3907,7 @@ BOOL InterpreterJitManager::LoadInterpreter()
 #endif
     LoadAndInitializeJIT(ExecutionManager::GetInterpreterName() DEBUGARG(interpreterPath), &m_interpreterHandle, &newInterpreter, &g_interpreterLoadData, getClrVmOs());
 
-    if (InterpreterTieringManager::GetMode() != InterpreterTieringManager::Mode::Disabled)
+    if (InterpreterTieringManager::IsOptimizerNeeded())
     {
         g_interpreterOptimizerLoadData.jld_id = JIT_LOAD_INTERPRETER_OPTIMIZER;
         LoadAndInitializeJIT(ExecutionManager::GetInterpreterOptimizerName() DEBUGARG(NULL), &m_optimizerHandle, &m_optimizer, &g_interpreterOptimizerLoadData, getClrVmOs());

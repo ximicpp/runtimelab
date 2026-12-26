@@ -440,6 +440,10 @@ BasicBlock* Compiler::fgCreateGCPoll(GCPollType pollType, BasicBlock* block)
 
 bool Compiler::fgCanSwitchToOptimized()
 {
+#ifdef TARGET_INTERP
+    // The loops of the first version count their iterations, so that it is soon replaced
+    return false;
+#else
     bool result = opts.jitFlags->IsSet(JitFlags::JIT_FLAG_TIER0) && !opts.jitFlags->IsSet(JitFlags::JIT_FLAG_MIN_OPT) &&
                   !opts.compDbgCode && !compIsForInlining();
     if (result)
@@ -450,6 +454,7 @@ bool Compiler::fgCanSwitchToOptimized()
     }
 
     return result;
+#endif // TARGET_INTERP
 }
 
 //------------------------------------------------------------------------

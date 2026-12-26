@@ -10,6 +10,7 @@
 #include <minipal/log.h>
 
 InterpreterTieringManager::Mode InterpreterTieringManager::s_mode = Mode::Disabled;
+bool InterpreterTieringManager::s_isOneCompiler = false;
 DWORD InterpreterTieringManager::s_reportFallbacks = 0;
 AssemblyNamesList* InterpreterTieringManager::s_pExcludedAssemblies = NULL;
 CrstStatic InterpreterTieringManager::s_lock;
@@ -71,6 +72,9 @@ void InterpreterTieringManager::StaticInitialize()
         return;
     }
 
+    s_isOneCompiler = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpOneCompiler) != 0;
+    s_reportFallbacks = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpReportFallbacks);
+
     switch (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpTieredCompilation))
     {
         case 0:
@@ -86,8 +90,6 @@ void InterpreterTieringManager::StaticInitialize()
 #endif
             break;
     }
-
-    s_reportFallbacks = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpReportFallbacks);
 
     NewArrayHolder<WCHAR> wszExcludedAssemblies;
     IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpTieringExcludeAssemblies, &wszExcludedAssemblies));

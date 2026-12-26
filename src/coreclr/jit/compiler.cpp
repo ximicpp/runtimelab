@@ -6833,6 +6833,14 @@ int Compiler::compCompileHelper(CORINFO_MODULE_HANDLE classPtr,
         return CORJIT_SKIPPED;
     }
 
+#ifdef TARGET_INTERP
+    // Methods with JIT_FLAG_TIER1 have been selected before
+    if (!compIsForInlining() && !opts.jitFlags->IsSet(JitFlags::JIT_FLAG_TIER1) && !interpIsSelected(this))
+    {
+        return CORJIT_SKIPPED;
+    }
+#endif // TARGET_INTERP
+
 #ifdef DEBUG
 
     if (verbose)

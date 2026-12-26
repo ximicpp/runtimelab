@@ -36,6 +36,20 @@ public:
     {
         LIMITED_METHOD_CONTRACT;
         s_mode = Mode::Disabled;
+        s_isOneCompiler = false;
+    }
+
+    // Whether the optimizing compiler also does the first compilation of each method (DOTNET_InterpOneCompiler)
+    static bool IsOneCompiler()
+    {
+        LIMITED_METHOD_CONTRACT;
+        return s_isOneCompiler;
+    }
+
+    static bool IsOptimizerNeeded()
+    {
+        LIMITED_METHOD_CONTRACT;
+        return IsOneCompiler() || (s_mode != Mode::Disabled);
     }
 
     // Whether DOTNET_InterpTieringExcludeAssemblies lists the assembly of the method. Its methods keep the bytecode of the
@@ -60,7 +74,7 @@ public:
     static void ReportFallback(MethodDesc* pMD, const char* reason)
     {
         WRAPPER_NO_CONTRACT;
-        if ((s_reportFallbacks != 0) && (s_mode != Mode::Disabled))
+        if ((s_reportFallbacks != 0) && IsOptimizerNeeded())
         {
             ReportFallbackWorker(pMD, reason);
         }
@@ -87,6 +101,7 @@ private:
     static void ReportFallbackWorker(MethodDesc* pMD, const char* reason);
 
     static Mode s_mode;
+    static bool s_isOneCompiler;
     static DWORD s_reportFallbacks;
     static AssemblyNamesList* s_pExcludedAssemblies; // NULL if there are none
     static CrstStatic s_lock; // protects the fields below

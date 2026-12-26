@@ -244,6 +244,7 @@ class InterpCodeGen
     void    EmitTarget(int32_t instrIndex, BasicBlock* target);
     void    EmitJump(BasicBlock* target);
     bool    IsBackEdge(BasicBlock* target);
+    void    EmitTierCount(int32_t weight);
     int32_t DataItem(void* value);
     int32_t NewDataItem(void* value);
     int32_t HelperData(CorInfoHelpFunc helper);

@@ -73,7 +73,49 @@ void DECLSPEC_NORETURN interpSkipMethod(Compiler* comp, const char* reason)
     {
         JitMetadata::report(comp, JitMetadata::InterpSkipReason, reason, strlen(reason));
     }
+    const bool isOnlyCompiler = (JitConfig.InterpOneCompiler() > 1);
+    if (isOnlyCompiler)
+    {
+        IMPL_LIMITATION(reason);
+    }
     fatal(CORJIT_SKIPPED);
+}
+
+//------------------------------------------------------------------------
+// interpIsSelected: Whether the method should be interpreted, according to the configuration. Follows
+// CILInterp::compileMethod.
+//
+bool interpIsSelected(Compiler* comp)
+{
+    // DOTNET_Interpreter also selects all later methods of the same module
+    static CORINFO_MODULE_HANDLE s_module = nullptr;
+
+    COMP_HANDLE                compHnd  = comp->info.compCompHnd;
+    CORINFO_METHOD_INFO* const method   = comp->info.compMethodInfo;
+    bool                       selected = true;
+    switch (JitConfig.InterpMode())
+    {
+        case 0:
+            selected = (s_module != nullptr) && (method->scope == s_module);
+            break;
+        case 1:
+        {
+            const char* assembly = compHnd->getClassAssemblyName(compHnd->getMethodClass(method->ftn));
+            selected             = (assembly == nullptr) || (strcmp(assembly, "System.Private.CoreLib") != 0);
+            break;
+        }
+        case 2:
+            selected = (comp->info.compFlags & CORINFO_FLG_INTRINSIC) == 0;
+            break;
+        default:
+            break;
+    }
+    if (!selected && JitConfig.Interpreter().contains(method->ftn, comp->info.compClassHnd, &method->args))
+    {
+        selected = true;
+        s_module = method->scope;
+    }
+    return selected;
 }
 
 void InterpCodeGen::Bailout(const char* reason)
@@ -141,11 +183,25 @@ bool InterpCodeGen::IsBackEdge(BasicBlock* target)
     return m_blockOffset[target->bbNum] >= 0;
 }
 
+// EmitTierCount: The first version of a method counts calls and loop iterations, so that the runtime can find the
+// methods that are worth optimizing.
+void InterpCodeGen::EmitTierCount(int32_t weight)
+{
+    if (m_compiler->opts.IsTier0())
+    {
+        Emit(INTOP_TIER_COUNT, weight);
+    }
+}
+
 void InterpCodeGen::EmitJump(BasicBlock* target)
 {
     if (m_block->NextIs(target))
     {
         return;
+    }
+    if (IsBackEdge(target))
+    {
+        EmitTierCount(INTERP_TIER_COUNT_LOOP);
     }
     Op(IsBackEdge(target) ? INTOP_J_BR_POLL : INTOP_BR);
     EmitTarget(m_lastInstr, target);
@@ -2144,6 +2200,10 @@ void InterpCodeGen::EmitJTrue(GenTree* node)
         std::swap(target, other);
     }
     bool loop = IsBackEdge(target);
+    if (loop)
+    {
+        EmitTierCount(INTERP_TIER_COUNT_LOOP);
+    }
 
     if (!relop->OperIs(GT_EQ, GT_NE, GT_LT, GT_LE, GT_GT, GT_GE) || !Info(relop).contained)
     {
@@ -2232,6 +2292,7 @@ void InterpCodeGen::EmitSwitch(GenTree* node)
     }
     if (loop)
     {
+        EmitTierCount(INTERP_TIER_COUNT_LOOP);
         Op(INTOP_SAFEPOINT);
     }
     if (genTypeSize(genActualType(node->gtGetOp1())) == 8)
@@ -5419,6 +5480,7 @@ void InterpCodeGen::EmitAll()
     {
         Emit(INTOP_J_ENTRY, m_zeroStart, (m_zeroEnd - m_zeroStart) / 8);
     }
+    EmitTierCount(INTERP_TIER_COUNT_CALL);
     if (comp->opts.IsReversePInvoke() && comp->compHasSecretStubArgument() &&
         (m_lclOffset[comp->lvaGetSecretStubArgumentVar()] >= 0))
     {
@@ -5717,7 +5779,8 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
         InterpMethod(comp->info.compMethodHnd, m_argsSize, allocaSize, (void**)(exec + dataItemsOffset),
                      /* initLocals */ comp->info.compInitMem, comp->opts.IsReversePInvoke(),
                      comp->opts.IsReversePInvoke() && comp->compHasSecretStubArgument(),
-                     /* isOptimized */ true, (int32_t)m_code.size(), /* tierCounter */ 0);
+                     /* isOptimized */ comp->opts.OptimizationEnabled(), (int32_t)m_code.size(),
+                     JitConfig.InterpTieringThreshold());
     method->hasCombinedInstructions = m_hasCombinedInstructions;
     *(InterpMethod**)base           = (InterpMethod*)(exec + interpMethodOffset);
 
