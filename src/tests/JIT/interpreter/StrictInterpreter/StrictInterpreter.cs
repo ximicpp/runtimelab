@@ -42,6 +42,12 @@ public class StrictInterpreter
         return 101;
     }
 
+    private static void CheckExcludedMethod(string output)
+    {
+        // Checked includes the return type in the JIT summary. Release omits it.
+        Assert.Matches(@"(?m)^ *[0-9]+: JIT compiled StrictInterpreterTarget:Supported\(\)(?::int)? \[MinOpts,", output);
+    }
+
     // Run the wrapper again. Only the target method is selected for interpretation.
     private static void Check(string root, string scenario, string report, string expected)
     {
@@ -89,7 +95,10 @@ public class StrictInterpreter
         if (scenario == "supported" || scenario == "excluded")
         {
             Assert.Equal(100, process.ExitCode);
-            Assert.Contains("result 42", output);
+            if (scenario == "excluded")
+            {
+                CheckExcludedMethod(output);
+            }
         }
         else
         {
@@ -121,7 +130,7 @@ public class StrictInterpreter
         }
 
         Check(root, "supported", "1", "result 42");
-        Check(root, "excluded", "1", "StrictInterpreterTarget:Supported():int [MinOpts");
+        Check(root, "excluded", "1", "result 42");
         Check(root, "varargs", "0", "Interpreter error: varargs");
         Check(root, "varargs", "1", "Interpreter error: varargs");
         Check(root, "missing", "1", "Failed to load the required interpreter optimizer");
