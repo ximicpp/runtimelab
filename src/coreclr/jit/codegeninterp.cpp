@@ -68,7 +68,11 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
 void DECLSPEC_NORETURN interpSkipMethod(Compiler* comp, const char* reason)
 {
     JITDUMP("Interpreter JIT skips the method: %s\n", reason);
-    JitMetadata::report(comp->impInlineRoot(), JitMetadata::InterpSkipReason, reason, strlen(reason));
+    // If only the inlining of a method fails, its caller is still compiled
+    if (!comp->compIsForInlining())
+    {
+        JitMetadata::report(comp, JitMetadata::InterpSkipReason, reason, strlen(reason));
+    }
     fatal(CORJIT_SKIPPED);
 }
 
