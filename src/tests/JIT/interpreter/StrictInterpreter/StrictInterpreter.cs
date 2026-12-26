@@ -23,7 +23,7 @@ public class StrictInterpreter
 
     private static int RunChild(string scenario)
     {
-        if (scenario == "supported")
+        if (scenario == "supported" || scenario == "excluded")
         {
             Console.WriteLine($"result {StrictInterpreterTarget.Supported()}");
             return 100;
@@ -59,6 +59,15 @@ public class StrictInterpreter
         start.Environment["DOTNET_InterpTieredCompilation"] = "0";
         start.Environment["DOTNET_InterpReportFallbacks"] = report;
         start.Environment["DOTNET_DbgEnableMiniDump"] = "0";
+        if (scenario == "excluded")
+        {
+            // With tiering off there is only one compilation. Check the tier even when the result is correct.
+            start.Environment["DOTNET_InterpTieringExcludeAssemblies"] = typeof(StrictInterpreterTarget).Assembly.GetName().Name;
+            start.Environment["DOTNET_JitDisasmSummary"] = "1";
+            start.Environment["DOTNET_JitDebuggable"] = "0";
+            start.Environment.Remove("DOTNET_JitStdOutFile");
+            start.Environment.Remove("COMPlus_JitStdOutFile");
+        }
         if (scenario == "missing")
         {
             start.Environment["DOTNET_InterpOptimizerName"] = "missing_interpreter_optimizer_test";
@@ -77,9 +86,10 @@ public class StrictInterpreter
         Assert.DoesNotContain("Assert failure", output);
         Assert.DoesNotContain("Assertion failed", output);
         Assert.Contains(expected, output);
-        if (scenario == "supported")
+        if (scenario == "supported" || scenario == "excluded")
         {
             Assert.Equal(100, process.ExitCode);
+            Assert.Contains("result 42", output);
         }
         else
         {
@@ -111,6 +121,7 @@ public class StrictInterpreter
         }
 
         Check(root, "supported", "1", "result 42");
+        Check(root, "excluded", "1", "StrictInterpreterTarget:Supported():int [MinOpts");
         Check(root, "varargs", "0", "Interpreter error: varargs");
         Check(root, "varargs", "1", "Interpreter error: varargs");
         Check(root, "missing", "1", "Failed to load the required interpreter optimizer");

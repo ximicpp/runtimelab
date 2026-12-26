@@ -78,7 +78,12 @@ void InterpreterTieringManager::StaticInitialize()
     switch (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpTieredCompilation))
     {
         case 0:
-            return;
+            // Even without a second compilation the optimizer must honor the exclusion list.
+            if (!IsOneCompiler())
+            {
+                return;
+            }
+            break;
         case 2:
             s_mode = Mode::Synchronous;
             break;
@@ -98,8 +103,11 @@ void InterpreterTieringManager::StaticInitialize()
         s_pExcludedAssemblies = new AssemblyNamesList(wszExcludedAssemblies);
     }
 
-    s_lock.Init(CrstLeafLock);
-    s_workAvailableEvent.CreateAutoEvent(false);
+    if (s_mode != Mode::Disabled)
+    {
+        s_lock.Init(CrstLeafLock);
+        s_workAvailableEvent.CreateAutoEvent(false);
+    }
 }
 
 const char* InterpreterTieringManager::GetIneligibleReason(NativeCodeVersion codeVersion)

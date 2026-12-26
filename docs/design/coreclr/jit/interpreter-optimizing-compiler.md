@@ -504,6 +504,9 @@ if the interpreter is enabled and the required optimizer cannot be loaded. If th
 the runtime prints its name and the reason and terminates the process, even with `DOTNET_InterpReportFallbacks=0`.
 This includes `varargs` and methods excluded by a checked JIT filter. Invalid IL still has its normal exception semantics.
 
+When RyuJIT does the first compilation, it uses MinOpts for methods in assemblies listed in
+`DOTNET_InterpTieringExcludeAssemblies`, even when interpreter tiering is off. These methods are never inlined.
+
 On a runtime with native JIT compilation, a method outside the interpreter selection may still use the native JIT.
 The optimizer explicitly reports this case to the VM. A runtime without native JIT compilation interprets all methods
 that need compilation. The interpreter settings only govern methods for which the runtime requests code.
