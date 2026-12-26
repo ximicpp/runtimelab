@@ -312,6 +312,7 @@ class InterpCodeGen
     void    EmitLea(int32_t dst, const AddrMode& am);
     void    EmitBoundsCheck64(int32_t index, int32_t length, bool isLength64);
     void    EmitIndexAddr(GenTreeIndexAddr* node, int32_t dst);
+    void    EmitInitBlock(int32_t addr, GenTree* data, unsigned size);
     void    EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout);
     void    EmitBlockStore(GenTreeBlk* store);
     void    EmitBinary(GenTree* node, int32_t dst);

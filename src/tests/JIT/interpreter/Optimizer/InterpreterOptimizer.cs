@@ -943,6 +943,13 @@ public unsafe class InterpreterOptimizer
     private static string GetHardwareSupport() =>
         $"{Vector.IsHardwareAccelerated} {Vector128.IsHardwareAccelerated} {X86Base.IsSupported} {ArmBase.IsSupported}";
 
+    // The optimizer must call the platform intrinsic just as it calls the support check.
+    // Inlining the recursive IL stub would throw even on a supported processor.
+    [MethodImpl(NoInlining)]
+    private static int PlatformLeadingZeros(uint value) =>
+        Lzcnt.IsSupported ? (int)Lzcnt.LeadingZeroCount(value) :
+        ArmBase.IsSupported ? ArmBase.LeadingZeroCount(value) : -1;
+
     [MethodImpl(NoInlining)]
     private static double MaxNative(double x, double y) => double.MaxNative(x, y);
 
@@ -979,6 +986,8 @@ public unsafe class InterpreterOptimizer
         Type[] types = { typeof(Vector), typeof(Vector128), typeof(X86Base), typeof(ArmBase) };
         string expected = string.Join(' ', Array.ConvertAll(types, type =>
             (type.GetProperty("IsHardwareAccelerated") ?? type.GetProperty("IsSupported")).GetValue(null)));
+        bool hasLeadingZeros = (bool)typeof(Lzcnt).GetProperty(nameof(Lzcnt.IsSupported)).GetValue(null) ||
+                               (bool)typeof(ArmBase).GetProperty(nameof(ArmBase.IsSupported)).GetValue(null);
         long max = BitConverter.DoubleToInt64Bits(MaxNativeNotOptimized(0.0, -0.0));
         int min = BitConverter.SingleToInt32Bits(MinNativeNotOptimized(-0.0f, 0.0f));
         int converted = ConvertToInt32NativeNotOptimized(double.NaN);
@@ -987,6 +996,7 @@ public unsafe class InterpreterOptimizer
         for (int i = 0; i < WarmUp; i++)
         {
             Assert.Equal(expected, GetHardwareSupport());
+            Assert.Equal(hasLeadingZeros ? 23 : -1, PlatformLeadingZeros(256));
             Assert.Equal(max, BitConverter.DoubleToInt64Bits(MaxNative(0.0, -0.0)));
             Assert.Equal(min, BitConverter.SingleToInt32Bits(MinNative(-0.0f, 0.0f)));
             Assert.Equal(converted, ConvertToInt32Native(double.NaN));

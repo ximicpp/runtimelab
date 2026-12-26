@@ -265,6 +265,9 @@ Explicit tail calls and `jmp` use the tail call instructions of the interpreter.
 caller after all of them have been computed, so the order of the copies does not matter. If the target turns out to be compiled code,
 it is called in the normal way. Other calls before a `ret` stay normal calls.
 
+Helpers of the runtime are called through a function pointer that takes up to five slots and returns one. Some helpers have a struct
+as a parameter or as the result. These are managed methods, and are called like any other method.
+
 P/Invoke methods without marshalling are called with `INTOP_CALL_PINVOKE`, and all others through their IL stub. The two compilers
 have to make the same choice, because the call stub of a method remembers its target.
 
@@ -414,8 +417,10 @@ more in the programs that they were chosen from, but less than pairs in all othe
 
 The optimizer finds out whether it supports a method before it allocates memory for the result. It returns `CORJIT_SKIPPED` for
 
-- `varargs` methods and methods with `UnmanagedCallersOnlyAttribute`,
+- `varargs` methods,
 - LIR nodes without an implementation.
+
+`varargs` calls and methods are not supported by the interpreter at all, so in practice only a few rare constructs remain.
 
 The caller then uses the interpreter's compiler. This keeps the optimizer simple: a gap costs performance, not correctness.
 
@@ -483,7 +488,6 @@ prints a line with `DOTNET_InterpMode=3`.
 | --- | --- |
 | Methods without optimizations, for example for debugging or Edit and Continue | Compile them with minimal optimizations. Debuggers need the locations of variables. |
 | IL stubs and methods that a profiler has rewritten | Compile them once, without tiering. |
-| Methods with `UnmanagedCallersOnlyAttribute` | Follow the conventions of the existing compiler. |
 | `varargs` methods | The existing compiler rejects calls to them as well. The behavior only has to be the same. |
 | LIR nodes without an implementation | Implement them. |
 | Intrinsics that are left to the existing compiler | Give each of them an opcode or a call. |
