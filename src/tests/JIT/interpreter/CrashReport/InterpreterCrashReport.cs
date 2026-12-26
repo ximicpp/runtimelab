@@ -9,8 +9,8 @@ using System.Linq;
 using System.Text.Json;
 using Xunit;
 
-// A crash report names the bytecode of each interpreted method. Only methods that the optimizer has compiled count as
-// optimized, not those that were compiled again because the optimizer does not support them.
+// Check the bytecode of the frames that execute after an explicit tail call, including a method
+// that cannot be promoted even when the interpreter optimizer is available.
 public class InterpreterCrashReport
 {
     [Fact]
@@ -28,13 +28,15 @@ public class InterpreterCrashReport
         {
             using Process process = new();
             process.StartInfo.FileName = Path.Combine(coreRoot, "corerun");
-            process.StartInfo.Arguments = "InterpreterCrash.dll";
+            string assemblyDirectory = Path.GetDirectoryName(typeof(InterpreterCrashReport).Assembly.Location)!;
+            process.StartInfo.ArgumentList.Add(Path.Combine(assemblyDirectory, "InterpreterCrash.dll"));
             process.StartInfo.UseShellExecute = false;
             IDictionary<string, string?> environment = process.StartInfo.Environment;
             environment.Remove("DOTNET_DbgEnableMiniDump");
             environment.Remove("DOTNET_EnableCrashReport");
             environment["DOTNET_EnableCrashReportOnly"] = "1";
             environment["DOTNET_CrashReportRootPath"] = directory;
+            environment["DOTNET_InterpMode"] = "0";
             environment["DOTNET_Interpreter"] = "InterpreterCrash:*";
             environment["DOTNET_InterpTieredCompilation"] = "2";
             environment["DOTNET_InterpTieringThreshold"] = "1";
@@ -45,10 +47,10 @@ public class InterpreterCrashReport
                 Assert.Fail("The process did not end.");
             }
 
+            Assert.NotEqual(0, process.ExitCode);
             string report = File.ReadAllText(Directory.GetFiles(directory, "*.crashreport.json", SearchOption.AllDirectories).Single());
             bool hasOptimizer = Directory.GetFiles(coreRoot, "*clrjit_universal_interp_*").Length != 0;
-            Assert.Equal(hasOptimizer ? "optimized" : "initial", BytecodeOf(report, "InterpreterCrash.Optimized"));
-            Assert.Equal("initial", BytecodeOf(report, "InterpreterCrash.NotOptimized"));
+            VerifyReport(report, hasOptimizer);
         }
         finally
         {
@@ -56,13 +58,25 @@ public class InterpreterCrashReport
         }
     }
 
-    private static string? BytecodeOf(string report, string method)
+    private static void VerifyReport(string report, bool hasOptimizer)
     {
         using JsonDocument document = JsonDocument.Parse(report);
-        return document.RootElement.GetProperty("payload").GetProperty("threads").EnumerateArray()
-            .SelectMany(thread => thread.GetProperty("stack_frames").EnumerateArray())
-            .Where(frame => frame.TryGetProperty("method_name", out JsonElement name) && name.GetString() == method)
-            .Select(frame => frame.TryGetProperty("bytecode", out JsonElement bytecode) ? bytecode.GetString() : null)
-            .Single();
+        JsonElement crashed = document.RootElement.GetProperty("payload").GetProperty("threads").EnumerateArray()
+            .Single(thread => thread.GetProperty("crashed").GetString() == "true");
+        JsonElement frames = crashed.GetProperty("stack_frames");
+        string eligible = hasOptimizer ? "optimized" : "initial";
+        VerifyFrame("InterpreterCrash.Main", eligible);
+        VerifyFrame("InterpreterCrash.Optimized", eligible);
+        VerifyFrame("InterpreterCrash.ExplicitTailCall", eligible);
+        VerifyFrame("InterpreterCrash.NotOptimized", "initial");
+
+        void VerifyFrame(string method, string expected)
+        {
+            JsonElement frame = frames.EnumerateArray().Single(frame =>
+                frame.TryGetProperty("method_name", out JsonElement name) && name.GetString() == method);
+            string? bytecode = frame.GetProperty("bytecode").GetString();
+            Console.WriteLine($"{method} bytecode={bytecode}");
+            Assert.Equal(expected, bytecode);
+        }
     }
 }

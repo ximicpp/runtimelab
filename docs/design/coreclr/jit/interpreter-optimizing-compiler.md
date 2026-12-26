@@ -273,6 +273,10 @@ Native functions can write a struct result while they still read the memory that
 Structs that need more than eight bytes of alignment, such as `Vector128<T>`, start at a multiple of 16 bytes in the argument area
 (`InterpClassifier::PlaceArg`). Delegate calls remove the first argument, so they need to know where the first of these structs is.
 
+Explicit tail calls and `jmp` use the tail call instructions of the interpreter. These copy the arguments to the parameter area of the
+caller after all of them have been computed, so the order of the copies does not matter. If the target turns out to be compiled code,
+it is called in the normal way. Other calls before a `ret` stay normal calls.
+
 P/Invoke methods without marshalling are called with `INTOP_CALL_PINVOKE`, and all others through their IL stub. The two compilers
 have to make the same choice, because the call stub of a method remembers its target.
 
@@ -409,8 +413,6 @@ more in the programs that they were chosen from, but less than pairs in all othe
 The optimizer finds out whether it supports a method before it allocates memory for the result. It returns `CORJIT_SKIPPED` for
 
 - runtime async methods,
-- methods with explicit tail calls that the JIT accepts, because this target has no fast tail calls and the helpers identify the
-  caller by its native return address, and methods with `jmp`,
 - `varargs` methods and methods with `UnmanagedCallersOnlyAttribute`,
 - LIR nodes without an implementation.
 
@@ -483,7 +485,6 @@ prints a line with `DOTNET_InterpMode=3`.
 | Methods without optimizations, for example for debugging or Edit and Continue | Compile them with minimal optimizations. Debuggers need the locations of variables. |
 | IL stubs and methods that a profiler has rewritten | Compile them once, without tiering. |
 | Runtime async methods | Emit the suspension and resumption opcodes, and the table of suspension points in `InterpMethod`. |
-| Methods with explicit tail calls or `jmp` | Use the tail call opcodes of the interpreter instead of the helpers of the JIT. |
 | Methods with `UnmanagedCallersOnlyAttribute` | Follow the conventions of the existing compiler. |
 | `varargs` methods | The existing compiler rejects calls to them as well. The behavior only has to be the same. |
 | LIR nodes without an implementation | Implement them. |
@@ -570,7 +571,9 @@ This was tested on macOS arm64 with `FEATURE_DYNAMIC_CODE_COMPILED=0`, which is 
   this way only test optimized library methods. The IL tests under `src/tests/JIT` are especially useful, because the optimizer has
   to handle IL that no C# compiler generates.
 - `DOTNET_InterpTieredCompilation=1` tests the replacement of bytecode while methods run, and methods that are called by both kinds
-  of bytecode. The test scenario is `interpmode1_tiering`.
+  of bytecode. The test scenario is `interpmode1_tiering`. `TailcallVerifyWithPrefix` can fail there: it expects a local at the
+  same address in each round of a recursion with explicit tail calls, and the address changes once, when the optimized version takes
+  over.
 - Checked builds validate the IR after each phase, as for other targets. `DOTNET_JitDump` works and ends with the bytecode.
   In these builds, `DOTNET_JitDisasm` prints the bytecode of a method, and the dump of a method that was skipped contains the reason.
   `DOTNET_JitDisasmSummary` lists the methods that the optimizer has compiled. It works in release builds too.
