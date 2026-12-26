@@ -4081,6 +4081,12 @@ bool InterpCompiler::EmitNamedIntrinsicCall(NamedIntrinsic ni, bool nonVirtualCa
                     break;
                 case InterpTypeI8:
                     opcode = INTOP_COMPARE_EXCHANGE_I8;
+                    // IL can pass an int32 as a native int without a conversion.
+                    for (int i = 1; i <= 2; i++)
+                    {
+                        if (m_pStackPointer[-i].GetStackType() == StackTypeI4)
+                            EmitConv(m_pStackPointer - i, StackTypeI8, INTOP_CONV_I8_I4);
+                    }
                     break;
                 default:
                     goto FAIL_TO_EXPAND_INTRINSIC;
@@ -4135,6 +4141,9 @@ bool InterpCompiler::EmitNamedIntrinsicCall(NamedIntrinsic ni, bool nonVirtualCa
                     break;
                 case InterpTypeI8:
                     opcode = INTOP_EXCHANGE_I8;
+                    // IL can pass an int32 as a native int without a conversion.
+                    if (m_pStackPointer[-1].GetStackType() == StackTypeI4)
+                        EmitConv(m_pStackPointer - 1, StackTypeI8, INTOP_CONV_I8_I4);
                     break;
                 default:
                     goto FAIL_TO_EXPAND_INTRINSIC;
