@@ -11760,6 +11760,7 @@ bool Compiler::impDependsOnHardware(NamedIntrinsic ni)
         case NI_System_Math_MinNative:
         case NI_System_Numerics_Intrinsic:
         case NI_System_Runtime_Intrinsics_Intrinsic:
+        case NI_System_Runtime_Intrinsics_PlatformIntrinsic:
             return true;
 
         default:
