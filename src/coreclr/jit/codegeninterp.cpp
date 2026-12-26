@@ -2974,22 +2974,17 @@ void InterpCodeGen::EmitReturnSuspend(GenTree* continuation)
 {
     Emit(INTOP_SET_CONTINUATION, Use(continuation));
 
-    // The caller does not use the result, but the GC can see it
     Compiler* comp = m_compiler;
-    int32_t   home = AllocReturnHome();
-    if (comp->info.compRetType != TYP_VOID)
+    unsigned  size = 0;
+    if ((m_retLayout != nullptr) || varTypeIsStruct(comp->info.compRetType))
     {
-        unsigned size = REGSIZE_BYTES;
-        if ((m_retLayout != nullptr) || varTypeIsStruct(comp->info.compRetType))
-        {
-            size = comp->info.compCompHnd->getClassSize(comp->info.compMethodInfo->args.retTypeClass);
-        }
-        for (unsigned offset = 0; offset < size; offset += INTERP_STACK_SLOT_SIZE)
-        {
-            Emit(INTOP_LDC_I8_0, home + (int32_t)offset);
-        }
+        size = comp->info.compCompHnd->getClassSize(comp->info.compMethodInfo->args.retTypeClass);
     }
-    EmitReturnFrom(home);
+    else if (comp->info.compRetType != TYP_VOID)
+    {
+        size = REGSIZE_BYTES;
+    }
+    Emit(INTOP_J_RET_SUSPEND, (int32_t)size);
 }
 
 // AsyncResumeInfoItem: Get the data item with the address of the resume info of a suspension point

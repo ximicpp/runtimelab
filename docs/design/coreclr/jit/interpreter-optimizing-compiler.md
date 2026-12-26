@@ -417,8 +417,9 @@ them is ordinary LIR, and becomes bytecode like everything else. Only the entry 
 The resume info of a suspension point is a part of the method's bytecode. It leads to the version of the method that has suspended,
 so a method that is optimized in the meantime is still resumed in the version that knows the layout of the continuation.
 
-An interpreted method that suspends clears the memory for its result. If the result of an async call goes to a local that is live into
-a handler, the callee writes to a temporary first. Otherwise the handler would see the cleared local when the call fails after its
+An interpreted method that suspends clears the memory for its result on the interpreter stack, but not the return buffer of a
+compiled caller (`INTOP_J_RET_SUSPEND` in optimized methods). If the result of an async call goes to a local that is live into a
+handler, the callee writes to a temporary first. Otherwise the handler would see the cleared local when the call fails after its
 resumption.
 
 ### Debugging and profiling

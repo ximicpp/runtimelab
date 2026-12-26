@@ -673,6 +673,7 @@ OPDEF(INTOP_J_HELPER_3, "j.helper.3", 6, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_HELPER_4, "j.helper.4", 7, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_HELPER_5, "j.helper.5", 8, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_RET_4, "j.ret.4", 2, 0, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_RET_SUSPEND, "j.ret.suspend", 2, 0, 0, InterpOpInt)
 
 // Two instructions with one handler, see interpcombinations.def
 #define INTERP_COMBINATION(length, first, link, second) \
