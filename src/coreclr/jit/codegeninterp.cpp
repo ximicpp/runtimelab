@@ -3733,14 +3733,116 @@ void InterpCodeGen::EmitNode(int32_t index, int32_t pendingRef)
     ReleaseConsumed();
 }
 
-// GC slots are reported for the whole method. Discard dead copies before a call or a loop backedge.
+//------------------------------------------------------------------------
+// FindLoops: Find out which slots can hold a dead reference when a path comes back to a block.
+//
+// Notes:
+//    The first block of a loop is emitted before the others, so what they do has to come from the first pass. The loop
+//    is a range of blocks here. It starts with a block that has predecessors behind it, and it is extended until the
+//    predecessors of all of its blocks are in the range or before it. The blocks before it are already emitted. So if a
+//    slot is not empty when a path comes back to the first block, it was not empty on the way into the range either, or
+//    a block in the range has stored to it.
+//
+void InterpCodeGen::FindLoops()
+{
+    for (BasicBlock* const head : m_compiler->Blocks())
+    {
+        const int32_t start = m_blockPos[head->bbNum];
+        int32_t       last  = -1; // position of the last block in the range
+        for (BasicBlock* const pred : head->PredBlocks())
+        {
+            last = max(last, m_blockPos[pred->bbNum]);
+        }
+        if ((last < start) || head->hasHndIndex())
+        {
+            continue;
+        }
+
+        RefLoop& loop    = m_refLoops[head->bbNum];
+        bool     hasCall = false;
+        for (BasicBlock* block = head; (block != nullptr) && (m_blockPos[block->bbNum] <= last); block = block->Next())
+        {
+            for (BasicBlock* const pred : block->PredBlocks())
+            {
+                last = max(last, m_blockPos[pred->bbNum]);
+            }
+            if (m_compiler->bbIsHandlerBeg(block))
+            {
+                // An exception can come from the middle of any block in the try region.
+                EHblkDsc* const eh = m_compiler->ehGetBlockHndDsc(block);
+                if (m_blockPos[eh->ebdTryBeg->bbNum] < start)
+                {
+                    loop.loopEnd = loop.loopTemps = INT32_MAX;
+                    break;
+                }
+                last = max(last, m_blockPos[eh->ebdTryLast->bbNum]);
+            }
+            loop.loopEnd   = block->IsLast() ? m_position : m_blockPos[block->Next()->bbNum];
+            loop.loopTemps = max(loop.loopTemps, m_refLoops[block->bbNum].blockTemps);
+            hasCall |= m_refLoops[block->bbNum].hasCall;
+        }
+        if (!hasCall || (loop.loopEnd == INT32_MAX))
+        {
+            continue;
+        }
+
+        // What is dead before the loop has to be cleared there, not at the first call in every iteration.
+        for (BasicBlock* block = head; (block != nullptr) && (m_blockPos[block->bbNum] <= last); block = block->Next())
+        {
+            for (BasicBlock* const pred : block->PredBlocks())
+            {
+                m_refLoops[pred->bbNum].entersLoop |= (m_blockPos[pred->bbNum] < start);
+            }
+        }
+    }
+}
+
+//------------------------------------------------------------------------
+// JoinRefCursors: Get what has been cleared on every path to the start of a block.
+//
+void InterpCodeGen::JoinRefCursors(BasicBlock* block, RefCursor* cursor)
+{
+    const int32_t  start = m_blockPos[block->bbNum];
+    const RefLoop& loop  = m_refLoops[block->bbNum];
+    if (loop.loopEnd != INT32_MAX)
+    {
+        bool        first  = true;
+        BasicBlock* inside = block;
+        do
+        {
+            for (BasicBlock* const pred : inside->PredBlocks())
+            {
+                if (m_blockPos[pred->bbNum] >= start)
+                {
+                    continue; // in the loop
+                }
+                const RefCursor& incoming = m_refCursors[pred->bbNum];
+                cursor->call              = first ? incoming.call : min(cursor->call, incoming.call);
+                cursor->gap               = first ? incoming.gap : min(cursor->gap, incoming.gap);
+                cursor->loopEnd           = max(cursor->loopEnd, incoming.loopEnd);
+                cursor->loopTemps         = max(cursor->loopTemps, incoming.loopTemps);
+                first                     = false;
+            }
+            inside = inside->Next();
+        } while ((inside != nullptr) && (m_blockPos[inside->bbNum] < loop.loopEnd));
+    }
+    cursor->loopEnd   = max(cursor->loopEnd, loop.loopEnd);
+    cursor->loopTemps = max(cursor->loopTemps, loop.loopTemps);
+}
+
+// GC slots are reported for the whole method. Discard dead copies before a call or a loop.
 // Only a call can use the returned slot at the exact reuse boundary. EmitNode checks its actual result.
 int32_t InterpCodeGen::ClearDeadRefs(RefCursor& cursor, int32_t position)
 {
     int32_t pendingRef = -1;
-    while ((cursor.gap < m_refGaps.size()) && (m_refGaps[cursor.gap].last < position))
+    size_t  index      = (cursor.loopEnd == 0) ? cursor.gap : 0;
+    for (; (index < m_refGaps.size()) && (m_refGaps[index].last < position); index++)
     {
-        const RefGap& gap = m_refGaps[cursor.gap++];
+        const RefGap& gap = m_refGaps[index];
+        if ((index < cursor.gap) && (gap.next > cursor.loopEnd))
+        {
+            continue;
+        }
         if (position < gap.next)
         {
             Emit(INTOP_LDC_I8_0, m_zeroStart + gap.offset);
@@ -3753,14 +3855,23 @@ int32_t InterpCodeGen::ClearDeadRefs(RefCursor& cursor, int32_t position)
 
     // Still-live operands are not on the free list. A result slot can be reused by
     // DestFor only after this point. A release by the preceding call counts too.
+    auto clearTemp = [&](int32_t index) {
+        if ((m_refReleased[index] >= cursor.call) || (index < cursor.loopTemps))
+        {
+            Emit(INTOP_LDC_I8_0, m_tempBase[TK_Ref] + index * 8);
+        }
+    };
     for (int32_t offset : m_freeTemps[TK_Ref])
     {
-        if (m_refReleased[(offset - m_tempBase[TK_Ref]) / 8] >= cursor.call)
-        {
-            Emit(INTOP_LDC_I8_0, offset);
-        }
+        clearTemp((offset - m_tempBase[TK_Ref]) / 8);
     }
+    for (int32_t i = m_tempCur[TK_Ref]; i < m_tempMax[TK_Ref]; i++)
+    {
+        clearTemp(i); // not used in this block so far
+    }
+    cursor      = RefCursor();
     cursor.call = position;
+    cursor.gap  = index;
     return pendingRef;
 }
 
@@ -3780,67 +3891,74 @@ void InterpCodeGen::EmitBlock(BasicBlock* block)
         AddILMapping(IPmappingDscKind::NoMapping, DebugInfo());
     }
 
+    // No temp is in use between two blocks. Every block takes the same ones first.
+    m_freeTemps[TK_Ref].clear();
+    m_tempCur[TK_Ref] = 0;
+
     AnalyzeBlock(block);
     if (m_inFilter)
     {
         EmitFilterEntry(block);
     }
     RefCursor  cursor;
-    const bool clearRefs = (m_refCursors != nullptr) && !m_inFilter && !block->hasHndIndex();
+    const bool clearRefs  = (m_refCursors != nullptr) && !m_inFilter && !block->hasHndIndex();
+    const bool entersLoop = clearRefs && m_refLoops[block->bbNum].entersLoop;
     if (clearRefs)
     {
-        // At a join only skip gaps seen on every incoming path. Unvisited predecessors
-        // contribute the initial cursor. Rechecking is safe even on a backedge.
-        bool first = true;
-        for (BasicBlock* pred : block->PredBlocks())
-        {
-            const RefCursor& incoming = m_refCursors[pred->bbNum];
-            if (first || (incoming.call < cursor.call))
-            {
-                cursor = incoming;
-            }
-            first = false;
-        }
+        JoinRefCursors(block, &cursor);
     }
     for (int32_t i = 0; i < (int32_t)m_nodes.size(); i++)
     {
         if (!m_nodes[i].contained && !m_nodes[i].done)
         {
-            int32_t pendingRef = -1;
+            int32_t    pendingRef = -1;
+            GenTree*   node       = m_nodes[i].node;
+            const bool isCall     = node->IsCall() && !node->IsHelperCall();
             if (m_refCursors != nullptr)
             {
-                m_position    = m_blockPos[block->bbNum] + 2 + i;
-                GenTree* node = m_nodes[i].node;
-                if (clearRefs && node->IsCall() && !node->IsHelperCall())
+                m_position = m_blockPos[block->bbNum] + 2 + i;
+                if (clearRefs && isCall)
                 {
                     pendingRef = ClearDeadRefs(cursor, m_position);
                 }
+                else if (entersLoop && node->OperIs(GT_JTRUE, GT_SWITCH))
+                {
+                    ClearDeadRefs(cursor, m_position);
+                }
+            }
+            else if (!m_final && (m_refLoops != nullptr))
+            {
+                m_refLoops[block->bbNum].hasCall |= isCall;
             }
             EmitNode(i, pendingRef);
         }
     }
+    if (!m_final && (m_refLoops != nullptr))
+    {
+        m_refLoops[block->bbNum].blockTemps = m_tempCur[TK_Ref];
+    }
     if (clearRefs)
     {
+        if (block->KindIs(BBJ_ALWAYS))
+        {
+            // A call in this block can leave dead operands behind. Discard them before the poll at a backedge.
+            // Live-out ranges include end, so the strict last < end check protects everything carried around the loop.
+            BasicBlock* const target = block->GetTarget();
+            const int32_t     start  = m_blockPos[block->bbNum] + 2;
+            if (entersLoop || (IsBackEdge(target) && !block->hasTryIndex() && !target->hasTryIndex() &&
+                               !target->hasHndIndex() && (cursor.call >= start)))
+            {
+                ClearDeadRefs(cursor, start + (int32_t)m_nodes.size());
+            }
+        }
         m_refCursors[block->bbNum] = cursor;
     }
 
     switch (block->GetKind())
     {
         case BBJ_ALWAYS:
-        {
-            BasicBlock* target = block->GetTarget();
-            if (clearRefs && IsBackEdge(target) && !block->hasTryIndex() && !target->hasTryIndex() &&
-                !target->hasHndIndex() && (cursor.call >= m_blockPos[block->bbNum] + 2))
-            {
-                // A call in this block can leave dead operands behind. The loop header was
-                // emitted earlier and cannot see their release. Live-out ranges include end,
-                // so the strict last < end check protects everything carried around the loop.
-                const int32_t end = m_blockPos[block->bbNum] + 2 + (int32_t)m_nodes.size();
-                ClearDeadRefs(cursor, end);
-            }
-            EmitJump(target);
+            EmitJump(block->GetTarget());
             break;
-        }
         case BBJ_COND:
         case BBJ_RETURN:
         case BBJ_SWITCH:
@@ -5175,7 +5293,12 @@ void InterpCodeGen::Layout()
                 return a.last < b.last;
             });
             m_refCursors  = new (comp, CMK_Codegen) RefCursor[comp->fgBBNumMax + 1];
-            m_refReleased = new (comp, CMK_Codegen) int32_t[m_tempMax[TK_Ref] + 1]();
+            m_refReleased = new (comp, CMK_Codegen) int32_t[m_tempMax[TK_Ref] + 1];
+            for (int32_t i = 0; i < m_tempMax[TK_Ref]; i++)
+            {
+                m_refReleased[i] = -1;
+            }
+            FindLoops();
         }
     }
 
@@ -5959,6 +6082,7 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
         }
         m_lclRanges = new (comp, CMK_Codegen) LiveRange[comp->lvaCount + 1];
         m_blockPos  = new (comp, CMK_Codegen) int32_t[comp->fgBBNumMax + 1];
+        m_refLoops  = new (comp, CMK_Codegen) RefLoop[comp->fgBBNumMax + 1];
     }
 
     FindUsedLocals();

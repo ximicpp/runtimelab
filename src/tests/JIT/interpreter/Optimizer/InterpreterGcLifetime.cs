@@ -484,6 +484,22 @@ public class InterpreterGcLifetime
         }
     }
 
+    // A conditional branch back to the start of the loop
+    [MethodImpl(Separate)]
+    private static void BackCondition(int limit)
+    {
+        Watch? previous = null;
+        int round = 0;
+        do
+        {
+            Head(previous, round, false);
+            Owner owner = MakeOwner();
+            previous = ConsumeDetach(Read(owner), Barrier(), owner);
+        }
+        while (++round < limit);
+        Head(previous, round, false);
+    }
+
     [MethodImpl(Separate)]
     private static void BackLive(int limit)
     {
@@ -528,6 +544,7 @@ public class InterpreterGcLifetime
             case "r2-local-gap": BackLocalGap(Count); break;
             case "r2-temp": BackTemp(Count); break;
             case "r2-temp-gap": BackTempGap(Count); break;
+            case "r2-condition": BackCondition(Count); break;
             case "r2-live": BackLive(Count); break;
             default: throw new ArgumentException(name);
         }
@@ -602,6 +619,7 @@ public class InterpreterGcLifetime
         RunBoundary("r2-local-gap");
         RunBoundary("r2-temp");
         RunBoundary("r2-temp-gap");
+        RunBoundary("r2-condition");
         RunBoundary("r2-live");
     }
 }

@@ -364,9 +364,13 @@ to report the same slots for the whole method. The compiler checks for the follo
   This exception excludes protected regions, tail calls, unmanaged calls and return buffers.
 - Reference temporaries must still be on the free list before argument setup. A release during argument setup
   records its position without clearing any operand in the middle of the setup.
-- At a join, a gap can be skipped only if every predecessor has passed it. An unconditional backedge after
-  a non-helper call in the same block can clear dead operands before returning to an earlier loop header.
-  Both ends must be outside protected regions. Live-out ranges include the end of the block.
+- At a join, a gap can be skipped only if every predecessor has passed it. The blocks of a loop are not emitted yet
+  when its first block is. The first emission pass has recorded what they use: the first call in the loop clears only
+  the slots and the temporaries that a block of the loop fills again. References that are already dead before
+  the loop are cleared at the end of the block that enters it, so that not every iteration does that.
+- An unconditional backedge after a non-helper call in the same block can clear dead operands before returning
+  to an earlier loop header. Both ends must be outside protected regions. Live-out ranges include the end of
+  the block.
 
 These rules leave async methods, filters and handler bodies alone. Pinned locals, address-exposed locals,
 byrefs and struct temporaries are excluded. Some copies can still keep an object alive until return.

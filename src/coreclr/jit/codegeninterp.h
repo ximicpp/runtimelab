@@ -149,10 +149,23 @@ class InterpCodeGen
         int32_t offset;
     };
 
+    // What has been cleared on every path to a position. The default is nothing.
     struct RefCursor
     {
-        int32_t call = 0;
-        size_t  gap  = 0;
+        int32_t call      = 0; // last call. Temps released from there on still hold their value.
+        size_t  gap       = 0; // the gaps before this one are cleared,
+        int32_t loopEnd   = 0; // except for those of slots that a loop fills again up to this position.
+        int32_t loopTemps = 0; // number of TK_Ref temps that a loop fills again
+    };
+
+    // The blocks that a path from a block back to itself can go through are all between that block and loopEnd.
+    struct RefLoop
+    {
+        int32_t blockTemps = 0;     // number of TK_Ref temps in this block
+        bool    hasCall    = false; // this block has a call that dead references are cleared at
+        bool    entersLoop = false; // a successor is in a loop with such a call, and this block is before that loop
+        int32_t loopEnd    = 0;     // end of the loop that starts with this block, 0 if there is none
+        int32_t loopTemps  = 0;     // number of TK_Ref temps in the loop
     };
 
     struct PlacedLocal
@@ -193,6 +206,7 @@ class InterpCodeGen
     jitstd::vector<FrameSlot>   m_zeroedSlots; // of the locals, from m_zeroStart on
     jitstd::vector<RefGap>      m_refGaps;
     RefCursor*                  m_refCursors  = nullptr; // per block, only in the final pass
+    RefLoop*                    m_refLoops    = nullptr; // per block
     int32_t*                    m_refReleased = nullptr; // last release of each TK_Ref
     jitstd::vector<int32_t>     m_code;
     jitstd::vector<void*>       m_dataItems;
@@ -280,6 +294,8 @@ class InterpCodeGen
     void ContainAddr(GenTree* addr, GenTree* user, int32_t root);
 
     // Nodes
+    void    FindLoops();
+    void    JoinRefCursors(BasicBlock* block, RefCursor* cursor);
     int32_t ClearDeadRefs(RefCursor& cursor, int32_t position);
     void    EmitBlock(BasicBlock* block);
     void    EmitNode(int32_t index, int32_t pendingRef);
