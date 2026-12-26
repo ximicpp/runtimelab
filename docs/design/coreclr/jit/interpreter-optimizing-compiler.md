@@ -359,6 +359,10 @@ value at the first time, and must be reported at the second. The stack walk woul
 
 ### Exceptions
 
+For a reverse P/Invoke, both bytecode compilers mark slot zero as the reverse P/Invoke frame slot in the GC information.
+The exception stack walk uses this marker to stop at the unmanaged boundary. A managed caller outside that boundary
+cannot catch an exception that escapes the callback.
+
 Clauses are reported in bytecode offsets. As in tier 0, handlers run in the frame of their method and are not separate funclets.
 Values that are live into handlers need no special treatment, because every value is in memory.
 
