@@ -262,7 +262,9 @@ HANDLER_ALIGNMENT static Handler CallMethod, PrepareAndCallMethod, CallCompiledM
 
 static NOINLINE HANDLER_FUNCTION ThrowException(HANDLER_PARAMETERS)
 {
-    InterpThrow(pFrame, currentIp, (RuntimeExceptionKind)words1);
+    pFrame->ip = currentIp;
+    pInterpreterFrame->SetIsFaulting(true);
+    DispatchManagedException((RuntimeExceptionKind)words1);
 }
 
 static NOINLINE HANDLER_FUNCTION PollThread(HANDLER_PARAMETERS)

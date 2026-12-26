@@ -187,6 +187,9 @@ void InterpEncodeOpcodes(InterpByteCodeStart* pCode);
 void InterpSeparateInstructions(InterpByteCodeStart* pCode);
 
 void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs = NULL);
+
+// Leaves all native frames that were called by the InterpExecMethod of pInterpreterFrame, and resumes execution in one of its frames
+DECLSPEC_NORETURN void InterpResumeAfterCatch(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pResumeFrame, const int32_t* resumeIP);
 EXTERN_C FCDECL2(ContinuationObject*, AsyncHelpers_ResumeInterpreterContinuation, ContinuationObject* cont, uint8_t* resultStorage);
 
 extern "C" void LookupUnmanagedCallersOnlyMethodByName(const char* fullQualifiedTypeName, const char* methodName, MethodDesc** ppMD);

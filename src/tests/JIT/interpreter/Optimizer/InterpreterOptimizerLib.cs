@@ -41,6 +41,21 @@ public static class Compiled
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int Call(Func<int, int> f, int x) => f(x);
 
+    // Many values are alive during the calls, so that some of them are in registers that the callee has to preserve
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static double KeepValues(Func<int, int> f, int x, double d)
+    {
+        long a = x + 1, b = x * 3L, c = x ^ 5, e = x - 7, g = x | 9, h = x & 11;
+        double i = d + 1, j = d * 3, k = d - 5, l = d / 4, m = d * d, n = -d;
+        for (int count = 0; count < 3; count++)
+        {
+            int result = f(x);
+            a += b ^ result; b += c; c += e; e += g; g += h; h += a;
+            i += j * result; j += k; k += l; l += m; m += n; n += 0.5;
+        }
+        return a + b + c + e + g + h + i + j + k + l + m + n;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int SumOfCasts(double d) =>
         unchecked((sbyte)d * 16777213 + (byte)d * 65521 + (short)d * 251 + (ushort)d);
