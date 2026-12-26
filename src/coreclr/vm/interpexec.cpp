@@ -2232,6 +2232,11 @@ static void BeforeFirstHandler()
 #else
 #include "interpexecinstructions.h"
 
+// Clang 18 spends excessive time analyzing uninitialized variables in the dispatch loop.
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wuninitialized"
+#endif
 void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs)
 {
     CONTRACTL
@@ -5464,6 +5469,9 @@ RETHROW_RESUME_AFTER_CATCH:
     // Rethrow the exception to let it propagate to the correct resume frame
     ThrowResumeAfterCatchException(resumeSP, resumeIP);
 }
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 
 void InterpResumeAfterCatch(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pResumeFrame, const int32_t* resumeIP)
 {
