@@ -13773,6 +13773,7 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         {
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
         }
+        const char* ineligibleReason = NULL;
         // The stub of a multicast delegate has a loop, and stubs are compiled only once
         const bool isMulticastStub = ftn->IsILStub() && ftn->AsDynamicMethodDesc()->IsMulticastStub();
         if (isMulticastStub && (InterpreterTieringManager::GetMode() != InterpreterTieringManager::Mode::Disabled))
@@ -13781,7 +13782,7 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         }
         else if (!isForInterpreterTier0 && !isForInterpreterTier1)
         {
-            InterpreterTieringManager::ReportFallback(ftn, InterpreterTieringManager::GetIneligibleReason(nativeCodeVersion));
+            ineligibleReason = InterpreterTieringManager::GetIneligibleReason(nativeCodeVersion);
         }
         if (InterpreterLookahead::IsEnabled() && !isForInterpreterTier1 && !isMulticastStub)
         {
@@ -13802,6 +13803,12 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         // If successful, record data.
         if (ret)
         {
+            // The interpreter can skip a method selected for the native JIT. Only report actual bytecode.
+            if (ineligibleReason != NULL)
+            {
+                InterpreterTieringManager::ReportFallback(ftn, ineligibleReason);
+            }
+
             sizeOfILCode = interpreterJitInfo.getMethodInfoInternal()->ILCodeSize;
 
 #ifdef FEATURE_READYTORUN_AUXILIARY_MODULES

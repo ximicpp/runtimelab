@@ -470,7 +470,8 @@ The optimizer finds out whether it supports a method before it allocates memory 
 The caller then uses the interpreter's compiler. This keeps the optimizer simple: a gap costs performance, not correctness.
 
 With `DOTNET_InterpReportFallbacks=1`, the runtime prints each method that keeps the bytecode of the interpreter's compiler, and the
-reason. This includes the methods that it never gives to the optimizer, such as IL stubs. With 2, it also stops the process.
+reason. This includes interpreted methods that it never gives to the optimizer, such as IL stubs. Methods that the interpreter
+skips and the native JIT compiles are not reported. With 2, a reported fallback also stops the process.
 
 The JIT does not optimize methods over certain limits, for example 60,000 bytes of IL or 2,000 blocks. Here, methods up to five times
 as large are optimized without the phases that need SSA and the ones for loops, whose time and memory grow faster than the method
