@@ -1347,6 +1347,66 @@ public unsafe class InterpreterOptimizer
         }
     }
 
+    public struct Typed<T1, T2>
+    {
+        public long Value;
+    }
+
+    [MethodImpl(NoInlining)]
+    public static Typed<T1, T2> GetTyped<T1, T2>(long value) => new Typed<T1, T2> { Value = value };
+
+    // static string ManyStructs(long* values) {
+    //     *(Typed<bool, bool>*)(values + 0) = GetTyped<bool, bool>(0);
+    //     *(Typed<bool, byte>*)(values + 1) = GetTyped<bool, byte>(1); ...
+    //     return InterpreterOptimizerInlinee.Inlinee(); }
+    private static MethodInfo CreateMethodWithManyStructs(Type[] types)
+    {
+        AssemblyBuilder assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("ManyStructs"), AssemblyBuilderAccess.Run);
+        // The name of the type matches DOTNET_Interpreter in the project files
+        TypeBuilder type = assembly.DefineDynamicModule("M").DefineType("InterpreterOptimizerManyStructs", TypeAttributes.Public);
+        ILGenerator il = type.DefineMethod("ManyStructs", MethodAttributes.Public | MethodAttributes.Static, typeof(string), new[] { typeof(long*) }).GetILGenerator();
+        MethodInfo get = typeof(InterpreterOptimizer).GetMethod(nameof(GetTyped));
+        for (int i = 0; i < types.Length * types.Length; i++)
+        {
+            Type[] arguments = { types[i / types.Length], types[i % types.Length] };
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4, i * sizeof(long));
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Ldc_I8, (long)i);
+            il.Emit(OpCodes.Call, get.MakeGenericMethod(arguments));
+            il.Emit(OpCodes.Stobj, typeof(Typed<,>).MakeGenericType(arguments));
+        }
+        il.Emit(OpCodes.Call, typeof(InterpreterOptimizerInlinee).GetMethod("Inlinee"));
+        il.Emit(OpCodes.Ret);
+        return type.CreateType().GetMethod("ManyStructs");
+    }
+
+    // Every struct type needs a temporary of its own.
+    [Fact]
+    public static void MethodWithManyStructs()
+    {
+        Type[] types = { typeof(bool), typeof(byte), typeof(sbyte), typeof(char), typeof(short), typeof(ushort),
+                         typeof(int), typeof(uint), typeof(long), typeof(ulong), typeof(float), typeof(double) };
+        long* values = stackalloc long[types.Length * types.Length];
+        delegate*<long*, string> method = (delegate*<long*, string>)CreateMethodWithManyStructs(types).MethodHandle.GetFunctionPointer();
+        string Run()
+        {
+            new Span<long>(values, types.Length * types.Length).Fill(-1);
+            string caller = method(values);
+            for (int i = 0; i < types.Length * types.Length; i++)
+            {
+                Assert.Equal(i, values[i]);
+            }
+            return caller;
+        }
+
+        Run();
+        if (HasOptimizer())
+        {
+            CheckOptimized(Run, "ManyStructs!");
+        }
+    }
+
     // ref start + baseOffset + (index * 8 + indexOffset) + offsets[0] + offsets[1] + ...
     // The many locals make the method too large for any optimization, so the constants are not folded.
     private delegate long ReadElement(ref long start, uint index);
