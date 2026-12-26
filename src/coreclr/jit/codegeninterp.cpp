@@ -46,6 +46,7 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
     , m_structTemps(compiler->getAllocator(CMK_Codegen))
     , m_consts(compiler->getAllocator(CMK_Codegen))
     , m_zeroedSlots(compiler->getAllocator(CMK_Codegen))
+    , m_refGaps(compiler->getAllocator(CMK_Codegen))
     , m_code(compiler->getAllocator(CMK_Codegen))
     , m_dataItems(compiler->getAllocator(CMK_Codegen))
     , m_nodes(compiler->getAllocator(CMK_Codegen))
@@ -239,6 +240,11 @@ void InterpCodeGen::ReleaseConsumed(size_t mark)
         else
         {
             m_freeTemps[kind].push_back(value);
+            if ((kind == TK_Ref) && (m_refReleased != nullptr))
+            {
+                // This can be in the middle of argument setup. Only record the release here.
+                m_refReleased[(value - m_tempBase[TK_Ref]) / 8] = m_position;
+            }
         }
     }
 }
@@ -3219,7 +3225,7 @@ int32_t InterpCodeGen::DestFor(int32_t index)
     return info.loc;
 }
 
-void InterpCodeGen::EmitNode(int32_t index)
+void InterpCodeGen::EmitNode(int32_t index, int32_t pendingRef)
 {
     NodeInfo& info = m_nodes[index];
     GenTree*  node = info.node;
@@ -3422,8 +3428,32 @@ void InterpCodeGen::EmitNode(int32_t index)
             break;
 
         case GT_CALL:
-            EmitCall(node->AsCall(), DestFor(index));
+        {
+            GenTreeCall* call = node->AsCall();
+            int32_t      dst  = DestFor(index);
+
+            // RecordAccess reserves the slot at the call. A direct result written into a fresh
+            // local does not overwrite the dead reference until the callee returns.
+            if ((pendingRef >= 0) && (dst == pendingRef) && call->TypeIs(TYP_REF) &&
+                (call->gtCallType == CT_USER_FUNC) && !call->IsPInvoke() && !call->IsUnmanaged() &&
+                !call->IsTailCall() && (call->gtArgs.GetRetBufferArg() == nullptr) && !m_block->hasTryIndex() &&
+                (info.user == index + 1) && m_nodes[info.user].done &&
+                m_nodes[info.user].node->OperIs(GT_STORE_LCL_VAR))
+            {
+                GenTreeLclVar*   store  = m_nodes[info.user].node->AsLclVar();
+                LclVarDsc*       varDsc = m_compiler->lvaGetDesc(store);
+                const LiveRange& range  = m_lclRanges[store->GetLclNum()];
+                if ((store->Data() == call) && store->TypeIs(TYP_REF) && ((store->gtFlags & GTF_VAR_USEASG) == 0) &&
+                    varDsc->TypeIs(TYP_REF) && varDsc->lvTracked && (range.defCount == 1) && !varDsc->lvIsParam &&
+                    !varDsc->lvIsStructField && !varDsc->lvPinned && !varDsc->IsAddressExposed() &&
+                    !varDsc->lvImplicitlyReferenced && !range.exclusive && (range.first == m_position))
+                {
+                    Emit(INTOP_LDC_I8_0, dst);
+                }
+            }
+            EmitCall(call, dst);
             break;
+        }
 
         case GT_LCL_VAR:
         case GT_LCL_FLD:
@@ -3474,6 +3504,148 @@ void InterpCodeGen::EmitNode(int32_t index)
     ReleaseConsumed();
 }
 
+//------------------------------------------------------------------------
+// FindLoops: Find out which slots can hold a dead reference when a path comes back to a block.
+//
+// Notes:
+//    The first block of a loop is emitted before the others, so what they do has to come from the first pass. The loop
+//    is a range of blocks here. It starts with a block that has predecessors behind it, and it is extended until the
+//    predecessors of all of its blocks are in the range or before it. The blocks before it are already emitted. So if a
+//    slot is not empty when a path comes back to the first block, it was not empty on the way into the range either, or
+//    a block in the range has stored to it.
+//
+void InterpCodeGen::FindLoops()
+{
+    for (BasicBlock* const head : m_compiler->Blocks())
+    {
+        const int32_t start = m_blockPos[head->bbNum];
+        int32_t       last  = -1; // position of the last block in the range
+        for (BasicBlock* const pred : head->PredBlocks())
+        {
+            last = max(last, m_blockPos[pred->bbNum]);
+        }
+        if ((last < start) || head->hasHndIndex())
+        {
+            continue;
+        }
+
+        RefLoop& loop    = m_refLoops[head->bbNum];
+        bool     hasCall = false;
+        for (BasicBlock* block = head; (block != nullptr) && (m_blockPos[block->bbNum] <= last); block = block->Next())
+        {
+            for (BasicBlock* const pred : block->PredBlocks())
+            {
+                last = max(last, m_blockPos[pred->bbNum]);
+            }
+            if (m_compiler->bbIsHandlerBeg(block))
+            {
+                // An exception can come from the middle of any block in the try region.
+                EHblkDsc* const eh = m_compiler->ehGetBlockHndDsc(block);
+                if (m_blockPos[eh->ebdTryBeg->bbNum] < start)
+                {
+                    loop.loopEnd = loop.loopTemps = INT32_MAX;
+                    break;
+                }
+                last = max(last, m_blockPos[eh->ebdTryLast->bbNum]);
+            }
+            loop.loopEnd   = block->IsLast() ? m_position : m_blockPos[block->Next()->bbNum];
+            loop.loopTemps = max(loop.loopTemps, m_refLoops[block->bbNum].blockTemps);
+            hasCall |= m_refLoops[block->bbNum].hasCall;
+        }
+        if (!hasCall || (loop.loopEnd == INT32_MAX))
+        {
+            continue;
+        }
+
+        // What is dead before the loop has to be cleared there, not at the first call in every iteration.
+        for (BasicBlock* block = head; (block != nullptr) && (m_blockPos[block->bbNum] <= last); block = block->Next())
+        {
+            for (BasicBlock* const pred : block->PredBlocks())
+            {
+                m_refLoops[pred->bbNum].entersLoop |= (m_blockPos[pred->bbNum] < start);
+            }
+        }
+    }
+}
+
+//------------------------------------------------------------------------
+// JoinRefCursors: Get what has been cleared on every path to the start of a block.
+//
+void InterpCodeGen::JoinRefCursors(BasicBlock* block, RefCursor* cursor)
+{
+    const int32_t  start = m_blockPos[block->bbNum];
+    const RefLoop& loop  = m_refLoops[block->bbNum];
+    if (loop.loopEnd != INT32_MAX)
+    {
+        bool        first  = true;
+        BasicBlock* inside = block;
+        do
+        {
+            for (BasicBlock* const pred : inside->PredBlocks())
+            {
+                if (m_blockPos[pred->bbNum] >= start)
+                {
+                    continue; // in the loop
+                }
+                const RefCursor& incoming = m_refCursors[pred->bbNum];
+                cursor->call              = first ? incoming.call : min(cursor->call, incoming.call);
+                cursor->gap               = first ? incoming.gap : min(cursor->gap, incoming.gap);
+                cursor->loopEnd           = max(cursor->loopEnd, incoming.loopEnd);
+                cursor->loopTemps         = max(cursor->loopTemps, incoming.loopTemps);
+                first                     = false;
+            }
+            inside = inside->Next();
+        } while ((inside != nullptr) && (m_blockPos[inside->bbNum] < loop.loopEnd));
+    }
+    cursor->loopEnd   = max(cursor->loopEnd, loop.loopEnd);
+    cursor->loopTemps = max(cursor->loopTemps, loop.loopTemps);
+}
+
+// GC slots are reported for the whole method. Discard dead copies before a call or a loop.
+// Only a call can use the returned slot at the exact reuse boundary. EmitNode checks its actual result.
+int32_t InterpCodeGen::ClearDeadRefs(RefCursor& cursor, int32_t position)
+{
+    int32_t pendingRef = -1;
+    size_t  index      = (cursor.loopEnd == 0) ? cursor.gap : 0;
+    for (; (index < m_refGaps.size()) && (m_refGaps[index].last < position); index++)
+    {
+        const RefGap& gap = m_refGaps[index];
+        if ((index < cursor.gap) && (gap.next > cursor.loopEnd))
+        {
+            continue;
+        }
+        if (position < gap.next)
+        {
+            Emit(INTOP_LDC_I8_0, m_zeroStart + gap.offset);
+        }
+        else if (position == gap.next)
+        {
+            pendingRef = m_zeroStart + gap.offset;
+        }
+    }
+
+    // Still-live operands are not on the free list. A result slot can be reused by
+    // DestFor only after this point. A release by the preceding call counts too.
+    auto clearTemp = [&](int32_t index) {
+        if ((m_refReleased[index] >= cursor.call) || (index < cursor.loopTemps))
+        {
+            Emit(INTOP_LDC_I8_0, m_tempBase[TK_Ref] + index * 8);
+        }
+    };
+    for (int32_t offset : m_freeTemps[TK_Ref])
+    {
+        clearTemp((offset - m_tempBase[TK_Ref]) / 8);
+    }
+    for (int32_t i = m_tempCur[TK_Ref]; i < m_tempMax[TK_Ref]; i++)
+    {
+        clearTemp(i); // not used in this block so far
+    }
+    cursor      = RefCursor();
+    cursor.call = position;
+    cursor.gap  = index;
+    return pendingRef;
+}
+
 void InterpCodeGen::EmitBlock(BasicBlock* block)
 {
     JoinLastInstrs();
@@ -3490,17 +3662,67 @@ void InterpCodeGen::EmitBlock(BasicBlock* block)
         AddILMapping(IPmappingDscKind::NoMapping, DebugInfo());
     }
 
+    // No temp is in use between two blocks. Every block takes the same ones first.
+    m_freeTemps[TK_Ref].clear();
+    m_tempCur[TK_Ref] = 0;
+
     AnalyzeBlock(block);
     if (m_inFilter)
     {
         EmitFilterEntry(block);
     }
+    RefCursor  cursor;
+    const bool clearRefs  = (m_refCursors != nullptr) && !m_inFilter && !block->hasHndIndex();
+    const bool entersLoop = clearRefs && m_refLoops[block->bbNum].entersLoop;
+    if (clearRefs)
+    {
+        JoinRefCursors(block, &cursor);
+    }
     for (int32_t i = 0; i < (int32_t)m_nodes.size(); i++)
     {
         if (!m_nodes[i].contained && !m_nodes[i].done)
         {
-            EmitNode(i);
+            int32_t    pendingRef = -1;
+            GenTree*   node       = m_nodes[i].node;
+            const bool isCall     = node->IsCall() && !node->IsHelperCall();
+            if (m_refCursors != nullptr)
+            {
+                m_position = m_blockPos[block->bbNum] + 2 + i;
+                if (clearRefs && isCall)
+                {
+                    pendingRef = ClearDeadRefs(cursor, m_position);
+                }
+                else if (entersLoop && node->OperIs(GT_JTRUE, GT_SWITCH))
+                {
+                    ClearDeadRefs(cursor, m_position);
+                }
+            }
+            else if (!m_final && (m_refLoops != nullptr))
+            {
+                m_refLoops[block->bbNum].hasCall |= isCall;
+            }
+            EmitNode(i, pendingRef);
         }
+    }
+    if (!m_final && (m_refLoops != nullptr))
+    {
+        m_refLoops[block->bbNum].blockTemps = m_tempCur[TK_Ref];
+    }
+    if (clearRefs)
+    {
+        if (block->KindIs(BBJ_ALWAYS))
+        {
+            // A call in this block can leave dead operands behind. Discard them before the poll at a backedge.
+            // Live-out ranges include end, so the strict last < end check protects everything carried around the loop.
+            BasicBlock* const target = block->GetTarget();
+            const int32_t     start  = m_blockPos[block->bbNum] + 2;
+            if (entersLoop || (IsBackEdge(target) && !block->hasTryIndex() && !target->hasTryIndex() &&
+                               !target->hasHndIndex() && (cursor.call >= start)))
+            {
+                ClearDeadRefs(cursor, start + (int32_t)m_nodes.size());
+            }
+        }
+        m_refCursors[block->bbNum] = cursor;
     }
 
     switch (block->GetKind())
@@ -4521,11 +4743,17 @@ void InterpCodeGen::RecordAccess(const NodeInfo& info, int32_t index)
 {
     // The position of the block itself comes before the ones of its nodes. A store can start one node earlier, because
     // its operand is written straight to the local.
-    const int32_t base = m_blockPos[m_block->bbNum] + 2;
+    const int32_t base    = m_blockPos[m_block->bbNum] + 2;
+    const bool    isStore = info.node->OperIsLocalStore() || info.node->OperIs(GT_STORE_LCL_VARS);
 
-    auto access = [=, &info](unsigned lclNum, int32_t first) {
+    auto access = [=, &info](unsigned lclNum) {
         LiveRange& range = m_lclRanges[lclNum];
-        range.Extend(base + first, base + info.treeEnd);
+        range.Extend(base + index - (isStore ? 1 : 0), base + info.treeEnd);
+        // Count stores after coalescing. Earlier type and register hints do not describe this LIR.
+        if (isStore && (range.defCount < 2))
+        {
+            range.defCount++;
+        }
         // The filter runs in the middle of other code of the method.
         range.exclusive |= m_inFilter;
     };
@@ -4534,12 +4762,12 @@ void InterpCodeGen::RecordAccess(const NodeInfo& info, int32_t index)
         GenTreeStoreLclVars* store = info.node->AsStoreLclVars();
         for (unsigned i = 0; i < store->gtCount; i++)
         {
-            access(store->GetDestination(i).LclNum, index - 1);
+            access(store->GetDestination(i).LclNum);
         }
     }
     else
     {
-        access(info.node->AsLclVarCommon()->GetLclNum(), info.node->OperIsLocalStore() ? index - 1 : index);
+        access(info.node->AsLclVarCommon()->GetLclNum());
     }
 }
 
@@ -4797,6 +5025,52 @@ void InterpCodeGen::Layout()
             CheckFrameSize((int32_t)m_zeroedSlots.size() * 8);
         }
         m_lclOffset[local.lclNum] = (int32_t)slot * 8;
+    }
+
+    if (m_final && (m_lclRanges != nullptr) && m_hasCall && !comp->compIsAsync() &&
+        (!m_zeroedSlots.empty() || (m_tempMax[TK_Ref] != 0)))
+    {
+        // Locals are in order of first use. Even an ineligible owner (including a
+        // struct field) closes a gap. Offsets here are relative to m_zeroStart.
+        int32_t* nextUse = new (comp, CMK_Codegen) int32_t[m_zeroedSlots.size() + 1];
+        for (size_t i = 0; i < m_zeroedSlots.size(); i++)
+        {
+            nextUse[i] = INT32_MAX;
+        }
+        for (size_t i = locals.size(); i > 0; i--)
+        {
+            const PlacedLocal& local = locals[i - 1];
+            if (!local.zeroed)
+            {
+                continue;
+            }
+            LclVarDsc* varDsc = comp->lvaGetDesc(local.lclNum);
+            int32_t    offset = m_lclOffset[local.lclNum];
+            unsigned   slot   = (unsigned)offset / 8;
+            if (varDsc->TypeIs(TYP_REF) && varDsc->lvTracked && !varDsc->lvIsParam && !varDsc->lvIsStructField &&
+                !varDsc->lvPinned && !varDsc->IsAddressExposed() && !varDsc->lvImplicitlyReferenced &&
+                (local.last >= 0) && (local.last < nextUse[slot]))
+            {
+                m_refGaps.push_back({local.last, nextUse[slot], offset});
+            }
+            for (unsigned field = 0; field < local.slotCount; field++)
+            {
+                nextUse[slot + field] = local.first;
+            }
+        }
+        if (!m_refGaps.empty() || (m_tempMax[TK_Ref] != 0))
+        {
+            jitstd::sort(m_refGaps.begin(), m_refGaps.end(), [](const RefGap& a, const RefGap& b) {
+                return a.last < b.last;
+            });
+            m_refCursors  = new (comp, CMK_Codegen) RefCursor[comp->fgBBNumMax + 1];
+            m_refReleased = new (comp, CMK_Codegen) int32_t[m_tempMax[TK_Ref] + 1];
+            for (int32_t i = 0; i < m_tempMax[TK_Ref]; i++)
+            {
+                m_refReleased[i] = -1;
+            }
+            FindLoops();
+        }
     }
 
     // The structs that are not locals have slots of their own.
@@ -5475,6 +5749,7 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
         LocalCoalescer(comp).Run();
         m_lclRanges = new (comp, CMK_Codegen) LiveRange[comp->lvaCount + 1];
         m_blockPos  = new (comp, CMK_Codegen) int32_t[comp->fgBBNumMax + 1];
+        m_refLoops  = new (comp, CMK_Codegen) RefLoop[comp->fgBBNumMax + 1];
     }
 
     FindUsedLocals();

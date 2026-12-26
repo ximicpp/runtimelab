@@ -286,19 +286,23 @@ The information uses the existing encoder and decoder, with offsets relative to 
 
 An object can stay alive until the method that used it returns. That is allowed, and the JIT does the same without optimizations.
 Inlining makes it more visible, because the references of the inlined method then belong to its caller. Some tests expect that an
-object is collected earlier. They can fail if their methods are optimized, and pass with the default threshold.
-Known so far:
+object is collected earlier. The optimizer therefore writes null to the slot of a dead reference (`InterpCodeGen::ClearDeadRefs`).
+This happens before a call of a method, when all live ranges are known:
 
-- `JIT/Methodical/Arrays/misc/arrres_il_r`
-- `GC/API/GC/Finalize`, `GC/API/GC/GetGenerationWR` and `GC/API/GC/KeepAliveNull`
-- `GC/API/GCHandle/HandleCopy` and `GC/API/GCHandle/Weak`
-- `GC/API/WeakReference/Finalize`
-- `GC/Features/Finalizer/finalizeio/finalizeio` and `GC/Features/KeepAlive/keepaliveother/keepalivescope`
-- `GC/Scenarios/DoublinkList/doublinknoleak`, `GC/Scenarios/Dynamo/dynamo`, `GC/Scenarios/FinalNStruct/nstructtun` and
-  `GC/Scenarios/Samples/gc`
-- `Interop/GCBridge/BridgeTest`
+- The slot of a local is cleared if its last use is over and the next local in this slot has not started. If the call writes its
+  result directly to the slot, the slot is cleared as well, but only for the single definition of an ordinary local outside of
+  protected regions.
+- A temporary is cleared if it is on the free list before the arguments are set up.
+- Where paths join, a slot counts as cleared only if it was cleared on all of them. The blocks of a loop are not emitted yet when its
+  first block is, but the first emission pass has recorded what they use. The first call in the loop clears only what a block of the
+  loop fills again. References that are already dead before the loop are cleared at the end of the block that enters it, so that not
+  every iteration does that.
+- A block that ends with an unconditional jump back to an earlier block, and that contains a call, clears its dead operands before the
+  jump. Blocks in protected regions don't do this.
 
-All except `arrres_il_r` pass without inlining (`DOTNET_JitNoInline=1` in checked builds).
+Pinned and address-exposed locals, byrefs, structs, async methods, filters and handlers are left alone, so some objects still live
+until the method returns. A frame that runs when a method is optimized keeps its old bytecode, which doesn't clear anything. The test
+`InterpreterGcLifetime` checks that dead objects are collected and that live ones survive.
 
 The JIT already computes the lifetimes, and reporting them would also save zeroing the slots. The difficulty is that an interpreter
 frame that waits for a callee has the same code offset as the instruction after the call. The destination of the call has no valid
