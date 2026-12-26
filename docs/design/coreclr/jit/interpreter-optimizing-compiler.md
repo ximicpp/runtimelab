@@ -391,7 +391,8 @@ resumption.
 
 - IL offsets follow the rules of the native targets. Code of an inlined method belongs to the call. Stack traces show line numbers.
 - Breakpoints and steps work as in the bytecode of tier 0. The debugger has to know the branches in order to step over them, see
-  `InterpOpIsCondBranch` in `intops.h`.
+  `InterpOpIsCondBranch` in `intops.h`. Step-in and step-over both install patches through the native managed patch helper.
+  Its lookup of JIT information can throw, so the interpreter step setup and patch helpers propagate that contract.
 - If a debugger attaches later, a method can have two versions, and frames from before the replacement still run the old one.
   `InterpMethod::pReplacedCode` leads to it, so that breakpoints are set in both versions, and addresses in the old one belong to
   the right debug information.
