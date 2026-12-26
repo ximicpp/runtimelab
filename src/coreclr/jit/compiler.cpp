@@ -6887,6 +6887,7 @@ int Compiler::compCompileHelper(CORINFO_MODULE_HANDLE classPtr,
 
     info.compIsStatic = (info.compFlags & CORINFO_FLG_STATIC) != 0;
 
+#ifndef TARGET_INTERP // interpreted methods are always called in the same way
     if (opts.IsReversePInvoke())
     {
         bool unused;
@@ -6894,6 +6895,7 @@ int Compiler::compCompileHelper(CORINFO_MODULE_HANDLE classPtr,
         info.compArgOrder = Target::g_tgtUnmanagedArgOrder;
     }
     else
+#endif // !TARGET_INTERP
     {
         info.compCallConv = CorInfoCallConvExtension::Managed;
         info.compArgOrder = Target::g_tgtArgOrder;

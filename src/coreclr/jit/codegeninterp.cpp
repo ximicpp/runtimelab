@@ -1189,6 +1189,10 @@ void InterpCodeGen::AnalyzeBlock(BasicBlock* block)
                     }
                     break;
 
+                case GT_INIT_VAL:
+                    Contain(info, root);
+                    break;
+
                 case GT_BLK:
                 case GT_IND:
                     if (varTypeIsStruct(node) && !IsVolatileAccess(node) && !IsVolatileAccess(m_nodes[root].node) &&
@@ -1569,6 +1573,13 @@ bool InterpCodeGen::IsScaledIndex(const AddrMode& am, var_types type)
     return (am.index != nullptr) && !am.index64 && (am.scale == (ssize_t)genTypeSize(type));
 }
 
+// EmitInitBlock: Set all bytes of a block to the same value
+void InterpCodeGen::EmitInitBlock(int32_t addr, GenTree* data, unsigned size)
+{
+    int32_t value = Use(data->OperIs(GT_INIT_VAL) ? data->AsUnOp()->gtGetOp1() : data);
+    Emit(INTOP_INITBLK, addr, value, Constant((int64_t)size, /* is8 */ false));
+}
+
 //------------------------------------------------------------------------
 // EmitStructTo: Copy a struct value into the frame at offset dst.
 //
@@ -1579,7 +1590,11 @@ void InterpCodeGen::EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout
     {
         if (data->OperIs(GT_INIT_VAL) || (data->AsIntCon()->IconValue() != 0))
         {
-            Bailout("struct init with a value");
+            int32_t addr = AllocTemp(TK_Byref);
+            m_toRelease.push_back(EncodeRelease(TK_Byref, addr));
+            Emit(INTOP_LDLOCA, addr, dst);
+            EmitInitBlock(addr, data, size);
+            return;
         }
         if (size == 4)
         {
@@ -1680,7 +1695,8 @@ void InterpCodeGen::EmitBlockStore(GenTreeBlk* store)
     {
         if (data->OperIs(GT_INIT_VAL) || (data->AsIntCon()->IconValue() != 0))
         {
-            Bailout("block init with a value");
+            EmitInitBlock(base, data, size);
+            return;
         }
         Emit(INTOP_ZEROBLK_IMM, base, (int32_t)size);
         return;
@@ -2579,16 +2595,27 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
         }
     }
 
+    // The handlers for helpers pass up to five slots and return one. Other helpers have to be managed methods.
+    // Some helpers return a struct that holds just a reference, for example a RuntimeFieldHandle.
+    int  count = 0;
+    bool fits  = (call->gtArgs.GetRetBufferArg() == nullptr) && !varTypeIsFloating(call) &&
+                (!varTypeIsStruct(call) || (m_compiler->typGetObjLayout(call->gtRetClsHnd)->GetSize() == 8));
+    for (CallArg& arg : call->gtArgs.Args())
+    {
+        fits &= (count < 5) && !varTypeIsStruct(arg.GetNode()) && !varTypeIsFloating(arg.GetNode());
+        count++;
+    }
+    if (!fits)
+    {
+        return false;
+    }
+
     int32_t args[5];
-    int     count = 0;
+    count = 0;
     for (CallArg& arg : call->gtArgs.Args())
     {
         GenTree* node = arg.GetNode();
-        if ((count == 5) || varTypeIsStruct(node) || varTypeIsFloating(node))
-        {
-            Bailout("helper signature");
-        }
-        int32_t src = Use(node);
+        int32_t  src  = Use(node);
         if ((genTypeSize(genActualType(node)) == 4) && !node->OperIs(GT_CNS_INT))
         {
             // The handler passes whole 64-bit slots. Extend the value, native helpers may rely on it.
@@ -2598,12 +2625,6 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
             src = temp;
         }
         args[count++] = src;
-    }
-    // Some helpers return a struct that holds just a reference, for example a RuntimeFieldHandle.
-    if (varTypeIsFloating(call) ||
-        (varTypeIsStruct(call) && (m_compiler->typGetObjLayout(call->gtRetClsHnd)->GetSize() != 8)))
-    {
-        Bailout("helper return type");
     }
     static const InterpOpcode ops[] = {INTOP_J_HELPER_0, INTOP_J_HELPER_1, INTOP_J_HELPER_2,
                                        INTOP_J_HELPER_3, INTOP_J_HELPER_4, INTOP_J_HELPER_5};
@@ -2688,12 +2709,17 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
     CORINFO_METHOD_HANDLE method = call->gtCallMethHnd;
     if (call->IsHelperCall())
     {
-        if (retBuf != nullptr)
+        if (TryEmitHelper(call, dst))
         {
-            Bailout("helper with return buffer");
+            return;
         }
-        TryEmitHelper(call, dst);
-        return;
+        CORINFO_CONST_LOOKUP lookup;
+        method = NO_METHOD_HANDLE;
+        m_compiler->info.compCompHnd->getHelperFtn(Compiler::eeGetHelperNum(call->gtCallMethHnd), &lookup, &method);
+        if (method == NO_METHOD_HANDLE)
+        {
+            Bailout("helper signature");
+        }
     }
 
     // The target of an indirect call must be computed before the arguments are moved.
@@ -3563,11 +3589,8 @@ void InterpCodeGen::EmitNode(int32_t index)
             AddrMode am = GetAddr(node->AsIndir()->Addr());
             if (!am.isLocal)
             {
-                if (am.isAbs || (am.index != nullptr))
-                {
-                    Bailout("null check");
-                }
-                Emit(INTOP_J_NULLCHECK, Use(am.base));
+                int32_t offset;
+                Emit(INTOP_J_NULLCHECK, EmitBase(am, &offset));
             }
             break;
         }
@@ -5106,6 +5129,11 @@ void InterpCodeGen::EmitAll()
     {
         Emit(INTOP_J_ENTRY, m_zeroStart, (m_zeroEnd - m_zeroStart) / 8);
     }
+    if (comp->opts.IsReversePInvoke() && comp->compHasSecretStubArgument() &&
+        (m_lclOffset[comp->lvaGetSecretStubArgumentVar()] >= 0))
+    {
+        Emit(INTOP_STORESTUBCONTEXT, m_lclOffset[comp->lvaGetSecretStubArgumentVar()]);
+    }
     for (size_t i = 0; i < m_consts.size(); i++)
     {
         int32_t offset = m_constBase + (int32_t)i * 8;
@@ -5399,9 +5427,9 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
 
     InterpMethod* const method = new (base + interpMethodOffset)
         InterpMethod(comp->info.compMethodHnd, m_argsSize, allocaSize, (void**)(exec + dataItemsOffset),
-                     /* initLocals */ comp->info.compInitMem, /* unmanagedCallersOnly */ false,
-                     /* publishSecretStubParam */ false, /* isOptimized */ true, (int32_t)m_code.size(),
-                     /* tierCounter */ 0);
+                     /* initLocals */ comp->info.compInitMem, comp->opts.IsReversePInvoke(),
+                     comp->opts.IsReversePInvoke() && comp->compHasSecretStubArgument(),
+                     /* isOptimized */ true, (int32_t)m_code.size(), /* tierCounter */ 0);
     method->hasCombinedInstructions = m_hasCombinedInstructions;
     *(InterpMethod**)base           = (InterpMethod*)(exec + interpMethodOffset);
 
@@ -5760,10 +5788,6 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     JITDUMP("*************** In InterpCodeGen::CompileMethod()\n");
 
     // Everything that can bail out must run before BuildOutput allocates the method's memory.
-    if (comp->opts.IsReversePInvoke())
-    {
-        Bailout("UnmanagedCallersOnly");
-    }
     if (comp->opts.compDbgCode)
     {
         Bailout("debuggable code");

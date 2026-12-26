@@ -3378,9 +3378,13 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
 #ifdef TARGET_INTERP
     if (ni == NI_PRIMITIVE_ConvertToIntegerNative)
     {
-        // Call the method, see impDependsOnHardware. Leave the method itself to the interpreter's compiler.
-        return mustExpand ? impUnsupportedNamedIntrinsic(CORINFO_HELP_THROW_NOT_IMPLEMENTED, method, sig, mustExpand)
-                          : nullptr;
+        // Call the method, see impDependsOnHardware. The method itself uses the instructions of normal conversions,
+        // like in the interpreter's own compiler.
+        if (!mustExpand)
+        {
+            return nullptr;
+        }
+        ni = NI_PRIMITIVE_ConvertToInteger;
     }
 #endif // TARGET_INTERP
 
@@ -4553,7 +4557,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
             }
 #endif // defined(TARGET_ARM64) || defined(TARGET_RISCV64)
 
-#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_RISCV64) || defined(TARGET_INTERP)
             // TODO-ARM-CQ: reenable treating InterlockedCmpXchg32 operation as intrinsic
             case NI_System_Threading_Interlocked_CompareExchange:
             {
@@ -4648,7 +4652,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                                           callType, op1, op2);
                 break;
             }
-#endif // defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#endif // defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_RISCV64) || defined(TARGET_INTERP)
 
             case NI_System_Threading_Interlocked_MemoryBarrier:
             {
@@ -11744,6 +11748,7 @@ bool Compiler::impDependsOnHardware(NamedIntrinsic ni)
         case NI_System_Math_MinNative:
         case NI_System_Numerics_Intrinsic:
         case NI_System_Runtime_Intrinsics_Intrinsic:
+        case NI_System_Runtime_Intrinsics_PlatformIntrinsic:
             return true;
 
         default:
@@ -13717,7 +13722,14 @@ GenTree* Compiler::impUnsupportedNamedIntrinsic(unsigned              helper,
 
 #ifdef TARGET_INTERP
     // Leave the method to the simple interpreter compiler, which has its own list of intrinsics.
-    interpSkipMethod(this, "unsupported intrinsic");
+    if ((helper != CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED) && (helper != CORINFO_HELP_THROW_TYPE_NOT_SUPPORTED))
+    {
+        const char* className = nullptr;
+        const char* name      = info.compCompHnd->getMethodNameFromMetadata(method, &className, nullptr, nullptr, 0);
+        char        reason[256];
+        snprintf(reason, sizeof(reason), "unsupported intrinsic %s.%s", (className != nullptr) ? className : "?", name);
+        interpSkipMethod(this, reason);
+    }
 #endif // TARGET_INTERP
 
     if ((helper == CORINFO_HELP_THROW_TYPE_NOT_SUPPORTED) && IsAot())
