@@ -1263,6 +1263,26 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
     } while (0)
 #define INTOP_EXIT_FRAME do { pThreadContext->frameDataAllocator.PopInfo(pFrame); INTOP_EXIT_FRAME_NO_LOCALLOC; } while (0)
 
+static void ClearResultOnSuspension(InterpThreadContext* pThreadContext, InterpMethodContextFrame* pFrame, int32_t returnValueSize)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    // Only clear a return value on the interpreter stack. Otherwise, pRetVal is the return buffer of a
+    // compiled caller, which has to keep its old value in case this method throws after it is resumed.
+    bool isOnInterpreterStack = (pThreadContext->pStackStart <= pFrame->pRetVal) && (pFrame->pRetVal < pThreadContext->pStackEnd);
+    if (returnValueSize > 0 && isOnInterpreterStack)
+    {
+        if (returnValueSize > (int32_t)INTERP_STACK_SLOT_SIZE)
+        {
+            memset(pFrame->pRetVal, 0, returnValueSize);
+        }
+        else
+        {
+            *(int64_t*)pFrame->pRetVal = 0;
+        }
+    }
+}
+
 static OBJECTREF CreateMultiDimArray(MethodTable* arrayClass, int8_t* stack, int32_t dimsOffset, int numArgs)
 {
     int32_t* dims = (int32_t*)alloca(numArgs * sizeof(int32_t));
@@ -5010,20 +5030,7 @@ INTOP_LABEL(HANDLE_CONTINUATION)
                             returnValueSize = sizeof(OBJECTREF);
                     }
 
-                    // Only clear a return value on the interpreter stack. Otherwise, pRetVal is the return buffer of a
-                    // compiled caller, which has to keep its old value in case this method throws after it is resumed.
-                    bool isOnInterpreterStack = (pThreadContext->pStackStart <= pFrame->pRetVal) && (pFrame->pRetVal < pThreadContext->pStackEnd);
-                    if (returnValueSize > 0 && isOnInterpreterStack)
-                    {
-                        if (returnValueSize > (int32_t)INTERP_STACK_SLOT_SIZE)
-                        {
-                            memset(pFrame->pRetVal, 0, returnValueSize);
-                        }
-                        else
-                        {
-                            *(int64_t*)pFrame->pRetVal = 0;
-                        }
-                    }
+                    ClearResultOnSuspension(pThreadContext, pFrame, returnValueSize);
 
                     continuation->SetState(pAsyncSuspendData->suspensionPointIndex);
                     _ASSERTE(pAsyncSuspendData->methodStartIP != 0);

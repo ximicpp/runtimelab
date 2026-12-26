@@ -104,7 +104,8 @@ static inline bool InterpOpIsCondBranch(int32_t opcode)
 // Check if opcode is a return instruction
 static inline bool InterpOpIsReturn(int32_t opcode)
 {
-    return (opcode >= INTOP_RET && opcode <= INTOP_RET_VT_LOCALLOC) || (opcode == INTOP_J_RET_4);
+    return (opcode >= INTOP_RET && opcode <= INTOP_RET_VT_LOCALLOC) || (opcode == INTOP_J_RET_4) ||
+           (opcode == INTOP_J_RET_SUSPEND);
 }
 
 // Check if opcode is a direct call (target can be resolved statically from data items)
@@ -140,7 +141,8 @@ static inline bool InterpOpIsThrow(int32_t opcode)
 {
     return opcode == INTOP_THROW ||
            opcode == INTOP_RETHROW ||
-           opcode == INTOP_THROW_PNSE;
+           opcode == INTOP_THROW_PNSE ||
+           opcode == INTOP_J_THROW_EXACT;
 }
 
 // Helpers for reading data from uint8_t code stream

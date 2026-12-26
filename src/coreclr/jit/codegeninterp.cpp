@@ -53,6 +53,7 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
     , m_relocs(compiler->getAllocator(CMK_Codegen))
     , m_argRanges(compiler->getAllocator(CMK_Codegen))
     , m_ilMappings(compiler->getAllocator(CMK_Codegen))
+    , m_asyncResumeInfos(compiler->getAllocator(CMK_Codegen))
     , m_toRelease(compiler->getAllocator(CMK_Codegen))
 {
     for (int i = 0; i < TK_Count; i++)
@@ -2562,6 +2563,13 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
         Op(INTOP_RETHROW);
         return true;
     }
+    if (helper == CORINFO_HELP_THROWEXACT)
+    {
+        // Not INTOP_J_HELPER_1: the native helper expects a compiled caller. It can't find the frame of the interpreter
+        // on a hardware shadow stack.
+        Emit(INTOP_J_THROW_EXACT, Use(call->gtArgs.GetArgByIndex(0)->GetNode()));
+        return true;
+    }
 
     if (helper == CORINFO_HELP_ARRADDR_ST)
     {
@@ -2644,10 +2652,6 @@ bool InterpCodeGen::IsNativeStructCall(GenTreeCall* call)
 
 void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
 {
-    if (call->IsAsync())
-    {
-        Bailout("async call");
-    }
     if (call->IsVarargs() || (call->IsUnmanaged() && (call->gtCallType != CT_INDIRECT)))
     {
         Bailout("call kind");
@@ -2723,6 +2727,7 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
             case WellKnownArg::None:
             case WellKnownArg::ThisPointer:
             case WellKnownArg::InstParam:
+            case WellKnownArg::AsyncContinuation:
                 break;
             default:
                 Bailout("special argument");
@@ -2938,6 +2943,36 @@ void InterpCodeGen::EmitJmp(GenTreeVal* jmp)
     EmitReturnFrom(dst);
 }
 
+// EmitReturnSuspend: Return a continuation instead of a result
+void InterpCodeGen::EmitReturnSuspend(GenTree* continuation)
+{
+    Emit(INTOP_SET_CONTINUATION, Use(continuation));
+
+    Compiler* comp = m_compiler;
+    unsigned  size = 0;
+    if ((m_retLayout != nullptr) || varTypeIsStruct(comp->info.compRetType))
+    {
+        size = comp->info.compCompHnd->getClassSize(comp->info.compMethodInfo->args.retTypeClass);
+    }
+    else if (comp->info.compRetType != TYP_VOID)
+    {
+        size = REGSIZE_BYTES;
+    }
+    Emit(INTOP_J_RET_SUSPEND, (int32_t)size);
+}
+
+// AsyncResumeInfoItem: Get the data item with the address of the resume info of a suspension point
+int32_t InterpCodeGen::AsyncResumeInfoItem(size_t state)
+{
+    while (m_asyncResumeInfos.size() <= state)
+    {
+        AsyncResumeInfo info;
+        info.dataItem = NewDataItem(nullptr);
+        m_asyncResumeInfos.push_back(info);
+    }
+    return m_asyncResumeInfos[state].dataItem;
+}
+
 // AllocReturnHome: Find a place for the result of a call that this method returns
 int32_t InterpCodeGen::AllocReturnHome()
 {
@@ -3102,6 +3137,18 @@ void InterpCodeGen::EmitValue(GenTree* node, int32_t dst)
         case GT_CATCH_ARG:
             Emit(INTOP_LOAD_EXCEPTION, dst);
             break;
+
+        case GT_ASYNC_CONTINUATION:
+            Emit(INTOP_GET_CONTINUATION, dst);
+            break;
+
+        case GT_ASYNC_RESUME_INFO:
+        {
+            // BuildOutput knows the address
+            size_t state = node->AsVal()->gtVal1;
+            Emit(INTOP_LDPTR, dst, AsyncResumeInfoItem(state));
+            break;
+        }
 
         case GT_LCLHEAP:
         {
@@ -3564,7 +3611,22 @@ void InterpCodeGen::EmitNode(int32_t index, int32_t pendingRef)
             break;
 
         case GT_RETURN:
+            if (m_compiler->compIsAsync())
+            {
+                Op(INTOP_SET_CONTINUATION_NULL);
+            }
             EmitReturn(node);
+            break;
+
+        case GT_RETURN_SUSPEND:
+            EmitReturnSuspend(node->gtGetOp1());
+            break;
+
+        case GT_RECORD_ASYNC_RESUME:
+            // The address that a debugger shows for the suspended call
+            JoinLastInstrs();
+            AsyncResumeInfoItem(node->AsVal()->gtVal1);
+            m_asyncResumeInfos[node->AsVal()->gtVal1].slot = (int32_t)m_code.size();
             break;
 
         case GT_CALL:
@@ -5294,6 +5356,7 @@ void InterpCodeGen::EmitAll()
     m_lastInstr = -1;
     m_prevInstr = -1;
     m_dataItems.clear();
+    m_asyncResumeInfos.clear();
     m_relocs.clear();
     m_argRanges.clear();
     m_ilMappings.clear();
@@ -5582,8 +5645,9 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
     uint32_t bytecodeOffset     = (uint32_t)sizeof(InterpMethod*);
     uint32_t interpMethodOffset = roundUp(bytecodeOffset + codeSizeBytes, (uint32_t)sizeof(void*));
     uint32_t dataItemsOffset    = interpMethodOffset + roundUp((uint32_t)sizeof(InterpMethod), (uint32_t)sizeof(void*));
-    uint32_t totalSize          = dataItemsOffset + (uint32_t)(m_dataItems.size() * sizeof(void*));
-    int32_t  allocaSize         = (int32_t)roundUp((unsigned)(m_callArgs + m_maxCallArgs), INTERP_STACK_ALIGNMENT);
+    uint32_t suspendDataOffset  = dataItemsOffset + (uint32_t)(m_dataItems.size() * sizeof(void*));
+    uint32_t totalSize  = suspendDataOffset + (uint32_t)(m_asyncResumeInfos.size() * sizeof(InterpAsyncSuspendData));
+    int32_t  allocaSize = (int32_t)roundUp((unsigned)(m_callArgs + m_maxCallArgs), INTERP_STACK_ALIGNMENT);
 
     AllocMemChunk codeChunk = {};
     codeChunk.alignment     = sizeof(void*);
@@ -5613,6 +5677,12 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
     method->hasCombinedInstructions = m_hasCombinedInstructions;
     *(InterpMethod**)base           = (InterpMethod*)(exec + interpMethodOffset);
 
+    if (!m_asyncResumeInfos.empty())
+    {
+        BuildAsyncInfo((InterpByteCodeStart*)exec, (InterpAsyncSuspendData*)(base + suspendDataOffset),
+                       exec + suspendDataOffset, (void**)(base + dataItemsOffset));
+    }
+
     *methodCodePtr  = codeChunk.block;
     *methodCodeSize = totalSize;
 
@@ -5622,6 +5692,85 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
 
     JITDUMP("Generated %u bytecode slots, allocaSize=%d, argsSize=%d, totalSize=%u\n", (unsigned)m_code.size(),
             allocaSize, m_argsSize, totalSize);
+}
+
+//------------------------------------------------------------------------
+// BuildAsyncInfo: Fill in what the runtime needs to resume a runtime async method. The bytecode saves and restores the
+// locals itself, and finds the suspension point by the state in the continuation.
+//
+// Arguments:
+//    start     - The start of the method
+//    data      - One entry for each suspension point
+//    dataExec  - The final address of `data`
+//    dataItems - The data items of the method
+//
+void InterpCodeGen::BuildAsyncInfo(InterpByteCodeStart*    start,
+                                   InterpAsyncSuspendData* data,
+                                   uint8_t*                dataExec,
+                                   void**                  dataItems)
+{
+    Compiler* comp       = m_compiler;
+    void*     entryPoint = nullptr;
+    comp->info.compCompHnd->getAsyncResumptionStub(&entryPoint);
+
+    CORINFO_CLASS_HANDLE returnClass = NO_CLASS_HANDLE;
+    if (varTypeIsStruct(comp->info.compRetType) || (m_retLayout != nullptr))
+    {
+        returnClass = comp->info.compMethodInfo->args.retTypeClass;
+    }
+    else if (comp->info.compRetType == TYP_REF)
+    {
+        returnClass = comp->impGetObjectClass();
+    }
+
+    for (size_t i = 0; i < m_asyncResumeInfos.size(); i++)
+    {
+        const AsyncResumeInfo& info     = m_asyncResumeInfos[i];
+        const uint32_t         offset   = (uint32_t)sizeof(void*) + (uint32_t)info.slot * (uint32_t)sizeof(int32_t);
+        InterpAsyncSuspendData suspend  = {};
+        suspend.resumeInfo.Resume       = (TARGET_SIZE_T)entryPoint;
+        suspend.resumeInfo.DiagnosticIP = (info.slot >= 0) ? ((TARGET_SIZE_T)start + offset) : 0;
+        suspend.methodStartIP           = start;
+        suspend.asyncMethodReturnType   = returnClass;
+        if ((returnClass == NO_CLASS_HANDLE) && (comp->info.compRetType != TYP_VOID))
+        {
+            suspend.asyncMethodReturnTypePrimitiveSize = genTypeSize(comp->info.compRetType);
+        }
+        suspend.continuationArgOffset = m_lclOffset[comp->lvaAsyncContinuationArg];
+        suspend.suspensionPointIndex  = (int32_t)i;
+        data[i]                       = suspend;
+        dataItems[info.dataItem] =
+            dataExec + i * sizeof(InterpAsyncSuspendData) + offsetof(InterpAsyncSuspendData, resumeInfo);
+        if (i < comp->compSuspensionPoints->size())
+        {
+            (*comp->compSuspensionPoints)[i].DiagnosticNativeOffset = (info.slot >= 0) ? offset : 0;
+        }
+    }
+
+    if (!comp->opts.compDbgInfo)
+    {
+        return;
+    }
+
+    size_t                               numPoints = comp->compSuspensionPoints->size();
+    size_t                               numVars   = comp->compAsyncVars->size();
+    ICorDebugInfo::AsyncSuspensionPoint* points =
+        (ICorDebugInfo::AsyncSuspensionPoint*)comp->info.compCompHnd->allocateArray(
+            numPoints * sizeof(ICorDebugInfo::AsyncSuspensionPoint));
+    ICorDebugInfo::AsyncContinuationVarInfo* vars =
+        (ICorDebugInfo::AsyncContinuationVarInfo*)comp->info.compCompHnd->allocateArray(
+            numVars * sizeof(ICorDebugInfo::AsyncContinuationVarInfo));
+    for (size_t i = 0; i < numPoints; i++)
+    {
+        points[i] = (*comp->compSuspensionPoints)[i];
+    }
+    for (size_t i = 0; i < numVars; i++)
+    {
+        vars[i] = (*comp->compAsyncVars)[i];
+    }
+    ICorDebugInfo::AsyncInfo asyncInfo;
+    asyncInfo.NumSuspensionPoints = (uint32_t)numPoints;
+    comp->info.compCompHnd->reportAsyncDebugInfo(&asyncInfo, points, vars, (uint32_t)numVars);
 }
 
 //------------------------------------------------------------------------
@@ -5884,10 +6033,6 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     if (comp->opts.compDbgCode)
     {
         Bailout("debuggable code");
-    }
-    if (comp->compIsAsync())
-    {
-        Bailout("runtime async");
     }
     if (comp->info.compIsVarArgs)
     {
