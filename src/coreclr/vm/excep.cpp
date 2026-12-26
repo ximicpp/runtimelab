@@ -6480,6 +6480,9 @@ void UnwindAndContinueRethrowHelperInsideCatch(Frame* pEntryFrame, Exception* pE
     pThread->SetFrame(pEntryFrame);
 
 #ifdef _DEBUG
+#ifdef FEATURE_INTERPRETER
+    if (!InterpreterLookahead::IsWorker()) // UnwindAndContinueRethrowHelperAfterCatch doesn't create the object on these threads
+#endif // FEATURE_INTERPRETER
     {
         CONTRACT_VIOLATION(ThrowsViolation);
         // Call CLRException::GetThrowableFromException to force us to retrieve the THROWABLE
