@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Needed for CLRTestEnvironmentVariable -->
+    <RequiresProcessIsolation>true</RequiresProcessIsolation>
+    <DisableProjectBuild Condition="'$(TargetArchitecture)' != 'x64' and '$(TargetArchitecture)' != 'arm64'">true</DisableProjectBuild>
+    <!-- Precompiled methods are not interpreted -->
+    <CrossGenTest>false</CrossGenTest>
+    <!-- Interpreter is CoreCLR-VM specific -->
+    <NativeAotIncompatible>true</NativeAotIncompatible>
+    <Optimize>true</Optimize>
+    <Features>$(Features);runtime-async=on</Features>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Interpret this method and the ones that are called for the first time later. Optimize them on their first call. -->
+    <CLRTestEnvironmentVariable Include="DOTNET_Interpreter" Value="CatchInSameMethod" />
+    <!-- The process stops if a method of the test can't be optimized. The next two keep stress modes from adding such methods. -->
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpReportFallbacks" Value="2" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpMode" Value="0" />
+    <CLRTestEnvironmentVariable Include="DOTNET_JITMinOpts" Value="0" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieredCompilation" Value="2" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieringThreshold" Value="1" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../../async/rethrow-after-resume/rethrow-after-resume.cs" />
+  </ItemGroup>
+</Project>

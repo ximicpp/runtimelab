@@ -6,6 +6,9 @@
 
 #include "intopsshared.h"
 
+struct InterpByteCodeStart;
+struct InterpAsyncSuspendData;
+
 // The conditions of comparisons, in the order of the opcode tables. _UN: unsigned, or for floating point, true if an
 // operand is NaN.
 enum RelopCond
@@ -179,7 +182,13 @@ class InterpCodeGen
     jitstd::vector<BranchReloc> m_relocs;
     jitstd::vector<ArgRange>    m_argRanges;
     jitstd::vector<ILMapping>   m_ilMappings;
-    jitstd::vector<int32_t>     m_toRelease; // temps consumed by the node that is being emitted
+    struct AsyncResumeInfo
+    {
+        int32_t dataItem;
+        int32_t slot = -1;
+    };
+    jitstd::vector<AsyncResumeInfo> m_asyncResumeInfos; // one for each suspension point of a runtime async method
+    jitstd::vector<int32_t>         m_toRelease;        // temps consumed by the node that is being emitted
 
     int32_t*    m_blockOffset          = nullptr;
     BasicBlock* m_block                = nullptr;
@@ -280,6 +289,8 @@ class InterpCodeGen
     void    EmitCallPInvoke(int32_t dst, CORINFO_METHOD_HANDLE method, bool suppressGCTransition);
     void    EmitJmp(GenTreeVal* jmp);
     void    EmitReturnFrom(int32_t src);
+    void    EmitReturnSuspend(GenTree* continuation);
+    int32_t AsyncResumeInfoItem(size_t state);
     void    EmitReturnStruct(int32_t src, unsigned size);
     int32_t ParentFrame();
     void    EmitParentLoad(var_types type, int32_t dst, GenTreeLclVarCommon* lcl, unsigned size);
@@ -307,9 +318,10 @@ class InterpCodeGen
     void     CombineInstructions();
     void     BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize);
     void     BuildEHInfo();
-    void     AddILMapping(IPmappingDscKind kind, const DebugInfo& di);
-    void     BuildILMappings();
-    void     BuildGCInfo(uint32_t codeSizeBytes);
+    void BuildAsyncInfo(InterpByteCodeStart* start, InterpAsyncSuspendData* data, uint8_t* dataExec, void** dataItems);
+    void AddILMapping(IPmappingDscKind kind, const DebugInfo& di);
+    void BuildILMappings();
+    void BuildGCInfo(uint32_t codeSizeBytes);
 
 public:
     InterpCodeGen(Compiler* compiler);

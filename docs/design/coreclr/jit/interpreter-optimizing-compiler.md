@@ -339,6 +339,20 @@ A filter runs while the frames of the methods that the try region called are sti
 the end of the stack. The temporaries of the filter are in that frame, and it accesses the locals through the address of the frame
 of its method. Values are not contained there, because the instructions with local operands would use the wrong frame.
 
+### Runtime async
+
+The optimizer uses the transformation of the JIT (`jit/async.cpp`). The code that saves the live locals in a continuation and restores
+them is ordinary LIR, and becomes bytecode like everything else. Only the entry and the exit are special: `INTOP_GET_CONTINUATION` and
+`INTOP_SET_CONTINUATION` access the field of the interpreter frame that takes the place of the continuation register.
+
+The resume info of a suspension point is a part of the method's bytecode. It leads to the version of the method that has suspended,
+so a method that is optimized in the meantime is still resumed in the version that knows the layout of the continuation.
+For the same reason, `OnMethodHot` does not move a call that resumes a method to the optimized version.
+
+An interpreted method that suspends clears the memory for its result on the interpreter stack, but not the return buffer of a
+compiled caller (`INTOP_J_RET_SUSPEND` in optimized methods). If the call is in a `try` region, its result goes to a temporary
+first. Otherwise the handler would see the cleared local when the call fails after its resumption.
+
 ### Debugging and profiling
 
 - IL offsets follow the rules of the native targets. Code of an inlined method belongs to the call. Stack traces show line numbers.
@@ -412,7 +426,6 @@ more in the programs that they were chosen from, but less than pairs in all othe
 
 The optimizer finds out whether it supports a method before it allocates memory for the result. It returns `CORJIT_SKIPPED` for
 
-- runtime async methods,
 - `varargs` methods and methods with `UnmanagedCallersOnlyAttribute`,
 - LIR nodes without an implementation.
 
@@ -484,7 +497,6 @@ prints a line with `DOTNET_InterpMode=3`.
 | --- | --- |
 | Methods without optimizations, for example for debugging or Edit and Continue | Compile them with minimal optimizations. Debuggers need the locations of variables. |
 | IL stubs and methods that a profiler has rewritten | Compile them once, without tiering. |
-| Runtime async methods | Emit the suspension and resumption opcodes, and the table of suspension points in `InterpMethod`. |
 | Methods with `UnmanagedCallersOnlyAttribute` | Follow the conventions of the existing compiler. |
 | `varargs` methods | The existing compiler rejects calls to them as well. The behavior only has to be the same. |
 | LIR nodes without an implementation | Implement them. |
