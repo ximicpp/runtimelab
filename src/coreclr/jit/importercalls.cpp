@@ -5905,10 +5905,15 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
 #endif // FEATURE_HW_INTRINSICS
 
 #ifdef TARGET_INTERP
-                if (!isMagnitude && !isNative && !isNumber)
+                // Call MaxNative and MinNative to preserve the platform's choice of operand for zeros and NaNs.
+                // Only their recursive calls need the comparison and selection below, as in tier 0.
+                if (isNative && !mustExpand)
+                {
+                    return nullptr;
+                }
+                if (!isNative && !isMagnitude && !isNumber)
                 {
                     // j.max and j.min return a NaN argument and order the two zeros, like Math.Max and Math.Min.
-                    // MaxNative and MinNative don't on x64.
                     GenTree* op2 = impImplicitR4orR8Cast(impPopStack().val, callType);
                     GenTree* op1 = impImplicitR4orR8Cast(impPopStack().val, callType);
 
@@ -5990,7 +5995,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                 }
 #endif // TARGET_RISCV64
 
-#if !defined(FEATURE_HW_INTRINSICS) && !defined(TARGET_RISCV64) && !defined(TARGET_INTERP)
+#if !defined(FEATURE_HW_INTRINSICS) && !defined(TARGET_RISCV64)
                 if (isNative)
                 {
                     GenTree* op2 = impImplicitR4orR8Cast(impPopStack().val, callType);
@@ -6010,7 +6015,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                     impStoreToTemp(temp, minMax, CHECK_SPILL_NONE);
                     retNode = gtNewLclvNode(temp, callType);
                 }
-#endif // !FEATURE_HW_INTRINSICS && !TARGET_RISCV64 && !TARGET_INTERP
+#endif // !FEATURE_HW_INTRINSICS && !TARGET_RISCV64
             }
 
             // TODO-CQ: Returning this as an intrinsic blocks inlining and is undesirable

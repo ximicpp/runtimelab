@@ -963,6 +963,34 @@ public unsafe class InterpreterOptimizer
     private static float MinNativeNotOptimized(float x, float y) => float.MinNative(x, y);
 
     [MethodImpl(NoInlining)]
+    private static double MinNativeDouble(double x, double y) => double.MinNative(x, y);
+
+    [MethodImpl(NoInlining)]
+    private static float MaxNativeSingle(float x, float y) => float.MaxNative(x, y);
+
+    // Keep the reference calls in tier 0. The platform determines which operand wins for zeros and NaNs.
+    [Fact]
+    [MethodImpl(NoInlining | MethodImplOptions.NoOptimization)]
+    public static void NativeMinMax()
+    {
+        // Check the sign of zero but ignore the sign and payload of a NaN.
+        static long Bits(double value) => BitConverter.DoubleToInt64Bits(double.IsNaN(value) ? double.NaN : value);
+
+        double[] values = { 0.0, -0.0, double.NaN, -1.0, 1.0 };
+        for (int i = 0; i < WarmUp; i++)
+        {
+            double x = values[i % values.Length];
+            double y = values[(i / values.Length) % values.Length];
+            float a = (float)x;
+            float b = (float)y;
+            Assert.Equal(Bits(double.MaxNative(x, y)), Bits(MaxNative(x, y)));
+            Assert.Equal(Bits(double.MinNative(x, y)), Bits(MinNativeDouble(x, y)));
+            Assert.Equal(Bits(float.MaxNative(a, b)), Bits(MaxNativeSingle(a, b)));
+            Assert.Equal(Bits(float.MinNative(a, b)), Bits(MinNative(a, b)));
+        }
+    }
+
+    [MethodImpl(NoInlining)]
     private static int ConvertToInt32Native(double x) => double.ConvertToIntegerNative<int>(x);
 
     [MethodImpl(NoInlining | MethodImplOptions.NoOptimization)]
