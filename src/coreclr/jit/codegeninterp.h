@@ -214,13 +214,25 @@ class InterpCodeGen
     jitstd::vector<BranchReloc> m_relocs;
     jitstd::vector<ArgRange>    m_argRanges;
     jitstd::vector<ILMapping>   m_ilMappings;
+    int32_t                     m_debugEnter = -1; // INTOP_DEBUG_METHOD_ENTER that has no offset yet
+
+    // Where a debugger finds the result of a call, right after the call
+    struct CallReturn
+    {
+        int32_t  slot;
+        uint32_t ilOffset;
+        int32_t  frameOffset;
+    };
+    jitstd::vector<CallReturn> m_callReturns;
+
     struct AsyncResumeInfo
     {
         int32_t dataItem;
         int32_t slot = -1;
     };
     jitstd::vector<AsyncResumeInfo> m_asyncResumeInfos; // one for each suspension point of a runtime async method
-    jitstd::vector<int32_t>         m_toRelease;        // temps consumed by the node that is being emitted
+
+    jitstd::vector<int32_t> m_toRelease; // temps consumed by the node that is being emitted
 
     int32_t*    m_blockOffset          = nullptr;
     BasicBlock* m_block                = nullptr;
@@ -357,6 +369,9 @@ class InterpCodeGen
     void     BuildEHInfo();
     void BuildAsyncInfo(InterpByteCodeStart* start, InterpAsyncSuspendData* data, uint8_t* dataExec, void** dataItems);
     void AddILMapping(IPmappingDscKind kind, const DebugInfo& di);
+    void EnsureStatementHasCode();
+    void RecordCallReturn(GenTreeCall* call, int32_t dst);
+    void BuildVarInfo();
     void BuildILMappings();
     void BuildGCInfo(uint32_t codeSizeBytes);
 

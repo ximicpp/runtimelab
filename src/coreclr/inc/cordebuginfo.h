@@ -293,6 +293,13 @@ public:
         //Nothing to do here. FP is already alloted.
 #elif TARGET_RISCV64
         //Nothing to do here. FP is already alloted.
+#elif defined(TARGET_INTERP) && defined(HOST_ARM64)
+        // Locations are relative to the interpreted frame. The runtime that reads them is built for the host.
+        REGNUM_FP = 29,
+        REGNUM_SP = 31,
+#elif defined(TARGET_INTERP) && defined(HOST_AMD64)
+        REGNUM_FP = 5,
+        REGNUM_SP = 4,
 #else
         // RegNum values should be properly defined for this platform
         REGNUM_FP = 0,

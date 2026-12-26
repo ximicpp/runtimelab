@@ -53,6 +53,7 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
     , m_relocs(compiler->getAllocator(CMK_Codegen))
     , m_argRanges(compiler->getAllocator(CMK_Codegen))
     , m_ilMappings(compiler->getAllocator(CMK_Codegen))
+    , m_callReturns(compiler->getAllocator(CMK_DebugInfo))
     , m_asyncResumeInfos(compiler->getAllocator(CMK_Codegen))
     , m_toRelease(compiler->getAllocator(CMK_Codegen))
 {
@@ -2897,6 +2898,8 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         Emit(call->NeedsNullCheck() ? INTOP_CALL_NULLCHECK : INTOP_CALL, dst, m_callArgs, DataItem(method));
     }
 
+    RecordCallReturn(call, dst);
+
     // The callee may have to be compiled first, so the arguments are live during the call.
     if (m_final)
     {
@@ -2963,6 +2966,19 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         {
             Emit(INTOP_STIND_VT_NOREF, addr, retTemp, 0, (int32_t)size);
         }
+    }
+}
+
+//------------------------------------------------------------------------
+// RecordCallReturn: Remember where the result of a call is, see CodeGen::genEmitCallWithCurrentGC.
+//
+void InterpCodeGen::RecordCallReturn(GenTreeCall* call, int32_t dst)
+{
+    DebugInfo di;
+    if (m_final && !m_compiler->opts.OptimizationEnabled() && !call->IsTailCall() && (call->gtReturnType != TYP_VOID) &&
+        (m_compiler->genCallSite2DebugInfoMap != nullptr) && m_compiler->genCallSite2DebugInfoMap->Lookup(call, &di))
+    {
+        m_callReturns.push_back({(int32_t)m_code.size(), di.GetRoot().GetLocation().GetOffset(), dst});
     }
 }
 
@@ -3534,7 +3550,7 @@ void InterpCodeGen::EmitNode(int32_t index, int32_t pendingRef)
 
         case GT_NO_OP:
             // Keeps the target of a catch in its own EH region
-            Op(INTOP_NOP);
+            Op(m_compiler->opts.compDbgCode ? INTOP_DEBUG_SEQ_POINT : INTOP_NOP);
             break;
         case GT_NOP:
         case GT_START_NONGC:
@@ -4069,6 +4085,8 @@ void InterpCodeGen::EmitBlock(BasicBlock* block)
             Bailout("block kind");
     }
 
+    EnsureStatementHasCode();
+
     if ((int32_t)m_code.size() == m_blockOffset[block->bbNum])
     {
         // A block that a catch returns to needs an instruction, see CodeGen::genIsCatchRetTargetWithoutCode. If an
@@ -4093,6 +4111,11 @@ void InterpCodeGen::FindUsedLocals()
     Compiler* comp = m_compiler;
     m_lclUsed      = new (comp, CMK_Codegen) bool[comp->lvaCount + 1];
     memset(m_lclUsed, 0, comp->lvaCount * sizeof(bool));
+    if (comp->opts.compDbgCode)
+    {
+        // A debugger can show all locals of the IL
+        memset(m_lclUsed, true, comp->info.compLocalsCount * sizeof(bool));
+    }
     for (BasicBlock* const block : comp->Blocks())
     {
         for (GenTree* const node : LIR::AsRange(block))
@@ -5460,6 +5483,7 @@ void InterpCodeGen::EmitAll()
     m_relocs.clear();
     m_argRanges.clear();
     m_ilMappings.clear();
+    m_callReturns.clear();
     for (int kind = 0; kind < TK_Count; kind++)
     {
         m_freeTemps[kind].clear();
@@ -5497,6 +5521,11 @@ void InterpCodeGen::EmitAll()
         {
             Emit(INTOP_LDC_I4, offset, (int32_t)m_consts[i].value);
         }
+    }
+    if (comp->opts.compDbgCode)
+    {
+        m_debugEnter = (int32_t)m_code.size();
+        Emit(INTOP_DEBUG_METHOD_ENTER, -1);
     }
     if ((comp->info.compRetBuffArg != BAD_VAR_NUM) && (m_lclOffset[comp->info.compRetBuffArg] >= 0))
     {
@@ -5795,6 +5824,7 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
 
     BuildEHInfo();
     BuildILMappings();
+    BuildVarInfo();
     BuildGCInfo(codeSizeBytes);
 
     JITDUMP("Generated %u bytecode slots, allocaSize=%d, argsSize=%d, totalSize=%u\n", (unsigned)m_code.size(),
@@ -5935,6 +5965,7 @@ void InterpCodeGen::AddILMapping(IPmappingDscKind kind, const DebugInfo& di)
     }
 
     JoinLastInstrs();
+    EnsureStatementHasCode();
     const int32_t slot    = (int32_t)m_code.size();
     const bool    isLabel = (kind == IPmappingDscKind::NoMapping) || !m_blockHasLabelMapping;
     m_blockHasLabelMapping |= (kind == IPmappingDscKind::Normal);
@@ -5957,6 +5988,86 @@ void InterpCodeGen::AddILMapping(IPmappingDscKind kind, const DebugInfo& di)
         }
     }
     m_ilMappings.push_back({slot, kind, di.GetLocation(), isLabel});
+
+    if ((m_debugEnter >= 0) && (kind == IPmappingDscKind::Normal))
+    {
+        // Stepping into the method stops at the first statement
+        m_code[m_debugEnter + 1] = slot;
+        m_debugEnter             = -1;
+        Op(INTOP_DEBUG_SEQ_POINT);
+    }
+}
+
+//------------------------------------------------------------------------
+// EnsureStatementHasCode: In debuggable code, every IL offset needs an instruction for breakpoints. See
+// CodeGen::genEnsureCodeEmitted.
+//
+void InterpCodeGen::EnsureStatementHasCode()
+{
+    if (m_compiler->opts.compDbgCode && !m_ilMappings.empty() &&
+        (m_ilMappings.back().kind == IPmappingDscKind::Normal) && (m_ilMappings.back().slot == (int32_t)m_code.size()))
+    {
+        Op(INTOP_DEBUG_SEQ_POINT);
+    }
+}
+
+//------------------------------------------------------------------------
+// BuildVarInfo: Report where a debugger finds the arguments and locals, which have the same place in the whole method,
+// and the results of calls. There is no such information for optimized code.
+//
+void InterpCodeGen::BuildVarInfo()
+{
+    Compiler* comp = m_compiler;
+    if (!comp->opts.compScopeInfo || comp->opts.OptimizationEnabled())
+    {
+        return;
+    }
+
+    auto toOffset = [](int32_t slot) {
+        return (uint32_t)slot * (uint32_t)sizeof(int32_t) + (uint32_t)sizeof(void*);
+    };
+
+    const uint32_t                maxVars = comp->info.compLocalsCount + (uint32_t)m_callReturns.size();
+    uint32_t                      count   = 0;
+    ICorDebugInfo::NativeVarInfo* vars    = nullptr;
+    if (maxVars != 0)
+    {
+        vars = (ICorDebugInfo::NativeVarInfo*)comp->info.compCompHnd->allocateArray(maxVars * sizeof(*vars));
+    }
+    auto add = [&](uint32_t start, uint32_t end, uint32_t ilNum, uint32_t callILOffset, int32_t frameOffset) {
+        ICorDebugInfo::NativeVarInfo& var = vars[count++];
+        memset(&var, 0, sizeof(var));
+        var.startOffset             = start;
+        var.endOffset               = end;
+        var.varNumber               = ilNum;
+        var.callReturnValueILOffset = callILOffset;
+        var.loc.vlType              = ICorDebugInfo::VLT_STK;
+        var.loc.vlStk.vlsBaseReg    = ICorDebugInfo::REGNUM_FP;
+        var.loc.vlStk.vlsOffset     = frameOffset;
+    };
+
+    for (unsigned lclNum = 0; lclNum < comp->info.compLocalsCount; lclNum++)
+    {
+        // If a method writes to its this argument, the IL uses a copy
+        const unsigned homeLcl = (lclNum == comp->info.compThisArg) ? comp->lvaArg0Var : lclNum;
+        const unsigned ilNum   = comp->compMap2ILvarNum(lclNum);
+        if ((ilNum != (unsigned)ICorDebugInfo::UNKNOWN_ILNUM) && (m_lclOffset[homeLcl] >= 0))
+        {
+            add(toOffset(0), toOffset((int32_t)m_code.size()), ilNum, 0, m_lclOffset[homeLcl]);
+        }
+    }
+    for (const CallReturn& call : m_callReturns)
+    {
+        add(toOffset(call.slot), toOffset(call.slot) + 1, (uint32_t)ICorDebugInfo::CALL_RETURN_ILNUM, call.ilOffset,
+            call.frameOffset);
+    }
+
+    if ((count == 0) && (vars != nullptr))
+    {
+        comp->info.compCompHnd->freeArray(vars);
+        vars = nullptr;
+    }
+    comp->info.compCompHnd->setVars(comp->info.compMethodHnd, count, vars);
 }
 
 //------------------------------------------------------------------------
@@ -6139,10 +6250,6 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     JITDUMP("*************** In InterpCodeGen::CompileMethod()\n");
 
     // Everything that can bail out must run before BuildOutput allocates the method's memory.
-    if (comp->opts.compDbgCode)
-    {
-        Bailout("debuggable code");
-    }
     if (comp->info.compIsVarArgs)
     {
         Bailout("varargs");

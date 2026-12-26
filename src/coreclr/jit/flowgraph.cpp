@@ -2647,7 +2647,7 @@ PhaseStatus Compiler::fgAddInternal()
     CORINFO_JUST_MY_CODE_HANDLE* pDbgHandle = nullptr;
     CORINFO_JUST_MY_CODE_HANDLE  dbgHandle  = nullptr;
 
-#if !defined(TARGET_WASMARCH)
+#if !defined(TARGET_WASMARCH) && !defined(TARGET_INTERP) // see INTOP_DEBUG_METHOD_ENTER
     if (opts.compDbgCode && !opts.jitFlags->IsSet(JitFlags::JIT_FLAG_IL_STUB))
     {
         dbgHandle = info.compCompHnd->getJustMyCodeHandle(info.compMethodHnd, &pDbgHandle);
