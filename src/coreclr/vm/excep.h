@@ -640,7 +640,7 @@ X86_ONLY(EXCEPTION_REGISTRATION_RECORD* GetNextCOMPlusSEHRecord(EXCEPTION_REGIST
 VOID DECLSPEC_NORETURN ContinueExceptionInterceptionUnwind();
 
 #ifdef FEATURE_INTERPRETER
-void ThrowResumeAfterCatchException(TADDR resumeSP, TADDR resumeIP);
+DECLSPEC_NORETURN void ThrowResumeAfterCatchException(TADDR resumeSP, TADDR resumeIP);
 #endif // FEATURE_INTERPRETER
 
 #endif // !DACCESS_COMPILE

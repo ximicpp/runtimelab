@@ -6611,7 +6611,7 @@ VOID DECLSPEC_NORETURN UnwindAndContinueRethrowHelperAfterCatch(Frame* pEntryFra
 }
 
 #ifdef FEATURE_INTERPRETER
-void ThrowResumeAfterCatchException(TADDR resumeSP, TADDR resumeIP)
+DECLSPEC_NORETURN void ThrowResumeAfterCatchException(TADDR resumeSP, TADDR resumeIP)
 {
     throw ResumeAfterCatchException(resumeSP, resumeIP);
 }
