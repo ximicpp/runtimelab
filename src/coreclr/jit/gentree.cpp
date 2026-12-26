@@ -15335,7 +15335,7 @@ void Compiler::gtDispTree(GenTree*                    tree,
                 case NI_System_Math_Log10:
                     printf(" log10");
                     break;
-#if defined(TARGET_RISCV64)
+#if defined(TARGET_RISCV64) || defined(TARGET_INTERP)
                 case NI_System_Math_Max:
                     printf(" max");
                     break;
@@ -15363,7 +15363,7 @@ void Compiler::gtDispTree(GenTree*                    tree,
                 case NI_PRIMITIVE_PopCount:
                     printf(" popCount");
                     break;
-#endif // TARGET_RISCV64
+#endif // defined(TARGET_RISCV64) || defined(TARGET_INTERP)
                 case NI_PRIMITIVE_SaturateToInt8:
                     printf(" saturateToInt8");
                     break;

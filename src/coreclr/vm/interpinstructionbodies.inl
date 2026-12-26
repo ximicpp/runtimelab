@@ -57,6 +57,9 @@ INSTRUCTION_VALUE(LDLOCA, void*, LOCAL_SLOT(2))
         utype value = VAR(2, utype); \
         uint32_t count = VAR(3, uint32_t) & ((bits) - 1); \
         SET_RESULT(utype, (value >> count) | (value << (((bits) - count) & ((bits) - 1))))) \
+    INSTRUCTION_VALUE(J_LZCNT_ ## suffix, int32_t, LeadingZeroCount(VAR(2, utype))) \
+    INSTRUCTION_VALUE(J_TZCNT_ ## suffix, int32_t, TrailingZeroCount(VAR(2, utype))) \
+    INSTRUCTION_VALUE(J_POPCNT_ ## suffix, int32_t, PopCount(VAR(2, utype))) \
     INSTRUCTION_VALUE(J_MULADD_ ## suffix, utype, VAR(2, utype) * VAR(3, utype) + VAR(4, utype)) \
     INSTRUCTION_VALUE(CEQ_ ## suffix, int32_t, VAR(2, type) == VAR(3, type)) \
     INSTRUCTION_VALUE(CGT_ ## suffix, int32_t, VAR(2, type) > VAR(3, type)) \

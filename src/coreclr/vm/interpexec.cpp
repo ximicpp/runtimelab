@@ -1310,6 +1310,40 @@ template <typename THelper> static THelper GetPossiblyIndirectHelper(const Inter
     return (THelper)addr;
 }
 
+// Counts bits like System.Numerics.BitOperations: a value of 0 has as many leading and trailing zeros as it has bits.
+template <typename T> static FORCEINLINE int32_t PopCount(T value)
+{
+    // Clang and GCC replace this with one instruction, if there is one
+    value = value - ((value >> 1) & (T)0x5555555555555555);
+    value = (value & (T)0x3333333333333333) + ((value >> 2) & (T)0x3333333333333333);
+    value = (value + (value >> 4)) & (T)0x0F0F0F0F0F0F0F0F;
+    return (int32_t)((T)(value * (T)0x0101010101010101) >> (sizeof(T) * 8 - 8));
+}
+
+#ifdef _MSC_VER
+static FORCEINLINE int32_t LeadingZeroCount(uint32_t value)
+{
+    DWORD index;
+    return _BitScanReverse(&index, value) ? 31 - (int32_t)index : 32;
+}
+
+static FORCEINLINE int32_t LeadingZeroCount(uint64_t value)
+{
+    uint32_t high = (uint32_t)(value >> 32);
+    return (high != 0) ? LeadingZeroCount(high) : 32 + LeadingZeroCount((uint32_t)value);
+}
+
+template <typename T> static FORCEINLINE int32_t TrailingZeroCount(T value)
+{
+    return PopCount((T)(~value & (value - 1)));
+}
+#else
+static FORCEINLINE int32_t LeadingZeroCount(uint32_t value) { return (value != 0) ? __builtin_clz(value) : 32; }
+static FORCEINLINE int32_t LeadingZeroCount(uint64_t value) { return (value != 0) ? __builtin_clzll(value) : 64; }
+static FORCEINLINE int32_t TrailingZeroCount(uint32_t value) { return (value != 0) ? __builtin_ctz(value) : 32; }
+static FORCEINLINE int32_t TrailingZeroCount(uint64_t value) { return (value != 0) ? __builtin_ctzll(value) : 64; }
+#endif // _MSC_VER
+
 // Floating-point to integer conversions saturate at the destination type's range. NaN maps to 0.
 template <typename TResult, typename TIntermediate> static FORCEINLINE TResult ConvertFloatingPoint(double src)
 {
