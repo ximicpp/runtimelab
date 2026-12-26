@@ -337,6 +337,10 @@ A result must not change when a method is optimized. Tier 0 calls members such a
 too. It neither knows their value nor inlines their IL, which can have other results. Therefore it cannot remove the code for
 hardware that does not support an instruction. Only the payload and the sign of a NaN can change.
 
+For `float` and `double`, the precompiled `MaxNative` and `MinNative` can choose a different operand for signed zeros or NaNs
+than `Math.Max` and `Math.Min`. When compiling the native variants themselves, both interpreter compilers replace their recursive
+calls with a strict comparison that selects the second operand on equality or an unordered comparison.
+
 ### Memory model
 
 A barrier follows volatile loads and precedes volatile stores. `Interlocked` methods use the existing opcodes.
