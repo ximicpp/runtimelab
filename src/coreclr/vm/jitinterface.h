@@ -44,6 +44,7 @@ class CalledMethod;
 #endif
 
 #include "genericdict.h"
+#include "interplookahead.h"
 
 void FlushVirtualFunctionPointerCaches();
 
@@ -1033,8 +1034,23 @@ public:
 
     CORINFO_VIRTUAL uint32_t getMethodAttribs(CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE_FINAL;
 
+    CORINFO_VIRTUAL unsigned getClassSize(CORINFO_CLASS_HANDLE clsHnd) CORINFO_OVERRIDE_FINAL;
+
+    CORINFO_VIRTUAL void getFieldInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CORINFO_METHOD_HANDLE callerHandle, CORINFO_ACCESS_FLAGS flags, CORINFO_FIELD_INFO* pResult) CORINFO_OVERRIDE_FINAL;
+
+#ifndef DACCESS_COMPILE
+    // The methods that the compiled method calls are added to this list if there is one
+    void SetCalleeList(InterpreterLookahead::CalleeList* pCallees)
+    {
+        LIMITED_METHOD_CONTRACT;
+        m_pCallees = pCallees;
+    }
+
 private:
     uint32_t GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn);
+
+    InterpreterLookahead::CalleeList* m_pCallees = NULL;
+#endif // !DACCESS_COMPILE
 };
 #endif // FEATURE_INTERPRETER
 
