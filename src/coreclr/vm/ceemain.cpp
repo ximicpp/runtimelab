@@ -222,7 +222,6 @@
 #endif // FEATURE_INPROC_CRASHREPORT
 
 #include "genanalysis.h"
-#include "interplookahead.h"
 #include "interptiering.h"
 
 #ifdef HAVE_GCCOVER
@@ -713,7 +712,6 @@ void EEStartupHelper()
 
 #ifdef FEATURE_INTERPRETER
         InterpreterTieringManager::StaticInitialize();
-        InterpreterLookahead::StaticInitialize();
 #endif // FEATURE_INTERPRETER
 
 #ifdef FEATURE_INLINE_TRACKING
@@ -1275,10 +1273,6 @@ void STDMETHODCALLTYPE EEShutDownHelper(BOOL fIsDllUnloading)
         GC_TRIGGERS;
         MODE_ANY;
     } CONTRACTL_END;
-
-#ifdef FEATURE_INTERPRETER
-    InterpreterLookahead::Log();
-#endif
 
     // Used later for a callback.
     CEEInfo ceeInf(nullptr, nullptr);

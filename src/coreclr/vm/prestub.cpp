@@ -836,9 +836,6 @@ namespace
             && pHeader->Code[0] == 0xFE
             && pHeader->Code[1] == 0x24)
         {
-#ifdef FEATURE_INTERPRETER
-            InterpreterLookahead::AbortIfWorker(); // the application doesn't have to call this method
-#endif
             EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE,
                 W("A method body required at runtime was stripped from the ReadyToRun image."));
         }
@@ -1048,7 +1045,7 @@ PCODE MethodDesc::JitCompileCodeLockedEventWrapper(PrepareCodeConfig* pConfig, J
 
 #ifdef FEATURE_INTERPRETER
 // Direct calls use the same bytecode as calls through the entry point
-void MethodDesc::SetInterpreterCodeFromEntryPoint(PCODE entryPoint)
+static void SetInterpreterCodeFromEntryPoint(MethodDesc* pMD, PCODE entryPoint)
 {
     STANDARD_VM_CONTRACT;
 
@@ -1063,14 +1060,14 @@ void MethodDesc::SetInterpreterCodeFromEntryPoint(PCODE entryPoint)
     };
 
     InterpByteCodeStart* interpreterCode = getInterpreterCode();
-    SetInterpreterCode(interpreterCode);
+    pMD->SetInterpreterCode(interpreterCode);
 
     // InterpreterTieringManager can have replaced the bytecode of the entry point in the meantime
     minipal_memory_barrier();
     InterpByteCodeStart* latestCode = getInterpreterCode();
     if (latestCode != interpreterCode)
     {
-        ReplaceInterpreterCode(interpreterCode, latestCode);
+        pMD->ReplaceInterpreterCode(interpreterCode, latestCode);
     }
 }
 #endif // FEATURE_INTERPRETER
@@ -1174,11 +1171,9 @@ PCODE MethodDesc::JitCompileCodeLocked(PrepareCodeConfig* pConfig, COR_ILMETHOD_
     // matching SetNativeCodeInterlocked done after
     // JITCachedFunctionSearchStarted)
 #ifdef FEATURE_INTERPRETER
-    if (*pIsInterpreterCode &&
-        !pConfig->IsForInterpreterTier1() &&  // UnsafeJitFunction has replaced the bytecode otherwise
-        !InterpreterLookahead::IsWorker())    // the first call does it, see InterpreterLookahead::PublishCode
+    if (*pIsInterpreterCode && !pConfig->IsForInterpreterTier1()) // UnsafeJitFunction has replaced the bytecode otherwise
     {
-        pConfig->GetMethodDesc()->SetInterpreterCodeFromEntryPoint(pCode);
+        SetInterpreterCodeFromEntryPoint(pConfig->GetMethodDesc(), pCode);
     }
 #endif // FEATURE_INTERPRETER
 
@@ -1194,7 +1189,7 @@ PCODE MethodDesc::JitCompileCodeLocked(PrepareCodeConfig* pConfig, COR_ILMETHOD_
 #ifdef FEATURE_INTERPRETER
         if (*pIsInterpreterCode)
         {
-            pConfig->GetMethodDesc()->SetInterpreterCodeFromEntryPoint(pOtherCode);
+            SetInterpreterCodeFromEntryPoint(pConfig->GetMethodDesc(), pOtherCode);
         }
 #endif // FEATURE_INTERPRETER
         return pOtherCode;
@@ -2615,13 +2610,6 @@ PCODE MethodDesc::DoPrestub(MethodTable *pDispatchingMT, CallerGCMode callerGCMo
     {
         pThread->HandleThreadAbort();
     }
-
-#ifdef FEATURE_INTERPRETER
-    if (InterpreterLookahead::IsEnabled())
-    {
-        InterpreterLookahead::OnFirstCall(this);
-    }
-#endif // FEATURE_INTERPRETER
 
     /**************************   BACKPATCHING   *************************/
 #ifdef FEATURE_CODE_VERSIONING

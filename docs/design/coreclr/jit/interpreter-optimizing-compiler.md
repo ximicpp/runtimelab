@@ -40,7 +40,6 @@ executable.
 | Optimizer (tier 1) | `jit/*interp.cpp`, `jit/targetinterp.h` | RyuJIT with `TARGET_INTERP`, built as `clrjit_universal_interp_<arch>`. |
 | Execution loop | `vm/interpexec*` | Existing. Has additional opcodes for the optimizer, see [Execution](#execution). |
 | Tiering | `vm/interptiering.cpp` | New. Decides which methods are compiled again. |
-| Lookahead | `vm/interplookahead.cpp` | New. Compiles methods before their first call. |
 
 ### Configuration
 
@@ -49,9 +48,6 @@ executable.
 | `DOTNET_InterpTieredCompilation` | 0 | 0: off. 1: compile hot methods again on a background thread. 2: compile them on the thread that runs them, for tests and for runtimes without threads. |
 | `DOTNET_InterpTieringThreshold` | 1000 (`3E8`) | How hot a method has to be. A call counts 32, a loop iteration counts 1. |
 | `DOTNET_InterpTieringExcludeAssemblies` | none | Simple names of assemblies, separated by semicolons or white space. Case does not matter. Their methods are not optimized. |
-| `DOTNET_InterpLookahead` | 0 | 0: off. Otherwise the maximum number of background threads that compile methods before their first call, see [Lookahead](#lookahead). It does not depend on the other settings. |
-| `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
-| `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
 | `DOTNET_InterpOptimizerName` | `clrjit_universal_interp_<arch>` | File name of the optimizer. It is loaded from the directory of the runtime. |
 
 As for all `DOTNET_` settings, numbers are hexadecimal.
@@ -78,13 +74,14 @@ The optimizer is not loaded, no counters are emitted and no thread is created. S
 - On 64-bit platforms, the interpreter stack of a thread can grow to 8 MB, see [Frame](#frame).
 - Each instruction has its own function on arm64 if the C++ compiler supports it, see [Execution](#execution).
 
-On osx-arm64, these changes make most interpreted code faster. The main loop of an application took 2 to 15 % less time, with up to
-4 MB more memory. Of the 17 micro benchmarks in `src/tests/JIT/interpreter/Benchmarks`, 14 took less time than before and three took
-2 to 13 % more: `Strings`, `Collections` and `StructMath`.
+On osx-arm64, these changes make most interpreted code faster. The main loop of an application took 2 to 14 % less time, with up to
+4 MB more memory. Of the 17 micro benchmarks in `src/tests/JIT/interpreter/Benchmarks`, 15 took less time than before and two took
+more: `Strings` 18 % and `Collections` 5 %.
 
 The effect depends on the form of the loop. On windows-x64, where MSVC compiles a plain `switch`, the same 17 micro benchmarks took
-about 5 % more time than before (geometric mean). For linux-x64, there is only an estimate: the form with computed goto was built with
-clang on the same Mac, and 25 small programs needed 3 % fewer cycles than with the interpreter before these changes in that form.
+1 % more time than before with MSVC 19.44 and 9 % less with MSVC 19.52 (geometric means, on virtual machines with an EPYC 9V74 and
+an EPYC 9V45). For linux-x64, there is only an estimate: the form with computed goto was built with clang on the same Mac, and 25
+small programs needed 3 % fewer cycles than with the interpreter before these changes in that form.
 
 ## Two-step compilation
 
@@ -145,50 +142,6 @@ There are two ways to the bytecode of a method: its entry point (an `Interpreter
   the first compilation. The first entry point to be published wins, and the other thread then sets `m_interpreterCode` to the
   bytecode that this entry point has by now (`SetInterpreterCodeFromEntryPoint` in `prestub.cpp`).
 
-## Lookahead
-
-An interpreted method is compiled when it is called for the first time. Where an application calls many new methods at once, as
-during startup, this takes a large part of the time. `DOTNET_InterpLookahead` moves some of this work to background threads:
-
-1. While the interpreter's compiler compiles a method, `CInterpreterJitInfo` collects the methods that it calls directly, the class
-   constructors that can run, and the virtual methods of the types that it creates objects of.
-2. `CalleeList::ComputeCosts` reads the IL once and gives each of them a cost, which is low if the call is likely:
-
-   | Place of the call | Cost |
-   | --- | --- |
-   | Always runs | 1 |
-   | In a loop, or after an early return | 6 |
-   | Conditional, or the address of the method is taken | 14 |
-   | In a catch handler or filter, or right before a `throw` | not compiled ahead |
-
-   A virtual method of a created object costs 13 more than the call of the constructor. Callees that are not always called also cost
-   1 for each 128 bytes of their IL.
-3. If the application called the method, these callees are queued. A background thread compiles them, and then their callees. The costs
-   are added along the chain of calls, the lowest sum comes first, and methods above `DOTNET_InterpLookaheadMaxCost` are left out.
-4. The first call of a method still goes through `MethodDesc::DoPrestub`, which finds the bytecode. It then queues the callees whose
-   cost is lower now.
-
-The effect on a method is that of `RuntimeHelpers.PrepareMethod`. The application must not be able to notice the difference in any
-other way, so the background threads run no managed code:
-
-- They load no assemblies. Loading can raise events and run module initializers, and the binder remembers failures.
-- They don't wait for a type that another thread loads, because that thread can wait for managed code.
-- They run no class constructors.
-- Their stack can be smaller than that of the main thread. They give up on structs larger than 16 KB, for which the interpreter's
-  compiler needs much stack space, and on chains of base classes or nested structs that are too long for the type loader.
-
-If a compilation can't go on for one of these reasons, or if there is an error, it ends with `E_ABORT` and the application compiles the
-method when it calls it. No exception object is created. The type loader retries when it sees this error, so other threads are not
-affected.
-
-Methods in modules with Edit and Continue enabled, methods with IL that the runtime generates, and methods with ReadyToRun code are not
-compiled ahead. Methods in collectible assemblies are not even queued, because the queue doesn't keep the assembly alive. A generic
-method can call itself with a new type each time, so callees with type arguments that are nested more than four levels deep are left
-out. With a profiler, the lookahead is off. A thread exits when it has had nothing to
-do for four seconds.
-
-Not every method that is compiled ahead is called later, so the total work and the memory for bytecode increase.
-
 ## Memory and lifetime
 
 Both versions of the bytecode, with their GC, exception and debug information, are allocated from the code heap of the method's
@@ -197,8 +150,9 @@ the JIT is treated in the same way.
 
 Waiting for the second compilation does not keep a collectible assembly alive. The list holds a short weak handle to the managed
 object of the `LoaderAllocator`. The worker turns it into a strong reference while it compiles, and drops the method if the object
-is gone. A compilation that is already running can therefore delay the unloading for a moment. Tests that expect an assembly to be
-gone after a fixed number of collections can fail for this reason with `interpmode1_tiering`.
+is gone. An unload can therefore finish later, by up to the time that the methods of the assembly in the list take to compile. On
+Windows, the file of the assembly stays open that long. Tests that expect an assembly to be gone after a fixed number of
+collections can fail for this reason with `interpmode1_tiering`.
 
 The worker thread exits when it has had nothing to do for four seconds. If the thread cannot be created or if memory runs out,
 the affected method keeps its bytecode, and the program does not notice.
@@ -259,6 +213,9 @@ native stack, which can now be used up first. The interpreter checks both. These
 Inlining a method with large structs could still make a recursion overflow, even if the inlined method is never called. A method
 therefore stays in tier 0 if its frame would be more than eight times as large as its own locals and evaluation stack, or larger
 than 1 MB. Frames up to 2 KB are always allowed; about 4,000 nested calls of that size fit.
+The estimate counts 8 bytes for each entry of the evaluation stack and no temporaries of the JIT. Methods that pass structs of more
+than 2 KB by value, and large methods with more than about 1,000 temporaries, can therefore stay in tier 0 as well, even if their
+frame is just as large there.
 
 Memory for `localloc` comes from the allocator that the interpreter's compiler uses as well, and is freed when the method returns.
 There is no GS cookie, as in tier 0. Return addresses are not stored in the interpreter frame, so an overflow cannot change them.
@@ -581,9 +538,9 @@ This was tested on macOS arm64 with `FEATURE_DYNAMIC_CODE_COMPILED=0`, which is 
 - Checked builds validate the IR after each phase, as for other targets. `DOTNET_JitDump` works and ends with the bytecode.
   In these builds, `DOTNET_JitDisasm` prints the bytecode of a method, and the dump of a method that was skipped contains the reason.
   `DOTNET_JitDisasmSummary` lists the methods that the optimizer has compiled. It works in release builds too.
-- The optimizer generates code without optimization only for methods that are more than five times as large as the limits of the JIT
-  (`LARGE_METHOD_LIMIT_FACTOR`). `DOTNET_JITMinOptsName=*` tests this for all methods in checked builds. `DOTNET_JITMinOpts=1` does
-  not, because the runtime then uses only tier 0.
+- The optimizer generates code without optimization for methods that are more than five times as large as the limits of the JIT
+  (`LARGE_METHOD_LIMIT_FACTOR`), and in the second attempt after an internal error. `DOTNET_JITMinOptsName=*` tests this for all
+  methods in checked builds. `DOTNET_JITMinOpts=1` does not, because the runtime then uses only tier 0.
 
 ## Open points
 

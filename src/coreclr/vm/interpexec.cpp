@@ -9,7 +9,6 @@
 #include "threads.h"
 #include "gcenv.h"
 #include "interpexec.h"
-#include "interplookahead.h"
 #include "interptiering.h"
 #include "frames.h"
 #include "virtualcallstub.h"
@@ -1823,10 +1822,6 @@ static InterpByteCodeStart* PrepareInterpreterCode(MethodDesc* targetMethod, Int
     pInterpreterFrame->SetIsPreparingCall(false);
 
     InterpByteCodeStart* targetIp = targetMethod->GetInterpreterCode();
-    if ((targetIp == NULL) && InterpreterLookahead::IsEnabled())
-    {
-        targetIp = InterpreterLookahead::PublishCode(targetMethod);
-    }
 
     if (targetIp == NULL)
     {
