@@ -24,6 +24,7 @@
     <Compile Include="InterpreterLookahead.cs" />
     <ProjectReference Include="InterpreterLookaheadLib.csproj" />
     <ProjectReference Include="InterpreterLookaheadPlugin.csproj" />
+    <NativeProjectReference Include="../CMakeLists.txt" />
     <ProjectReference Include="$(TestLibraryProjectPath)" />
   </ItemGroup>
 </Project>

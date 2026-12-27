@@ -315,6 +315,34 @@ public class InterpreterLookahead
         Assert.Equal(Environment.CurrentManagedThreadId, s_constructorThread);
     }
 
+    // Compiling a call of Add needs its address, and finding that runs the class constructor
+    private static class NativeMethods
+    {
+        public static readonly int s_constructorThread;
+        static NativeMethods() => s_constructorThread = Environment.CurrentManagedThreadId;
+
+        [SuppressGCTransition]
+        [DllImport("pinvoke", EntryPoint = "sumTwoInts", CallingConvention = CallingConvention.Cdecl)]
+        public static extern int Add(int x, int y);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallNativeMethod() => NativeMethods.Add(1, 2);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallNativeMethodLater()
+    {
+        WaitForOtherThreads();
+        return CallNativeMethod();
+    }
+
+    [Fact]
+    public static void ClassConstructorsOfNativeMethodsRunOnTheCallingThread()
+    {
+        Assert.Equal(3, CallNativeMethodLater());
+        Assert.Equal(Environment.CurrentManagedThreadId, NativeMethods.s_constructorThread);
+    }
+
     [StructLayout(LayoutKind.Explicit)]
     private struct InvalidLayout
     {
