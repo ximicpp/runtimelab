@@ -299,7 +299,12 @@ RETAIL_CONFIG_STRING_INFO(EXTERNAL_InterpreterName, W("InterpreterName"), "Prima
 CONFIG_STRING_INFO(INTERNAL_InterpreterPath, W("InterpreterPath"), "Full path to the interpreter to use")
 RETAIL_CONFIG_STRING_INFO(EXTERNAL_Interpreter, W("Interpreter"), "Enables Interpreter and selectively limits it to the specified methods.")
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpMode, W("InterpMode"), 0, "Enables Interpreter for a subset of all methods depending on the specified mode.")
-RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpTieredCompilation, W("InterpTieredCompilation"), 0, "1: compile interpreted methods that run often again with an optimizing compiler, on a background thread; 2: on the thread that runs them, for testing.")
+#ifdef FEATURE_JIT_AS_INTERP_BACKEND
+#define EXTERNAL_InterpTieredCompilation_Default 1 // without tiering, every method is optimized before its first call
+#else
+#define EXTERNAL_InterpTieredCompilation_Default 0
+#endif
+RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpTieredCompilation, W("InterpTieredCompilation"), EXTERNAL_InterpTieredCompilation_Default, "1: compile interpreted methods that run often again with an optimizing compiler, on a background thread; 2: on the thread that runs them, for testing.")
 RETAIL_CONFIG_STRING_INFO(EXTERNAL_InterpTieringExcludeAssemblies, W("InterpTieringExcludeAssemblies"), "Do not use the optimizing compiler of InterpTieredCompilation for this semicolon-delimited list of assemblies.")
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookahead, W("InterpLookahead"), 0, "Maximum number of background threads that compile the callees of interpreted methods before they are called. 0: off.")
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookaheadMaxCost, W("InterpLookaheadMaxCost"), 24, "How unlikely the call of a method may be for InterpLookahead to compile it. A call that always runs costs 1, a conditional call 14.")
