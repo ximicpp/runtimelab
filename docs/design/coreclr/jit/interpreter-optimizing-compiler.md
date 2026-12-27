@@ -399,6 +399,7 @@ them is ordinary LIR, and becomes bytecode like everything else. Only the entry 
 
 The resume info of a suspension point is a part of the method's bytecode. It leads to the version of the method that has suspended,
 so a method that is optimized in the meantime is still resumed in the version that knows the layout of the continuation.
+For the same reason, `OnMethodHot` does not move a call that resumes a method to the optimized version.
 
 An interpreted method that suspends clears the memory for its result on the interpreter stack, but not the return buffer of a
 compiled caller (`INTOP_J_RET_SUSPEND` in optimized methods). If the call is in a `try` region, its result goes to a temporary

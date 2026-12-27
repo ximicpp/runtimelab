@@ -2295,7 +2295,8 @@ public:
         : FramedMethodFrame(FrameIdentifier::InterpreterFrame, pTransitionBlock, NULL),
         m_pTopInterpMethodContextFrame(pContextFrame),
         m_isFaulting(false),
-        m_isPreparingCall(false)
+        m_isPreparingCall(false),
+        m_isResumingAsyncMethod(false)
 #if defined(HOST_AMD64) && defined(HOST_WINDOWS)
         , m_SSP(0)
 #endif
@@ -2397,6 +2398,18 @@ public:
         m_isFaulting = !m_isPreparingCall;
     }
 
+    void SetIsResumingAsyncMethod()
+    {
+        LIMITED_METHOD_CONTRACT;
+        m_isResumingAsyncMethod = true;
+    }
+
+    bool IsResumingAsyncMethod()
+    {
+        LIMITED_METHOD_CONTRACT;
+        return m_isResumingAsyncMethod;
+    }
+
     Interception GetInterception_Impl()
     {
         LIMITED_METHOD_DAC_CONTRACT;
@@ -2433,6 +2446,8 @@ private:
     bool m_isFaulting;
     // Set to true while the target of a call from the topmost interpreted frame is prepared, see PrepareInterpreterCode
     bool m_isPreparingCall;
+    // Set to true if the first interpreted frame resumes an async method
+    bool m_isResumingAsyncMethod;
 #if defined(HOST_AMD64) && defined(HOST_WINDOWS)
     // Saved SSP of the InterpExecMethod for resuming after catch into interpreter frames.
     TADDR m_SSP;
