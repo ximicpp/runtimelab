@@ -11587,7 +11587,7 @@ public:
 #endif
         }
 
-#ifdef FEATURE_ON_STACK_REPLACEMENT
+#if defined(FEATURE_ON_STACK_REPLACEMENT) || defined(TARGET_INTERP)
         bool IsOSR() const
         {
             return jitFlags->IsSet(JitFlags::JIT_FLAG_OSR);

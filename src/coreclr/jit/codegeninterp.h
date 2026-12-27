@@ -247,6 +247,10 @@ class InterpCodeGen
     int32_t   LocalOffset(GenTreeLclVarCommon* node);
     bool      IsSmallInPlace(LclVarDsc* varDsc);
     bool      IsInParent(LclVarDsc* varDsc);
+    int32_t   OsrSlot(unsigned lclNum);
+    bool      StaysInOsrSlot(unsigned lclNum);
+    bool      IsLiveAtOsrEntry(unsigned lclNum);
+    bool      HasLocallocMemory();
     bool      IsImm(GenTree* node, int32_t* value);
     AddrMode  GetAddr(GenTree* addr);
     bool      MatchAddr(GenTree* addr, AddrMode* am, bool mark, int32_t root);
@@ -314,11 +318,15 @@ class InterpCodeGen
     SlotKind SlotKindOf(LclVarDsc* varDsc, unsigned slot);
     unsigned PlaceLocal(const PlacedLocal& local, jitstd::vector<FrameSlot>& slots, bool canGrow);
     void     Layout();
-    void     EmitAll();
-    void     PatchBranches();
-    void     CombineInstructions();
-    void     BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize);
-    void     BuildEHInfo();
+    void     EmitOsrEntry();
+#ifdef DEBUG
+    void PoisonOsrSlots();
+#endif
+    void EmitAll();
+    void PatchBranches();
+    void CombineInstructions();
+    void BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize);
+    void BuildEHInfo();
     void BuildAsyncInfo(InterpByteCodeStart* start, InterpAsyncSuspendData* data, uint8_t* dataExec, void** dataItems);
     void AddILMapping(IPmappingDscKind kind, const DebugInfo& di);
     void BuildILMappings();

@@ -8,6 +8,7 @@
 
 #include "codegen.h"
 #include "codegeninterp.h"
+#include "patchpointinfo.h"
 #include "jitstd/algorithm.h"
 #include "interpdump.h"
 
@@ -431,6 +432,53 @@ bool InterpCodeGen::IsInParent(LclVarDsc* varDsc)
     return varDsc->lvIsStructField &&
            (m_compiler->lvaGetDesc(varDsc->lvParentLcl)->lvIsParam ||
             (m_compiler->lvaGetPromotionType(varDsc->lvParentLcl) == Compiler::PROMOTION_TYPE_DEPENDENT));
+}
+
+//------------------------------------------------------------------------
+// On-stack replacement
+//
+// The method continues in the frame of the interpreter's first version. The arguments stay where they are. An IL local
+// that is still needed is copied from its old slot to an ordinary one before anything else happens, so it can share
+// slots with other locals and live in several slots like in any other method. Two kinds of locals keep their old slot:
+// those that other code may have the address of, and pinned ones.
+//
+
+// The offset of the local, or of the struct field that it holds, in the frame of the first version
+int32_t InterpCodeGen::OsrSlot(unsigned lclNum)
+{
+    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+    if (varDsc->lvIsStructField)
+    {
+        return OsrSlot(varDsc->lvParentLcl) + (int32_t)varDsc->lvFldOffset;
+    }
+    if (lclNum >= m_compiler->info.compPatchpointInfo->NumberOfLocals())
+    {
+        Bailout("OSR local that is not in the IL");
+    }
+    return m_compiler->info.compPatchpointInfo->Offset(lclNum);
+}
+
+bool InterpCodeGen::StaysInOsrSlot(unsigned lclNum)
+{
+    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+    return varDsc->lvIsOSRLocal && !varDsc->lvIsParam && (varDsc->IsAddressExposed() || varDsc->lvPinned);
+}
+
+bool InterpCodeGen::IsLiveAtOsrEntry(unsigned lclNum)
+{
+    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+    if (varDsc->lvPromoted)
+    {
+        for (unsigned i = 0; i < varDsc->lvFieldCnt; i++)
+        {
+            if (IsLiveAtOsrEntry(varDsc->lvFieldLclStart + i))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    return !varDsc->lvTracked || VarSetOps::IsMember(m_compiler, m_compiler->fgFirstBB->bbLiveIn, varDsc->lvVarIndex);
 }
 
 // Calls write their result in full slots. May a result of this size be written to a local address without touching
@@ -2511,6 +2559,10 @@ void InterpCodeGen::CheckFrameGrowth()
     const size_t AnySize   = 2048; // Small frames don't matter
 
     size_t size = m_compiler->info.compMaxStack * (size_t)8;
+    if (m_compiler->opts.IsOSR())
+    {
+        size += (size_t)m_compiler->info.compPatchpointInfo->TotalFrameSize();
+    }
     for (unsigned lclNum = 0; lclNum < m_compiler->info.compLocalsCount; lclNum++)
     {
         LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
@@ -3032,9 +3084,17 @@ int32_t InterpCodeGen::AllocReleased(TempKind kind)
     return temp;
 }
 
+// HasLocallocMemory: Whether the frame can have memory of a localloc that the return has to free
+bool InterpCodeGen::HasLocallocMemory()
+{
+    // The first version of an OSR method has allocated memory also if the size is small and constant, which makes it a
+    // local here
+    return m_compiler->compLocallocUsed || (m_compiler->opts.IsOSR() && m_compiler->compLocallocSeen);
+}
+
 void InterpCodeGen::EmitReturnStruct(int32_t src, unsigned size)
 {
-    Emit(m_compiler->compLocallocUsed ? INTOP_RET_VT_LOCALLOC : INTOP_RET_VT, src, (int32_t)size);
+    Emit(HasLocallocMemory() ? INTOP_RET_VT_LOCALLOC : INTOP_RET_VT, src, (int32_t)size);
 }
 
 void InterpCodeGen::EmitReturn(GenTree* node)
@@ -3048,7 +3108,7 @@ void InterpCodeGen::EmitReturn(GenTree* node)
     GenTree* value = node->AsOp()->GetReturnValue();
     if (node->TypeIs(TYP_VOID) || (value == nullptr))
     {
-        Op(comp->compLocallocUsed ? INTOP_RET_VOID_LOCALLOC : INTOP_RET_VOID);
+        Op(HasLocallocMemory() ? INTOP_RET_VOID_LOCALLOC : INTOP_RET_VOID);
         return;
     }
     if (varTypeIsStruct(value) || value->OperIs(GT_FIELD_LIST))
@@ -3101,7 +3161,7 @@ void InterpCodeGen::EmitReturnFrom(int32_t src)
     switch (comp->info.compRetType)
     {
         case TYP_VOID:
-            Op(comp->compLocallocUsed ? INTOP_RET_VOID_LOCALLOC : INTOP_RET_VOID);
+            Op(HasLocallocMemory() ? INTOP_RET_VOID_LOCALLOC : INTOP_RET_VOID);
             break;
         case TYP_BYTE:
             Emit(INTOP_RET_I1, src);
@@ -3119,7 +3179,7 @@ void InterpCodeGen::EmitReturnFrom(int32_t src)
             EmitReturnStruct(src, comp->info.compCompHnd->getClassSize(comp->info.compMethodInfo->args.retTypeClass));
             break;
         default:
-            if (comp->compLocallocUsed)
+            if (HasLocallocMemory())
             {
                 Emit(INTOP_RET_LOCALLOC, src);
             }
@@ -4625,9 +4685,11 @@ bool LocalCoalescer::Merge()
         {
             continue;
         }
-        if (comp->lvaGetDesc(comp->lvaTrackedIndexToLclNum(a))->lvIsParam)
+        if (comp->lvaGetDesc(comp->lvaTrackedIndexToLclNum(a))->lvIsParam ||
+            (comp->opts.IsOSR() && VarSetOps::IsMember(comp, comp->fgFirstBB->bbLiveIn, a)))
         {
-            // A parameter has to stay in its place.
+            // A parameter has to stay in its place. With OSR, a local that is live at the entry gets its value from the
+            // slot of this local in the first version.
             std::swap(a, b);
         }
         JITDUMP("V%02u becomes V%02u\n", comp->lvaTrackedIndexToLclNum(a), comp->lvaTrackedIndexToLclNum(b));
@@ -4957,6 +5019,11 @@ void InterpCodeGen::Layout()
         m_lclOffset[lclNum] = PlaceArg(&next, varTypeIsStruct(varDsc) ? varDsc->GetLayout() : nullptr);
     }
     m_argsSize = next;
+    if (comp->opts.IsOSR())
+    {
+        next = max(next, (int32_t)roundUp((unsigned)comp->info.compPatchpointInfo->TotalFrameSize(), 8u));
+        CheckFrameSize(next);
+    }
 
     if (comp->info.compRetBuffArg != BAD_VAR_NUM)
     {
@@ -4972,6 +5039,11 @@ void InterpCodeGen::Layout()
     {
         LclVarDsc* varDsc   = comp->lvaGetDesc(lclNum);
         bool       isRetBuf = (lclNum == comp->info.compRetBuffArg);
+        if (StaysInOsrSlot(lclNum))
+        {
+            m_lclOffset[lclNum] = OsrSlot(lclNum);
+            continue;
+        }
         if (!m_lclUsed[lclNum] || (varDsc->lvIsParam && !isRetBuf))
         {
             continue;
@@ -5113,6 +5185,86 @@ void InterpCodeGen::Layout()
     m_callArgs  = (int32_t)roundUp((unsigned)next, INTERP_STACK_ALIGNMENT);
 }
 
+// The first instructions of an OSR method. No GC can happen here: the new slots have no values yet, and nobody reports
+// the old ones any more.
+void InterpCodeGen::EmitOsrEntry()
+{
+    Compiler* comp = m_compiler;
+    if (m_zeroStart != m_zeroEnd)
+    {
+        Emit(INTOP_INITLOCALS, m_zeroStart, m_zeroEnd - m_zeroStart);
+    }
+    for (unsigned lclNum = 0; lclNum < comp->lvaCount; lclNum++)
+    {
+        LclVarDsc* varDsc = comp->lvaGetDesc(lclNum);
+        if (!varDsc->lvIsOSRLocal || varDsc->lvIsParam || !m_lclUsed[lclNum] || StaysInOsrSlot(lclNum))
+        {
+            continue;
+        }
+        if (varDsc->lvIsStructField
+                ? IsInParent(varDsc)
+                : (varDsc->lvPromoted && (comp->lvaGetPromotionType(lclNum) == Compiler::PROMOTION_TYPE_INDEPENDENT)))
+        {
+            continue;
+        }
+        if (!IsLiveAtOsrEntry(lclNum))
+        {
+            continue;
+        }
+
+        const int32_t dst = m_lclOffset[lclNum];
+        const int32_t src = OsrSlot(lclNum);
+        assert(dst >= comp->info.compPatchpointInfo->TotalFrameSize());
+        if (varTypeIsStruct(varDsc))
+        {
+            EmitStructMove(dst, src, varDsc->GetLayout()->GetSize());
+        }
+        else
+        {
+            // The first version stores small values without extending them
+            Emit(LocalLoadOp(varDsc->TypeGet()), dst, src);
+        }
+    }
+
+#ifdef DEBUG
+    if (JitConfig.JitInterpOsrPoison() != 0)
+    {
+        PoisonOsrSlots();
+    }
+#endif
+}
+
+#ifdef DEBUG
+// Overwrite the old slots that this version doesn't use, so that a local that was forgotten, or that other code has the
+// address of, leads to a wrong result.
+void InterpCodeGen::PoisonOsrSlots()
+{
+    Compiler*      comp      = m_compiler;
+    const unsigned slotCount = (unsigned)comp->info.compPatchpointInfo->TotalFrameSize() / 8;
+    BitVecTraits   traits(slotCount, comp);
+    BitVec         used = BitVecOps::MakeEmpty(&traits);
+    for (unsigned lclNum = 0; lclNum < comp->lvaCount; lclNum++)
+    {
+        if (StaysInOsrSlot(lclNum))
+        {
+            const unsigned start = (unsigned)OsrSlot(lclNum);
+            const unsigned end   = start + comp->lvaLclValueSize(lclNum).GetExact();
+            for (unsigned slot = start / 8; (slot < slotCount) && (slot * 8 < end); slot++)
+            {
+                BitVecOps::AddElemD(&traits, used, slot);
+            }
+        }
+    }
+    for (unsigned slot = roundUp((unsigned)m_argsSize, 8u) / 8; slot < slotCount; slot++)
+    {
+        if (!BitVecOps::IsMember(&traits, used, slot))
+        {
+            Emit(INTOP_LDC_I8, (int32_t)slot * 8, (int32_t)0xCDCDCDCD, (int32_t)0xCDCDCDCD);
+        }
+    }
+}
+#endif // DEBUG
+
 void InterpCodeGen::EmitAll()
 {
     Compiler* comp = m_compiler;
@@ -5141,7 +5293,11 @@ void InterpCodeGen::EmitAll()
     }
 
     // A method without calls cannot be part of a recursion that never reaches a GC poll
-    if (m_hasCall || (m_zeroStart != m_zeroEnd))
+    if (comp->opts.IsOSR())
+    {
+        EmitOsrEntry();
+    }
+    else if (m_hasCall || (m_zeroStart != m_zeroEnd))
     {
         Emit(INTOP_J_ENTRY, m_zeroStart, (m_zeroEnd - m_zeroStart) / 8);
     }
@@ -5723,6 +5879,26 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
         else if (varTypeIsGC(varDsc))
         {
             untracked(m_lclOffset[lclNum], varDsc->TypeIs(TYP_BYREF), varDsc->lvPinned);
+        }
+    }
+    if (comp->opts.IsOSR())
+    {
+        // The code that other code got the address in, or that has pinned an object, can be gone
+        for (unsigned lclNum = 0; lclNum < comp->lvaCount; lclNum++)
+        {
+            LclVarDsc* varDsc = comp->lvaGetDesc(lclNum);
+            if (!StaysInOsrSlot(lclNum) || (varDsc->lvIsStructField && StaysInOsrSlot(varDsc->lvParentLcl)))
+            {
+                continue;
+            }
+            if (varTypeIsStruct(varDsc))
+            {
+                untrackedStruct(m_lclOffset[lclNum], varDsc->GetLayout());
+            }
+            else if (varTypeIsGC(varDsc))
+            {
+                untracked(m_lclOffset[lclNum], varDsc->TypeIs(TYP_BYREF), varDsc->lvPinned);
+            }
         }
     }
     for (size_t i = 0; i < m_zeroedSlots.size(); i++)
