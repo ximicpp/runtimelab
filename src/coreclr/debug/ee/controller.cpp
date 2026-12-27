@@ -18,6 +18,9 @@
 
 #include "../../vm/methoditer.h"
 #include "../../vm/tailcallhelp.h"
+#ifdef FEATURE_INTERPRETER
+#include "../../vm/interpexec.h"
+#endif
 #include <minipal.h>
 
 #include <type_traits>
@@ -5338,7 +5341,7 @@ InterpreterStepHelper::InterpreterStepHelper(
     }
 }
 
-void InterpreterStepHelper::AddInterpreterPatch(const int32_t* pIP)
+void InterpreterStepHelper::AddInterpreterPatch(const int32_t* pIP, FramePointer fp)
 {
     CONTRACTL
     {
@@ -5358,7 +5361,7 @@ void InterpreterStepHelper::AddInterpreterPatch(const int32_t* pIP)
         m_pInfo->m_activeFrame.md,
         m_pJitInfo,
         offset,
-        m_pInfo->m_activeFrame.fp,
+        fp,
         NULL);
 
     LOG((LF_CORDB, LL_INFO10000, "ISH::AIP: Added interpreter patch at %p (offset 0x%zx)\n", pIP, offset));
@@ -5392,6 +5395,18 @@ InterpreterStepHelper::StepSetupResult InterpreterStepHelper::SetupStep(
     {
         case WALK_RETURN:
         {
+            if (m_pInfo->m_activeFrame.IsNonFilterFuncletFrame())
+            {
+                // A finally that wasn't called because of an exception returns to the code of its method that called it.
+                // TrapStepOut can't find it if this is a catch handler, because it skips to the frame of the method.
+                PTR_InterpMethodContextFrame pFrame = dac_cast<PTR_InterpMethodContextFrame>(GetRegdisplaySP(&m_pInfo->m_activeFrame.registers));
+                if (pFrame->pParent != NULL)
+                {
+                    LOG((LF_CORDB, LL_INFO10000, "ISH::SS: WALK_RETURN - return from a called finally\n"));
+                    AddInterpreterPatch(pFrame->pParent->ip, LEAF_MOST_FRAME);
+                    return SSR_Success;
+                }
+            }
             LOG((LF_CORDB, LL_INFO10000, "ISH::SS: WALK_RETURN - caller should handle TrapStepOut\n"));
             return SSR_NeedStepOut;
         }

@@ -1911,7 +1911,8 @@ public:
 
 private:
     // Add a breakpoint patch at the given interpreter bytecode address
-    void AddInterpreterPatch(const int32_t* pIP);
+    void AddInterpreterPatch(const int32_t* pIP) { AddInterpreterPatch(pIP, m_pInfo->m_activeFrame.fp); }
+    void AddInterpreterPatch(const int32_t* pIP, FramePointer fp);
 
     DebuggerStepper*        m_pStepper;
     ControllerStackInfo*    m_pInfo;
