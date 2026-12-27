@@ -11553,6 +11553,14 @@ void CInterpreterJitInfo::getFieldInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, C
     }
 }
 
+bool CInterpreterJitInfo::convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert)
+{
+    WRAPPER_NO_CONTRACT;
+
+    // The interpreter calls compiled and interpreted stubs, and can't load the secret stub register for the former.
+    return ConvertPInvokeCalliToCallWorker(pResolvedToken, fMustConvert, /* fSecretStubArgument */ false);
+}
+
 void CInterpreterJitInfo::reportMetadata(const char* key, const void* value, size_t length)
 {
     STANDARD_VM_CONTRACT;
@@ -15523,6 +15531,12 @@ CORINFO_METHOD_HANDLE CEEJitInfo::getAsyncResumptionStub(void** entryPoint)
 //
 bool CEEInfo::convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN * pResolvedToken, bool fMustConvert)
 {
+    WRAPPER_NO_CONTRACT;
+    return ConvertPInvokeCalliToCallWorker(pResolvedToken, fMustConvert, /* fSecretStubArgument */ true);
+}
+
+bool CEEInfo::ConvertPInvokeCalliToCallWorker(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert, bool fSecretStubArgument)
+{
     CONTRACTL {
         THROWS;
         GC_TRIGGERS;
@@ -15579,7 +15593,8 @@ bool CEEInfo::convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN * pResolvedToken,
             GetModule(scopeHnd),
             Signature(pSig, cbSig),
             &typeContext,
-            fMustConvert);
+            fMustConvert,
+            fSecretStubArgument);
 
         if (pStubMD != NULL)
         {

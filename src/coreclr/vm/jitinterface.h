@@ -468,6 +468,8 @@ public:
 
     void ComputeRuntimeLookupForAwaitCall(MethodDesc* pCallerMD, MethodDesc* pTypicalAwaitMD, CORINFO_LOOKUP* lookup);
 
+    bool ConvertPInvokeCalliToCallWorker(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert, bool fSecretStubArgument);
+
 #if defined(FEATURE_GDBJIT)
     CalledMethod * GetCalledMethods() { return m_pCalledMethods; }
 #endif
@@ -1039,6 +1041,8 @@ public:
     CORINFO_VIRTUAL void getFieldInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CORINFO_METHOD_HANDLE callerHandle, CORINFO_ACCESS_FLAGS flags, CORINFO_FIELD_INFO* pResult) CORINFO_OVERRIDE_FINAL;
 
     void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
+
+    CORINFO_VIRTUAL bool convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert) CORINFO_OVERRIDE_FINAL;
 
 #ifndef DACCESS_COMPILE
     // The methods that the compiled method calls are added to this list if there is one

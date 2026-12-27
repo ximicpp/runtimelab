@@ -2757,7 +2757,6 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
             case WellKnownArg::ThisPointer:
             case WellKnownArg::InstParam:
             case WellKnownArg::AsyncContinuation:
-            case WellKnownArg::SecretStubParam: // not special for interpreted methods
                 break;
             default:
                 Bailout("special argument");
