@@ -36,9 +36,10 @@ public class InterpreterTester
     {
         string root = Environment.GetEnvironmentVariable("CORE_ROOT");
         if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled ||
-            Directory.GetFiles(root, "*clrjit_universal_interp_*").Length == 0)
+            Directory.GetFiles(root, "*clrjit_universal_interp_*").Length == 0 ||
+            Directory.GetFiles(root, "*clrinterpreter*").Length == 0)
         {
-            Console.WriteLine("This test requires a native JIT and the interpreter optimizer.");
+            Console.WriteLine("This test requires a native JIT and both compilers of the interpreter.");
             return;
         }
 
@@ -55,6 +56,7 @@ public class InterpreterTester
             info.Environment["DOTNET_Interpreter"] = selected ? "InterpreterTest:BoxedSubtraction" : "UnmatchedClass";
             info.Environment["DOTNET_InterpTieredCompilation"] = "2";
             info.Environment["DOTNET_InterpReportFallbacks"] = "1";
+            info.Environment["DOTNET_InterpOneCompiler"] = "0"; // else there is no fallback
 
             ProcessTextOutput result = Process.RunAndCaptureText(info);
             Assert.Equal(100, result.ExitStatus.ExitCode);
