@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Needed for CLRTestEnvironmentVariable -->
+    <RequiresProcessIsolation>true</RequiresProcessIsolation>
+    <DisableProjectBuild Condition="'$(TargetArchitecture)' != 'x64' and '$(TargetArchitecture)' != 'arm64'">true</DisableProjectBuild>
+    <!-- Precompiled methods are not interpreted -->
+    <CrossGenTest>false</CrossGenTest>
+    <!-- Interpreter is CoreCLR-VM specific -->
+    <NativeAotIncompatible>true</NativeAotIncompatible>
+    <!-- LoadFromAssemblyPath -->
+    <UnloadabilityIncompatible>true</UnloadabilityIncompatible>
+    <Optimize>true</Optimize>
+    <DebugType>Full</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Methods are optimized on their 4th call, so a site remembers the first version first. The numbers are hexadecimal. -->
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpMode" Value="1" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieredCompilation" Value="2" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieringThreshold" Value="80" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="InterpreterCallSites.cs" />
+    <ProjectReference Include="InterpreterCallSitesLib.csproj" />
+    <ProjectReference Include="$(TestLibraryProjectPath)" />
+  </ItemGroup>
+</Project>

@@ -118,6 +118,11 @@ public:
         return GetDataItemIndexForT(lookup);
     }
 
+    int32_t GetDataItemIndex(const InterpCallTarget& target)
+    {
+        return GetDataItemIndexForT(target);
+    }
+
 private:
     template<typename T>
     int32_t GetDataItemIndexForT(const T& lookup);
@@ -725,6 +730,7 @@ private:
     };
     TArray<BackEdgeCount, MemPoolAllocator> m_backEdgeCounts; // INTOP_TIER_COUNT instructions of back edges
     bool m_isThisModified = false;
+    bool m_isTempExposed = false; // An IL local can have the address of a temporary
 
     // If true, this is a recognized await of ValueTaskReturn().AsTask(). This
     // does not have strictly the same semantics as 'await ValueTaskReturn()'
@@ -778,6 +784,8 @@ private:
     void* GetDataItemAtIndex(int32_t index);
     void* GetAddrOfDataItemAtIndex(int32_t index);
     int32_t GetMethodDataItemIndex(CORINFO_METHOD_HANDLE mHandle);
+    int32_t GetCallTargetDataItemIndex(CORINFO_METHOD_HANDLE mHandle);
+    int32_t GetNewCallSiteDataItemIndex(void* first, size_t size, bool isTailCall);
     int32_t GetDataForHelperFtn(CorInfoHelpFunc ftn);
 
     void CreateSynchronizedRetValVar();
@@ -1056,7 +1064,7 @@ private:
     void    WrapTopOfStackInAwait();
     void    EmitRet(CORINFO_METHOD_INFO* methodInfo);
     void    EmitSuspend(CorInfoType callRetType, ContinuationContextHandling continuationContextHandling, bool isValueTaskAdaptedToTask);
-    void    EmitCalli(bool isTailCall, void* calliCookie, int callIFunctionPointerVar, CORINFO_SIG_INFO* callSiteSig);
+    void    EmitCalli(bool isTailCall, void* calliCookie, int callIFunctionPointerVar, CORINFO_SIG_INFO* callSiteSig, bool isVirtual = false);
     bool    EmitNamedIntrinsicCall(NamedIntrinsic ni, bool nonVirtualCall, CORINFO_CLASS_HANDLE clsHnd, CORINFO_METHOD_HANDLE method, CORINFO_SIG_INFO sig);
     void    EmitLdind(InterpType type, CORINFO_CLASS_HANDLE clsHnd, int32_t offset);
     void    EmitStind(InterpType type, CORINFO_CLASS_HANDLE clsHnd, int32_t offset, bool reverseSVarOrder);

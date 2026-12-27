@@ -3,13 +3,17 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
 // Optimized bytecode calls a method that has machine code directly if up to five integers or references are passed.
-public class InterpreterDirectCalls
+public unsafe class InterpreterDirectCalls
 {
     // Methods are optimized after a few calls (see the project), and the JIT replaces the code of the callees after 30.
     private const int Calls = 120;
@@ -24,6 +28,47 @@ public class InterpreterDirectCalls
                 Thread.Sleep(150);
             }
         }
+    }
+
+    // The interpreter is a library that is missing if the runtime doesn't support it, as in most Release builds. If it is
+    // there, but the JIT runs the tests in spite of the settings, they would pass without testing anything.
+    [Fact]
+    public static void InterpreterIsUsed()
+    {
+        if (!((Environment.GetEnvironmentVariable("DOTNET_InterpMode") is "1" or "3") ||
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_Interpreter"))))
+        {
+            return;
+        }
+        if (HasLibrary("clrinterpreter"))
+        {
+            Assert.True(IsInterpreted(), "The runtime ignores the settings for the interpreter");
+        }
+        else
+        {
+            Console.WriteLine("The runtime has no interpreter. The JIT runs these tests.");
+        }
+    }
+
+    // The stack of the interpreter grows upwards, the native stack grows downwards
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsInterpreted()
+    {
+        int local;
+        return IsBelow(&local);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsBelow(int* caller)
+    {
+        int local;
+        return caller < &local;
+    }
+
+    private static bool HasLibrary(string name)
+    {
+        name = OperatingSystem.IsWindows() ? name + ".dll" : OperatingSystem.IsMacOS() ? $"lib{name}.dylib" : $"lib{name}.so";
+        return File.Exists(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location), name));
     }
 
     [Fact]
@@ -92,6 +137,92 @@ public class InterpreterDirectCalls
         Assert.Same(array, Compiled.RetObject(array));
         Compiled.RetRef(array, i % 3) += i;
         Assert.Equal(i % 3 + 1 + i, array[i % 3]);
+    }
+
+    [Fact]
+    public static void StructResults() => Repeat(CheckStructResults);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckStructResults(int i)
+    {
+        object o = i;
+        Assert.Equal(i - 7, Compiled.RetOneInt(i).Value);
+        Assert.Equal(i * 1.5f, Compiled.RetOneFloat(i).Value);
+        Assert.Equal(i * 1.5, Compiled.RetOneDouble(i).Value);
+        Assert.Same(o, Compiled.RetOneObject(o).Value);
+
+        // Nobody uses these results
+        Compiled.RetOneInt(i);
+        Compiled.RetOneFloat(i);
+        Compiled.RetOneDouble(i);
+        Compiled.RetOneObject(o);
+        Compiled.RetTwo(o, i);
+        Compiled.RetThree(o, i);
+        Compiled.RetDouble(i);
+        Compiled.RetSByte(i);
+        Compiled.RetObject(o);
+        Assert.Equal(i, (int)o);
+        Assert.Equal((o, i), Compiled.RetTwo(o, i));
+        Assert.Equal((i, o, -i), Compiled.RetThree(o, i));
+    }
+
+    // The runtime generates these methods, or replaces a constructor with another method
+    [Fact]
+    public static void ArraysAndStrings() => Repeat(CheckArraysAndStrings);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CheckArraysAndStrings(int i)
+    {
+        int[,] integers = new int[4, 5];
+        integers[i % 4, i % 5] = i;
+        Assert.Equal(i, integers[i % 4, i % 5]);
+        ref int element = ref integers[1, 2];
+        element = -i;
+        Assert.Equal(-i, integers[1, 2]);
+        object[,,] objects = new object[2, 2, 2];
+        objects[1, 0, i % 2] = integers;
+        Assert.Same(integers, objects[1, 0, i % 2]);
+        byte[,] bytes = new byte[3, 3];
+        bytes[1, 1] = (byte)i;
+        bytes[1, 2] = 255;
+        Assert.Equal(i, bytes[1, 1]);
+        Assert.Throws<IndexOutOfRangeException>(() => integers[i % 4, 5 + i] = 1);
+
+        char[] characters = { 'a', 'b', (char)('c' + i % 20) };
+        Assert.Equal("ab" + characters[2], new string(characters));
+        Assert.Equal("b", new string(characters, 1, 1));
+        Assert.Equal(i, new string('x', i).Length);
+    }
+
+    [Fact]
+    public static void NullReferences() => Repeat(i =>
+    {
+        for (int k = 0; k < 6; k++)
+        {
+            Assert.True(ThrowsForNull(k, i));
+        }
+    });
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ThrowsForNull(int k, int i)
+    {
+        try
+        {
+            switch (k)
+            {
+                case 0: Interlocked.Exchange(ref Unsafe.NullRef<object>(), "a"); break;
+                case 1: Interlocked.CompareExchange(ref Unsafe.NullRef<object>(), "a", "b"); break;
+                case 2: Interlocked.CompareExchange(ref Unsafe.NullRef<long>(), i, 2); break;
+                case 3: Interlocked.Exchange(ref Unsafe.NullRef<byte>(), (byte)i); break;
+                case 4: Compiled.Increment(ref Unsafe.NullRef<int>()); break;
+                case 5: ((int[,])null)[1, i] = 5; break;
+            }
+            return false;
+        }
+        catch (NullReferenceException e)
+        {
+            return e.StackTrace.Contains(nameof(ThrowsForNull));
+        }
     }
 
     [Fact]
@@ -272,6 +403,77 @@ public class InterpreterDirectCalls
             return Compiled.RetInt(i);
         }
         return (i < 100) ? Compiled.Once0(i) : Compiled.Once1(i);
+    }
+
+    private static nint s_stack;
+    private static int StackDepth() => (int)(s_stack - Compiled.StackAddress());
+
+    [MethodImpl(MethodImplOptions.NoInlining)] private static int Down(int n) => (n == 0) ? StackDepth() : DownAgain(n - 1);
+    [MethodImpl(MethodImplOptions.NoInlining)] private static int DownAgain(int n) => (n == 0) ? StackDepth() : Down(n - 1);
+
+    // InterpLookahead compiles DownAgain before its first call, and compiled code calls it first. Down must not take it for
+    // machine code then: each call would start the interpreter again, which takes more than 1000 bytes of the native stack.
+    [Fact]
+    public static void FirstCallByCompiledCode()
+    {
+        s_stack = Compiled.StackAddress();
+        Down(0);
+        Thread.Sleep(200);
+        Compiled.CallsBack(DownAgain, 0);
+        Repeat(i => Down(0));
+        Assert.InRange(Down(200), int.MinValue, 60_000);
+    }
+
+    private delegate long LongDelegate(long x);
+
+    [Fact]
+    public static void DynamicMethods()
+    {
+        DynamicMethod method = new("InterpreterDirectCallsDynamic", typeof(long), new[] { typeof(long) }, typeof(InterpreterDirectCalls).Module, true);
+        ILGenerator il = method.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Call, typeof(Compiled).GetMethod(nameof(Compiled.RetSByte)));
+        // The constant is no byte
+        il.Emit(OpCodes.Ldc_I4, 300);
+        il.Emit(OpCodes.Call, typeof(Compiled).GetMethod(nameof(Compiled.ByteToInt)));
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Ret);
+        LongDelegate caller = method.CreateDelegate<LongDelegate>();
+        Repeat(i => Assert.Equal((sbyte)(i * 77) + 44, caller(i * 77)));
+    }
+
+    // Bytecode with direct calls doesn't keep a context alive, nor does it use a method after it is gone
+    [Fact]
+    public static void Unload()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            WeakReference context = RunCollectible();
+            for (int k = 0; context.IsAlive && (k < 100); k++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                Thread.Sleep(k / 10);
+            }
+            Assert.False(context.IsAlive);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference RunCollectible()
+    {
+        AssemblyLoadContext context = new("calls", isCollectible: true);
+        context.LoadFromAssemblyPath(typeof(Compiled).Assembly.Location);
+        Type type = context.LoadFromAssemblyPath(typeof(InterpreterDirectCalls).Assembly.Location).GetType(nameof(InterpreterDirectCalls));
+        Action<int> check = type.GetMethod(nameof(CheckResults), BindingFlags.NonPublic | BindingFlags.Static).CreateDelegate<Action<int>>();
+        for (int i = 0; i < Calls; i++)
+        {
+            check(i);
+        }
+        context.Unload();
+        return new WeakReference(context);
     }
 
     // Precompiled framework methods, some of them called only by inlined ones

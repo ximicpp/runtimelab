@@ -9357,6 +9357,10 @@ bool Compiler::canKeepNonInlineableGdvCandidate(GenTreeCall* call)
 {
     assert(call->IsGuardedDevirtualizationCandidate());
 
+#ifdef TARGET_INTERP
+    // A virtual call remembers its first target, so a check and a direct call aren't faster
+    return false;
+#else
     if (JitConfig.JitGuardedDevirtualizationRequireInlining() != 0)
     {
         return false;
@@ -9384,6 +9388,7 @@ bool Compiler::canKeepNonInlineableGdvCandidate(GenTreeCall* call)
     }
 
     return true;
+#endif // !TARGET_INTERP
 }
 
 //------------------------------------------------------------------------

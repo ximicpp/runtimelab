@@ -8,6 +8,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 // The interpreter reports reference slots for the entire frame. Exercise the point
@@ -501,6 +502,23 @@ public class InterpreterGcLifetime
     }
 
     [MethodImpl(Separate)]
+    private static void BackLocalCondition(int limit)
+    {
+        Watch? previous = null;
+        int round = 0;
+        do
+        {
+            Head(previous, round, false);
+            Owner owner = MakeOwner();
+            Payload value = Read(owner);
+            Touch(value);
+            previous = ConsumeDetach(value, Barrier(), owner);
+        }
+        while (++round < limit);
+        Head(previous, round, false);
+    }
+
+    [MethodImpl(Separate)]
     private static void BackLive(int limit)
     {
         Watch? previous = null;
@@ -520,6 +538,206 @@ public class InterpreterGcLifetime
             alive = Read(owner);
             previous = ConsumeDetach(alive, Barrier(), owner);
         }
+    }
+
+    private static object? s_strong;
+    private static GCHandle s_weak;
+
+    [MethodImpl(Separate)]
+    private static void MakeWeak()
+    {
+        s_strong = new object();
+        s_weak = GCHandle.Alloc(s_strong, GCHandleType.Weak);
+    }
+
+    // The object is alive in round 0. The loop has read it when round 1 starts.
+    [MethodImpl(Separate)]
+    private static void CollectRound(int round)
+    {
+        if (round == 1)
+            s_strong = null;
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
+    // The branch back to the start of the loop reads the object itself, after the last call.
+    [MethodImpl(Separate)]
+    private static int Poll()
+    {
+        MakeWeak();
+        int round = 0;
+        do
+        {
+            CollectRound(round);
+        }
+        while (++round < 5 && s_weak.Target != null);
+        return round;
+    }
+
+    [MethodImpl(Separate)]
+    private static int PollFor()
+    {
+        MakeWeak();
+        var weak = new WeakReference<object>(s_strong!);
+        int round;
+        for (round = 0; round < 5 && weak.TryGetTarget(out _); round++)
+        {
+            CollectRound(round);
+        }
+        return round;
+    }
+
+    // Two references of the previous iteration are dead at the start of the loop
+    [MethodImpl(Separate)]
+    private static int PollTwoLocals()
+    {
+        MakeWeak();
+        int round = 0;
+        for (;;)
+        {
+            CollectRound(round);
+            round++;
+            object? first = s_weak.Target;
+            object? second = s_weak.Target;
+            if (first == null || second == null)
+                break;
+            if (round >= 5)
+                break;
+            if (first != second)
+                round = 100;
+        }
+        return round;
+    }
+
+    [MethodImpl(Separate)]
+    private static async Task<int> PollAsync()
+    {
+        MakeWeak();
+        await Task.Yield();
+        int round = 0;
+        do
+        {
+            CollectRound(round);
+        }
+        while (++round < 5 && s_weak.Target != null);
+        await Task.Yield();
+        return round;
+    }
+
+    private sealed class Node
+    {
+        internal readonly int Value;
+        internal readonly Node? Next;
+        internal Node(int value, Node? next) { Value = value; Next = next; }
+    }
+
+    private static readonly Node s_node = new Node(5, new Node(6, null));
+
+    [MethodImpl(Separate)]
+    private static Node MakeNode(int value, Node? next) => new Node(value, next);
+
+    [MethodImpl(Separate)]
+    private static int Sum(Node a, Node? b) => a.Value * 3 + (b == null ? 1 : b.Value);
+
+    [MethodImpl(Separate)]
+    private static async Task<Node> MakeNodeAsync(int value, Node? next)
+    {
+        if ((value & 1) == 0)
+            await Task.Yield();
+        return new Node(value, next);
+    }
+
+    private static Node? s_shared;
+
+    [MethodImpl(Separate)]
+    private static void ReplaceShared()
+    {
+        s_shared = MakeNode(5, MakeNode(6, null));
+        GC.Collect();
+    }
+
+    // `node` has a value before the loop and is dead at the start of a block, but not at its first call
+    [MethodImpl(Separate)]
+    private static int LiveAtFirstCall(int rounds)
+    {
+        ReplaceShared();
+        Node node = MakeNode(1, null);
+        int sum = 0;
+        for (int i = 0; i < rounds; i++)
+        {
+            if (i == 0)
+                sum = Sum(node, null);
+            node = s_shared!;
+            ReplaceShared();
+            sum += Sum(node, node.Next);
+        }
+        return sum;
+    }
+
+    // Values that live over a suspension in a loop, next to references that die in every round
+    [MethodImpl(Separate)]
+    private static async Task<int> LiveAsync(int rounds)
+    {
+        Node first = MakeNode(1, null);
+        Node last = first;
+        int sum = 0;
+        for (int i = 0; i < rounds; i++)
+        {
+            Node field = s_node; // The slot is used for the first time in the loop, without a call before.
+            sum += Sum(first, null);
+            sum += field.Value;
+            Node dead1 = MakeNode(i, first), dead2 = MakeNode(i + 1, last);
+            sum += Sum(dead1, dead2);
+            Node next = field.Next!;
+            await Task.Yield();
+            sum += Sum(first, last);
+            sum += next.Value;
+            last = await MakeNodeAsync(i, last);
+            sum += Sum(last, MakeNode(i, last.Next)) + Sum(last.Next!, first);
+            if (i == 1)
+            {
+                Node cold = last;
+                sum += Sum(cold, first);
+                await Task.Yield();
+                sum += Sum(cold, last);
+            }
+        }
+        return sum + Sum(last, first);
+    }
+
+    [MethodImpl(Separate)]
+    private static async Task<int> LiveInTryAsync(int rounds)
+    {
+        Node keep = MakeNode(3, null);
+        int sum = 0;
+        for (int i = 0; i < rounds; i++)
+        {
+            Node inTry = s_node;
+            try
+            {
+                sum += Sum(keep, inTry);
+                await Task.Yield();
+                if ((i & 1) == 1)
+                    throw new InvalidOperationException();
+                sum += Sum(inTry, keep);
+            }
+            catch (InvalidOperationException)
+            {
+                sum += Sum(inTry, keep);
+                await Task.Yield();
+                sum += Sum(inTry, keep) * 5;
+            }
+            keep = MakeNode(i, inTry);
+        }
+        return sum + Sum(keep, keep.Next);
+    }
+
+    private static void CheckPoll(int rounds)
+    {
+        s_weak.Free();
+        Console.WriteLine($"POLL rounds={rounds}");
+        Assert.Equal(2, rounds);
     }
 
     [MethodImpl(Separate)]
@@ -545,6 +763,7 @@ public class InterpreterGcLifetime
             case "r2-temp": BackTemp(Count); break;
             case "r2-temp-gap": BackTempGap(Count); break;
             case "r2-condition": BackCondition(Count); break;
+            case "r2-local-condition": BackLocalCondition(Count); break;
             case "r2-live": BackLive(Count); break;
             default: throw new ArgumentException(name);
         }
@@ -620,6 +839,16 @@ public class InterpreterGcLifetime
         RunBoundary("r2-temp");
         RunBoundary("r2-temp-gap");
         RunBoundary("r2-condition");
+        RunBoundary("r2-local-condition");
         RunBoundary("r2-live");
+
+        CheckPoll(Poll());
+        CheckPoll(PollFor());
+        CheckPoll(PollTwoLocals());
+        CheckPoll(PollAsync().GetAwaiter().GetResult());
+
+        Assert.Equal(67, LiveAtFirstCall(3));
+        Assert.Equal(162, LiveAsync(4).GetAwaiter().GetResult());
+        Assert.Equal(278, LiveInTryAsync(4).GetAwaiter().GetResult());
     }
 }

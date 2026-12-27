@@ -8,6 +8,7 @@
     <!-- Interpreter is CoreCLR-VM specific -->
     <NativeAotIncompatible>true</NativeAotIncompatible>
     <Optimize>true</Optimize>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DebugType>Full</DebugType>
   </PropertyGroup>
   <ItemGroup>

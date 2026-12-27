@@ -2773,6 +2773,47 @@ BOOL MethodDesc::ShouldCallPrestub()
 #endif // FEATURE_PORTABLE_ENTRYPOINTS
 }
 
+#ifdef FEATURE_INTERPRETER
+// The call sites that remember this bytecode ask the MethodDesc from now on, see InterpByteCodeStart::callFrameSize. A call that
+// has just read the old size runs the old bytecode once more, as if it had started a little earlier.
+static void StopCallsToInterpreterCode(InterpByteCodeStart* pCode)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    if ((TADDR)pCode > INTERPRETER_CODE_POISON)
+    {
+        VolatileStoreWithoutBarrier(&pCode->callFrameSize, INTERP_ASK_METHOD_FOR_CODE);
+    }
+}
+
+void MethodDesc::ReplaceInterpreterCode(InterpByteCodeStart* oldCode, InterpByteCodeStart* newCode)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    InterlockedCompareExchangeT(&m_interpreterCode, newCode, oldCode);
+    StopCallsToInterpreterCode(oldCode);
+}
+
+void MethodDesc::PoisonInterpreterCode()
+{
+    LIMITED_METHOD_CONTRACT;
+
+    StopCallsToInterpreterCode(InterlockedExchangeT(&m_interpreterCode, (InterpByteCodeStart*)INTERPRETER_CODE_POISON));
+}
+
+void MethodDesc::ClearInterpreterCodePointer()
+{
+    WRAPPER_NO_CONTRACT;
+
+    InterpByteCodeStart* pOldCode = InterlockedExchangeT(&m_interpreterCode, (InterpByteCodeStart*)NULL);
+    // No call site remembers the bytecode of a DynamicMethod, and it is already freed when its MethodDesc is used again
+    if (!IsLCGMethod())
+    {
+        StopCallsToInterpreterCode(pOldCode);
+    }
+}
+#endif // FEATURE_INTERPRETER
+
 //*******************************************************************************
 void MethodDesc::Reset()
 {

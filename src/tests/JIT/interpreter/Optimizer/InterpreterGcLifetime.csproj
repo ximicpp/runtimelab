@@ -6,6 +6,7 @@
     <CrossGenTest>false</CrossGenTest>
     <NativeAotIncompatible>true</NativeAotIncompatible>
     <Optimize>true</Optimize>
+    <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
   <ItemGroup>
     <CLRTestEnvironmentVariable Include="DOTNET_InterpMode" Value="1" />

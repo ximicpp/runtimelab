@@ -1013,6 +1013,8 @@ public:
         } CONTRACTL_END;
     }
 
+    ~CInterpreterJitInfo();
+
     void allocMem(AllocMemArgs *pArgs) CORINFO_OVERRIDE;
     void * allocGCInfo(size_t  size) CORINFO_OVERRIDE;
     void setEHcount (unsigned cEH) CORINFO_OVERRIDE;
@@ -1044,6 +1046,16 @@ public:
 
     void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
 
+    HRESULT getPgoInstrumentationResults(
+            CORINFO_METHOD_HANDLE ftnHnd,
+            PgoInstrumentationSchema** pSchema,
+            uint32_t* pCountSchemaItems,
+            uint8_t** pInstrumentationData,
+            PgoSource* pPgoSource,
+            bool* pDynamicPgo) CORINFO_OVERRIDE_FINAL;
+
+    void getFunctionFixedEntryPoint(CORINFO_METHOD_HANDLE ftn, bool isUnsafeFunctionPointer, CORINFO_CONST_LOOKUP* pResult) CORINFO_OVERRIDE_FINAL;
+
     CORINFO_VIRTUAL PatchpointInfo* getOSRInfo(unsigned* ilOffset) CORINFO_OVERRIDE_FINAL;
 
     CORINFO_VIRTUAL bool convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert) CORINFO_OVERRIDE_FINAL;
@@ -1069,6 +1081,17 @@ private:
     InterpreterLookahead::CalleeList* m_pCallees = NULL;
     PatchpointInfo* m_pPatchpointInfo = NULL;
     unsigned m_osrILOffset = 0;
+
+    // The guesses for each method that the optimizer has asked for, see InterpGetGuesses
+    struct Guesses
+    {
+        Guesses* m_pNext = NULL;
+        MethodDesc* m_pMD = NULL;
+        uint32_t m_count = 0;
+        NewArrayHolder<PgoInstrumentationSchema> m_schema;
+        NewArrayHolder<void*> m_targets;
+    };
+    Guesses* m_pGuesses = NULL;
 #endif // !DACCESS_COMPILE
 };
 #endif // FEATURE_INTERPRETER

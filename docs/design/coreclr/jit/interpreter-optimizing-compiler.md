@@ -50,6 +50,8 @@ executable.
 | `DOTNET_InterpTieringThreshold` | 1000 (`3E8`) | How hot a method has to be. A call counts 32, a loop iteration counts 1. |
 | `DOTNET_InterpTieringExcludeAssemblies` | none | Simple names of assemblies, separated by semicolons or white space. Case does not matter. Their methods are not optimized. |
 | `DOTNET_InterpOSR` | 1 | 0: a loop that already runs keeps its bytecode, see [On-stack replacement](#on-stack-replacement). |
+| `DOTNET_InterpGuessTargets` | 1 | 0: the optimizer does not inline the targets of virtual calls and delegate calls that tier 0 has seen, see [Guessed targets](#guessed-targets). |
+| `DOTNET_InterpRememberTargets` | 1 | 0: calls look up the bytecode of their target each time, see [Call sites](#call-sites). Also turns `DOTNET_InterpGuessTargets` off. |
 | `DOTNET_InterpLookahead` | 0 | 0: off. Otherwise the maximum number of background threads that compile methods before their first call, see [Lookahead](#lookahead). It does not depend on the other settings. |
 | `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
 | `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
@@ -77,6 +79,7 @@ The optimizer is not loaded, no counters are emitted and no thread is created. S
 - Loads and stores through a pointer with an address below 64 KB throw `NullReferenceException`, see [Null checks](#null-checks).
   Before, only address zero did, and other small addresses ended the process.
 - Indirect calls and delegate calls remember the methods of the entry points that they have called.
+- Calls remember the bytecode of their target, see [Call sites](#call-sites).
 - On 64-bit platforms, the interpreter stack of a thread can grow to 8 MB, see [Frame](#frame).
 - Each instruction has its own function on arm64 if the C++ compiler supports it, see [Execution](#execution).
 
@@ -152,8 +155,9 @@ The slots of the new version come after them.
 - No GC can happen between the switch and the last copy.
 
 A loop has no patchpoint if the IL stack is not empty at its start, or if it is in a catch, filter or finally handler, which runs in
-a frame of its own. Synchronized, async and vararg methods have none either. Frames don't switch while a debugger is attached or a
-profiler is present. In these cases, the loop runs the first version until the method returns.
+a frame of its own. Synchronized, async and vararg methods have none either. In a method that changes `this` or uses `unbox` with a
+nullable type, whose result is the address of a copy in the frame, patchpoints only count the iterations. Frames don't switch while
+a debugger is attached or a profiler is present. In these cases, the loop runs the first version until the method returns.
 
 ## Publishing
 
@@ -267,6 +271,22 @@ often stays with the process, and a few methods needed five times as much as all
 application slower. A very large method with hundreds of small calls can take two to three times as long as without it. That is
 still only a quarter of the time with the interpreter's compiler.
 
+### Guessed targets
+
+Most virtual calls and delegate calls have the same target each time. The optimizer inlines this target behind a check of the
+object's type or the delegate's method. If the check fails, the ordinary call follows. This is the guarded devirtualization of the
+JIT, with different data. Tier 0 does not collect class profiles, because its calls already remember their first target
+([Call sites](#call-sites)). They only have to note when there was another one: `guessILOffset` in the data of the call contains the
+IL offset of the call until then, and `INTERP_NO_GUESS` afterwards. A call with the first target does not write anything.
+
+`InterpGetGuesses` reads the bytecode of tier 0 and collects these offsets with their targets.
+`CInterpreterJitInfo::getPgoInstrumentationResults` passes them to the optimizer in the form of a class or method profile. So this
+also works in builds without `FEATURE_PGO`, such as those for iOS. The optimizer only uses a guess if it can inline the target. A
+check and a call that is not inlined are not faster than a call that remembers its target.
+
+There are no guesses for tail calls, for methods that the optimizer compiles without a run in tier 0, and for all methods once a
+profiler has replaced the IL of one.
+
 ### Frame
 
 Every value has a slot in the interpreter frame:
@@ -344,7 +364,8 @@ stub and the copy of the arguments. The conditions are:
 
 - At most five arguments, all integers or references. The result is an integer, a reference or nothing.
 - The target is known. Virtual calls, delegate calls, P/Invoke methods and async methods use the ordinary instructions.
-- The method has been called before (`MethodDesc::IsKnownToRunMachineCode`), so its precompiled code has not been rejected.
+- The method has been called before and has no bytecode (`MethodDesc::IsKnownToRunMachineCode`), so its precompiled code has not
+  been rejected.
 
 The address comes from `getFunctionEntryPoint`, as for calls between native methods. Usually it is a cell that always contains the
 current entry point, so the call follows tiering of the callee. A debugger steps over such a call instead of into it, as with an
@@ -393,14 +414,16 @@ This happens before a call of a method, when all live ranges are known:
   protected regions.
 - A temporary is cleared if it is on the free list before the arguments are set up.
 - Where paths join, a slot counts as cleared only if it was cleared on all of them. The blocks of a loop are not emitted yet when its
-  first block is, but the first emission pass has recorded what they use. The first call in the loop clears only what a block of the
-  loop fills again. References that are already dead before the loop are cleared at the end of the block that enters it, so that not
-  every iteration does that.
-- A block that ends with an unconditional jump back to an earlier block, and that contains a call, clears its dead operands before the
-  jump. Blocks in protected regions don't do this.
+  first block is, but the first emission pass has recorded what they use. A call clears what died before it, so the first call in the
+  loop clears only the slots that are used behind the last call on the way back. References that are already dead before the loop are
+  cleared at the end of the block that enters it, so that not every iteration does that.
+- One instruction clears all slots that are next to each other.
+- The live ranges have no holes. In an OSR method, a local can have a value in the copy of the first iteration and another one in the
+  loop, but none at the start of the loop. Therefore, the first call in a loop also clears a local in the middle of its range if it
+  is not live at the start of the block and has not been used in the block.
 
-Pinned and address-exposed locals, byrefs, structs, async methods, filters and handlers are left alone, so some objects still live
-until the method returns. The first version of a method doesn't clear anything. The test
+Pinned and address-exposed locals, byrefs, structs, filters and handlers are left alone, so some objects still live until the method
+returns. The first version of a method doesn't clear anything. The test
 `InterpreterGcLifetime` checks that dead objects are collected and that live ones survive.
 
 The JIT already computes the lifetimes, and reporting them would also save zeroing the slots. The difficulty is that an interpreter
@@ -432,6 +455,7 @@ them is ordinary LIR, and becomes bytecode like everything else. Only the entry 
 
 The resume info of a suspension point is a part of the method's bytecode. It leads to the version of the method that has suspended,
 so a method that is optimized in the meantime is still resumed in the version that knows the layout of the continuation.
+For the same reason, `OnMethodHot` does not move a call that resumes a method to the optimized version.
 
 An interpreted method that suspends clears the memory for its result on the interpreter stack, but not the return buffer of a
 compiled caller (`INTOP_J_RET_SUSPEND` in optimized methods). If the call is in a `try` region, its result goes to a temporary
@@ -466,6 +490,21 @@ table: `InterpEncodeOpcodes` adds it, and `InterpGetOpcode` removes it.
 
 The source of the instructions is the same for both forms. Macros such as `INTOP_CASE` and `INTOP_NEXT` make it a case of the loop
 or a function, see `interpexechandlers.h`. All other platforms use the loop.
+
+### Call sites
+
+`INTOP_CALL`, `INTOP_CALLVIRT` and `INTOP_CALLDELEGATE` remember the bytecode of the first target that is interpreted, together with
+the object's type or the delegate's entry point (see `InterpCallTarget` in `interpmethod.h`). The next call with this target reads
+neither the `MethodDesc` nor the `InterpMethod` of the callee. Without this, a call waits for four loads that depend on each other.
+
+A call site must not start bytecode that has been replaced, for example by the optimizer, a profiler or a debugger. The number of
+call sites that remember it is not known, so the bytecode itself says that it is out of date. The size of its frame is stored in
+front of it, and each call compares the size with the rest of the stack anyway. `StopCallsToInterpreterCode` sets it to a value that
+never fits (`INTERP_ASK_METHOD_FOR_CODE`). The call then takes the long way through the `MethodDesc` and remembers the new bytecode.
+
+What a call site remembers lives as long as the bytecode of the caller. Therefore it never remembers a dynamic method, nor a type or
+method of a collectible assembly, unless the caller belongs to the same `LoaderAllocator`. A thread can see the fields of a call
+site in any order: the bytecode is empty or belongs to the target in the fields before it, and these do not change once they are set.
 
 ### Resuming after a catch
 
@@ -682,6 +721,6 @@ This was tested on macOS arm64 with `FEATURE_DYNAMIC_CODE_COMPILED=0`, which is 
 
 These apply to the prototype. [What is missing](#what-is-missing) lists what a build with one compiler needs in addition.
 
-- **Profile data.** Tier 0 could collect block counts and class profiles for the optimizer.
+- **Profile data.** Tier 0 could collect block counts for the optimizer. Of the targets of a call, it only knows the first one.
 - **32-bit targets.** The code generator assumes that a pointer fills a slot.
 - **Variable locations** for debuggers.

@@ -4,8 +4,10 @@
 // Methods that are called once and switch to optimized bytecode in the middle of a loop (on-stack replacement).
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -35,14 +37,49 @@ public unsafe class InterpreterOsr
     private static bool HasOptimizer()
     {
         return !TestLibrary.CoreClrConfigurationDetection.IsAnyJitStress &&
+            Environment.GetEnvironmentVariable("DOTNET_InterpOSR") != "0" &&
             HasLibrary("clrinterpreter") &&
             HasLibrary("clrjit_universal_interp_" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant());
+    }
 
-        static bool HasLibrary(string name)
+    private static bool HasLibrary(string name)
+    {
+        name = OperatingSystem.IsWindows() ? name + ".dll" : OperatingSystem.IsMacOS() ? $"lib{name}.dylib" : $"lib{name}.so";
+        return File.Exists(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location), name));
+    }
+
+    // The interpreter is a library that is missing if the runtime doesn't support it, as in most Release builds. If it is
+    // there, but the JIT runs the tests in spite of the settings, they would pass without testing anything.
+    [Fact]
+    public static void InterpreterIsUsed()
+    {
+        if (!(Environment.GetEnvironmentVariable("DOTNET_InterpMode") is "1" or "3"))
         {
-            name = OperatingSystem.IsWindows() ? name + ".dll" : OperatingSystem.IsMacOS() ? $"lib{name}.dylib" : $"lib{name}.so";
-            return File.Exists(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location), name));
+            return;
         }
+        if (HasLibrary("clrinterpreter"))
+        {
+            Assert.True(IsInterpreted(), "The runtime ignores the settings for the interpreter");
+        }
+        else
+        {
+            Console.WriteLine("The runtime has no interpreter. The JIT runs these tests.");
+        }
+    }
+
+    // The stack of the interpreter grows upwards, the native stack grows downwards
+    [MethodImpl(NoInlining)]
+    private static bool IsInterpreted()
+    {
+        int local;
+        return IsBelow(&local);
+    }
+
+    [MethodImpl(NoInlining)]
+    private static bool IsBelow(int* caller)
+    {
+        int local;
+        return caller < &local;
     }
 
     private static void AssertSwitched(bool switched)
@@ -324,6 +361,52 @@ public unsafe class InterpreterOsr
         {
             GC.Collect();
             Assert.False(weak.IsAlive);
+        }
+    }
+
+    private static object s_strong;
+
+    [MethodImpl(NoInlining)]
+    private static void CollectStrong(int i)
+    {
+        if (i >= Count)
+        {
+            s_strong = null;
+            GC.Collect();
+        }
+    }
+
+    // Two references of the last iteration are dead at the start of the loop. So they don't keep the object alive.
+    [Fact]
+    public static void ReferenceOfLastIterationIsCollected()
+    {
+        s_strong = new object();
+        GCHandle weak = GCHandle.Alloc(s_strong, GCHandleType.Weak);
+        int i = 0;
+        for (;;)
+        {
+            CollectStrong(i);
+            i++;
+            object first = weak.Target;
+            object second = weak.Target;
+            if (first == null || second == null)
+            {
+                break;
+            }
+            if (i >= Count + 5)
+            {
+                break;
+            }
+            if (first != second)
+            {
+                i = 0;
+            }
+        }
+        AssertSwitched(Switched());
+        weak.Free();
+        if (s_mode == "2")
+        {
+            Assert.Equal(Count + 1, i);
         }
     }
 
@@ -974,7 +1057,7 @@ public unsafe class InterpreterOsr
         for (int i = 0; i < Count; i++)
         {
             sum += i;
-            if (i % 100 == 0)
+            if (i % 500 == 0)
             {
                 await Task.Yield();
             }
@@ -982,11 +1065,176 @@ public unsafe class InterpreterOsr
         return sum;
     }
 
+    public class Node
+    {
+        public int Value;
+    }
+
+    // int Sum(Node other, int count)
+    // {
+    //     this = other;
+    //     int sum = 0;
+    //     do { sum += this.Value; } while (--count != 0);
+    //     return sum;
+    // }
+    private static Func<Node, int, int> ChangesThis()
+    {
+        AssemblyBuilder assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("ChangesThis"), AssemblyBuilderAccess.Run);
+        TypeBuilder type = assembly.DefineDynamicModule("ChangesThis").DefineType("ChangesThis", TypeAttributes.Public, typeof(Node));
+        MethodBuilder method = type.DefineMethod("Sum", MethodAttributes.Public, typeof(int), new[] { typeof(Node), typeof(int) });
+        ILGenerator il = method.GetILGenerator();
+        il.DeclareLocal(typeof(int));
+        Label loop = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Starg_S, (byte)0);
+        il.MarkLabel(loop);
+        il.Emit(OpCodes.Ldloc_0);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, typeof(Node).GetField("Value"));
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc_0);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Starg_S, (byte)2);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Brtrue, loop);
+        il.Emit(OpCodes.Ldloc_0);
+        il.Emit(OpCodes.Ret);
+        object instance = Activator.CreateInstance(type.CreateType());
+        ((Node)instance).Value = 1000000;
+        return instance.GetType().GetMethod("Sum").CreateDelegate<Func<Node, int, int>>(instance);
+    }
+
+    // The sum stays on the IL stack
+    private static Func<int, int> LoopWithStack()
+    {
+        DynamicMethod method = new("Stack", typeof(int), new[] { typeof(int) }, typeof(InterpreterOsr));
+        ILGenerator il = method.GetILGenerator();
+        Label loop = il.DefineLabel();
+        il.Emit(OpCodes.Ldc_I4_7);
+        il.MarkLabel(loop);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Starg_S, (byte)0);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brtrue, loop);
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<Func<int, int>>();
+    }
+
+    // `unbox` of a nullable type returns the address of a temporary in the frame. A local keeps it in the loop.
+    private static Func<object, int, int> LoopWithUnboxedNullable()
+    {
+        DynamicMethod method = new("Nullable", typeof(int), new[] { typeof(object), typeof(int) }, typeof(InterpreterOsr));
+        ILGenerator il = method.GetILGenerator();
+        Label loop = il.DefineLabel();
+        il.DeclareLocal(typeof(KeyValuePair<string, int>?).MakeByRefType());
+        il.DeclareLocal(typeof(KeyValuePair<string, int>));
+        il.DeclareLocal(typeof(int));
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Unbox, typeof(KeyValuePair<string, int>?));
+        il.Emit(OpCodes.Stloc_0);
+        il.MarkLabel(loop);
+        il.Emit(OpCodes.Ldloc_0);
+        il.Emit(OpCodes.Call, typeof(KeyValuePair<string, int>?).GetMethod("GetValueOrDefault", Type.EmptyTypes));
+        il.Emit(OpCodes.Stloc_1);
+        il.Emit(OpCodes.Ldloca_S, (byte)1);
+        il.Emit(OpCodes.Ldloc_2);
+        il.Emit(OpCodes.Call, typeof(InterpreterOsr).GetMethod(nameof(AddPair), BindingFlags.NonPublic | BindingFlags.Static));
+        il.Emit(OpCodes.Stloc_2);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Starg_S, (byte)1);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brtrue, loop);
+        il.Emit(OpCodes.Ldloc_2);
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<Func<object, int, int>>();
+    }
+
+    [MethodImpl(NoInlining)]
+    private static int AddPair(ref KeyValuePair<string, int> pair, int sum)
+    {
+        if (sum % 700 == 0)
+        {
+            GC.Collect();
+        }
+        return sum + pair.Key.Length + pair.Value;
+    }
+
+    // IsKnownConstant is false in the first version and true in the optimized one. Only the branch for `true` uses the
+    // string after the start of the loop, so it is dead there in the first version.
+    private static Func<int, int> LoopWithKnownConstant()
+    {
+        DynamicMethod method = new("KnownConstant", typeof(int), new[] { typeof(int) }, typeof(InterpreterOsr).Module, skipVisibility: true);
+        MethodInfo isKnownConstant = typeof(RuntimeHelpers).GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
+            .Single(m => m.Name == "IsKnownConstant" && m.IsGenericMethodDefinition).MakeGenericMethod(typeof(int));
+        MethodInfo lengthAfterGC = typeof(InterpreterOsr).GetMethod(nameof(LengthAfterGC), BindingFlags.NonPublic | BindingFlags.Static);
+        ILGenerator il = method.GetILGenerator();
+        Label loop = il.DefineLabel();
+        Label skip = il.DefineLabel();
+        il.DeclareLocal(typeof(string));
+        il.DeclareLocal(typeof(int));
+        il.DeclareLocal(typeof(int));
+        il.Emit(OpCodes.Ldc_I4_S, (byte)'a');
+        il.Emit(OpCodes.Ldc_I4_3);
+        il.Emit(OpCodes.Newobj, typeof(string).GetConstructor(new[] { typeof(char), typeof(int) }));
+        il.Emit(OpCodes.Stloc_0);
+        il.Emit(OpCodes.Ldloc_0);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Call, lengthAfterGC);
+        il.Emit(OpCodes.Stloc_1);
+        il.MarkLabel(loop);
+        il.Emit(OpCodes.Ldstr, "");
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, lengthAfterGC);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldc_I4_5);
+        il.Emit(OpCodes.Stloc_2);
+        il.Emit(OpCodes.Ldloc_2);
+        il.Emit(OpCodes.Call, isKnownConstant);
+        il.Emit(OpCodes.Brfalse, skip);
+        il.Emit(OpCodes.Ldloc_0);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, lengthAfterGC);
+        il.Emit(OpCodes.Stloc_1);
+        il.MarkLabel(skip);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Starg_S, (byte)0);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brtrue, loop);
+        il.Emit(OpCodes.Ldloc_1);
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<Func<int, int>>();
+    }
+
+    [MethodImpl(NoInlining)]
+    private static int LengthAfterGC(string s, int i)
+    {
+        if (i % 100 == 50)
+        {
+            GC.Collect();
+        }
+        return s.Length;
+    }
+
     [Fact]
     public static void MethodsWithoutSwitch()
     {
         Assert.Equal(499500, Locked());
+        Assert.False(Monitor.IsEntered(typeof(InterpreterOsr)));
         Assert.Equal(499500, Async().Result);
+        Assert.Equal(3 * Count, ChangesThis()(new Node { Value = 3 }, Count));
+        Assert.Equal(500507, LoopWithStack()(Count));
+        Assert.Equal(3, LoopWithKnownConstant()(Count));
+        Assert.Equal(7 * Count, LoopWithUnboxedNullable()(new KeyValuePair<string, int>(new string('a', 3), 4), Count));
     }
 
     // ------------------------------------------------------------------------------------------------------------

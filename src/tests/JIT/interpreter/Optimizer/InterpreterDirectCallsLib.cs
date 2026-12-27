@@ -29,6 +29,11 @@ public struct CompiledCounter
     }
 }
 
+public struct One<T>
+{
+    public T Value;
+}
+
 public class CompiledBase
 {
     public int Field = 1;
@@ -77,8 +82,29 @@ public static class Compiled
     [MethodImpl(MethodImplOptions.NoInlining)] public static uint RetUInt(int x) => (uint)x;
     [MethodImpl(MethodImplOptions.NoInlining)] public static long RetLong(int x) => (long)x << 20;
     [MethodImpl(MethodImplOptions.NoInlining)] public static nint RetNInt(int x) => (nint)x;
+    [MethodImpl(MethodImplOptions.NoInlining)] public static int ByteToInt(byte x) => x;
     [MethodImpl(MethodImplOptions.NoInlining)] public static object RetObject(object x) => x;
     [MethodImpl(MethodImplOptions.NoInlining)] public static ref int RetRef(int[] a, int i) => ref a[i];
+
+    // Structs with one field can come back in the register of the field
+    [MethodImpl(MethodImplOptions.NoInlining)] public static One<int> RetOneInt(int x) => new() { Value = x - 7 };
+    [MethodImpl(MethodImplOptions.NoInlining)] public static One<float> RetOneFloat(int x) => new() { Value = x * 1.5f };
+    [MethodImpl(MethodImplOptions.NoInlining)] public static One<double> RetOneDouble(int x) => new() { Value = x * 1.5 };
+    [MethodImpl(MethodImplOptions.NoInlining)] public static One<object> RetOneObject(object x) => new() { Value = x };
+    [MethodImpl(MethodImplOptions.NoInlining)] public static (object, int) RetTwo(object x, int y) => (x, y);
+    [MethodImpl(MethodImplOptions.NoInlining)] public static (long, object, int) RetThree(object x, int y) => (y, x, -y);
+    [MethodImpl(MethodImplOptions.NoInlining)] public static double RetDouble(int x) => x * 0.25;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void Increment(ref int x) => x++;
+
+    // Shows how much of the native stack the callers use
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static unsafe nint StackAddress()
+    {
+        int local;
+        return (nint)(&local);
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int Throws(object o, int x)
