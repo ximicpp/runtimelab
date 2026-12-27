@@ -46,7 +46,7 @@ executable.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `DOTNET_InterpTieredCompilation` | 0 | 0: off. 1: compile hot methods again on a background thread. 2: compile them on the thread that runs them, for tests and for runtimes without threads. |
+| `DOTNET_InterpTieredCompilation` | 0, or 1 without the original compiler | 0: off. 1: compile hot methods again on a background thread. 2: compile them on the thread that runs them, for tests and for runtimes without threads. |
 | `DOTNET_InterpTieringThreshold` | 1000 (`3E8`) | How hot a method has to be. A call counts 32, a loop iteration counts 1. |
 | `DOTNET_InterpTieringExcludeAssemblies` | none | Simple names of assemblies, separated by semicolons or white space. Case does not matter. Their methods are not optimized. |
 | `DOTNET_InterpLookahead` | 0 | 0: off. Otherwise the maximum number of background threads that compile methods before their first call, see [Lookahead](#lookahead). It does not depend on the other settings. |
@@ -520,8 +520,10 @@ as large are optimized without the phases that need SSA and the ones for loops, 
 With `DOTNET_InterpOneCompiler=2` both the initial compilation and any later optimization use RyuJIT. The build option
 `FEATURE_JIT_AS_INTERP_BACKEND` leaves out the original compiler and makes this policy unconditional. The runtime stops
 if the interpreter is enabled and the required optimizer cannot be loaded. If the optimizer cannot handle a selected method
-with MinOpts, the runtime prints its name and the reason and terminates the process, even with `DOTNET_InterpReportFallbacks=0`.
-This includes `varargs` and methods excluded by a checked JIT filter. Invalid IL still has its normal exception semantics.
+with MinOpts, a call of this method throws an `InvalidProgramException`. This includes `varargs`, methods with enter/leave
+hooks of a profiler, and methods excluded by a checked JIT filter. `DOTNET_InterpReportFallbacks=1` prints the method and the
+reason, and `2` also terminates the process. If the framework is interpreted as well, a profiler can't use such hooks at all,
+with either compiler: the constructor of the exception is refused too, and the runtime ends at the first call.
 
 A method can be too complex for the optimized compilation only, for example because inlining and struct promotion need more
 local variables. This is not an error. A method that already has bytecode keeps it, and a method that is compiled for the first
@@ -581,11 +583,15 @@ longer needs [other names](#static-linking) for them. `FEATURE_INTERPRETER_DIREC
 
 ### No fallback
 
-`CORJIT_SKIPPED` is an error in this build. The runtime stops with the name of the method and the reason. A method that belongs
-to the interpreter must not fall back to the native JIT either, because that would hide the gap on platforms that have one.
+`CORJIT_SKIPPED` is an error in this build, and a call of the method throws an `InvalidProgramException`, see
+[Strict mode](#strict-mode). A method that belongs to the interpreter must not fall back to the native JIT either, because that
+would hide the gap on platforms that have one.
 
-The reasons are the list of work. At the beginning, the runtime may not even start, so the first milestone is a program that
-prints a line with `DOTNET_InterpMode=3`.
+RyuJIT rejects some IL that the original compiler accepts, for example a small integer that is passed as a `native int` without a
+conversion. Such a method fails with the native JIT as well.
+
+Interpreter tiering is on by default in this build, because it needs no second compiler and optimizing every method before its
+first call would be slow.
 
 ### What is missing
 
@@ -655,7 +661,8 @@ For a statically linked runtime without `FEATURE_DYNAMIC_CODE_COMPILED`, the ori
 included by default. On x64 and arm64, `/p:FeatureStaticInterpreterOptimizer=true`
 (`FEATURE_STATIC_INTERPRETER_OPTIMIZER` in CMake) also links the optimizer. In a single-compiler build without
 dynamic code, CMake defaults this option to on. It must remain enabled because the optimizer is the only backend.
-Every method that needs compilation is selected for interpretation.
+Every method that needs compilation is selected for interpretation. For Apple mobile platforms, such a build compiles the
+optimizer for size by default (`FEATURE_SMALL_STATIC_INTERPRETER_OPTIMIZER`).
 
 The following observations are from the earlier static build with both compilers.
 
