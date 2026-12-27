@@ -261,6 +261,13 @@ to the optimizer with `CORINFO_FLG_COMPILED` (`MethodDesc::IsExpectedToRunMachin
 has called the method before. Otherwise it looks for the method in the ReadyToRun images. Such code can still be rejected later,
 for example because the processor lacks an instruction set. Then the callee is interpreted and only not inlined as often.
 
+A callee with machine code is only inlined up to 40 bytes of IL (`Compiler::impIsCompiledCalleeTooLarge`). A
+[direct call](#calls) takes about as long as three simple statements, whether the code was used recently or not. Calls that need a
+call stub are slower, so the limit is 64 bytes for them. Instance methods of structs don't have this limit: if they are inlined, the
+fields of the struct can be independent locals. Without this exception, loops over a `List<T>` took 20 % longer. A callee with a
+loop is never inlined, because the call is faster even if the loop runs only once. None of this applies to methods with
+`AggressiveInlining`.
+
 A callee with machine code is not inlined if it calls one of the [hardware-dependent members](#hardware-dependent-members). The
 machine code contains the instructions of the hardware, but the inlined copy would call each of these members. Rotating a vector by
 a quaternion took more than ten times as long with inlining.
@@ -536,6 +543,20 @@ A pair does not poll for a suspension between its instructions. If the second on
 The pairs only exist where each instruction runs in a function of its own (`INTERP_USE_HANDLER_FUNCTIONS`). Otherwise, one function has
 all handlers, and each of them ends with a jump to any other. With 800 more handlers, that function would take far too long to compile,
 for example with clang 18.
+
+### The last result in a register
+
+An instruction often uses the result of the one before. The value has just been written to its slot, and the processor needs a few
+cycles until it can be read again, which is longer than the work of most instructions. So a handler passes its result to the next
+one in a register too: `x1` for integers and pointers, `d0` for floating-point numbers.
+
+`interpregisterforms.def` lists the instructions that leave their result there, and second opcodes for instructions that can take an
+operand from there. `CombineInstructions` uses such an opcode if the instruction before has written the operand and nothing can jump
+in between. As for the pairs, only the opcode changes. The result is always in its slot as well, so the ordinary opcode does the same
+work, and the debugger can put it back at any time.
+
+The registers are undefined after all other handlers, for example calls, and after a poll. A Checked build fills them with a pattern
+then, and compares the register with the slot at each use.
 
 Instructions that only access locals and memory are defined once, in `interpinstructionbodies.inl`. `interpexecinstructions.h` makes a
 class of each of them, and their own handlers and those of the pairs are generated from these classes. The compiler checks that the

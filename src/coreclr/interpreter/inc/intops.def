@@ -683,6 +683,12 @@ OPDEF(INTOP_J_THROW_EXACT, "j.throw.exact", 2, 0, 1, InterpOpNoArgs)
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
 
+// Instructions that take an operand from a register, see interpregisterforms.def
+#define INTERP_REGISTER_FORM(length, name, operand, type) \
+    OPDEF(INTOP_R_ ## name ## _ ## operand, #name ".r" #operand, length, 0, 0, InterpOpNoArgs)
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM
+
 // All instructions after this point are IROPS, instructions that are not emitted/executed
 OPDEF(INTOP_NOP, "nop", 1, 0, 0, InterpOpNoArgs)
 OPDEF(INTOP_DEF, "def", 2, 1, 0, InterpOpNoArgs)

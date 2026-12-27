@@ -164,6 +164,37 @@ public static class Compiled
         return x + 1;
     }
 
+    // More than 40 bytes of IL. The constant argument would make it worth inlining, if it had no machine code.
+    public static string Large(int x, int kind)
+    {
+        if (kind == 0)
+        {
+            x = x * 3 + 1;
+        }
+        else if (kind == 1)
+        {
+            x = x * 5 + 2;
+        }
+        else if (kind == 2)
+        {
+            x = x * 7 + 3;
+        }
+        string name = CallerName();
+        s_calls += x; // not a tail call
+        return name;
+    }
+
+    // 16 bytes of IL. Without the loop, methods of this size are always inlined.
+    public static string Loop(int x)
+    {
+        string name;
+        do
+        {
+            name = CallerName();
+        } while ((x >>= 1) != 0);
+        return name;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)] public static int Once0(int x) => x + 10;
     [MethodImpl(MethodImplOptions.NoInlining)] public static int Once1(int x) => x + 20;
 }

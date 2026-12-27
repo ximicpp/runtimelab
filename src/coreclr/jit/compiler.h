@@ -5998,6 +5998,10 @@ private:
                         bool                  forceInline,
                         InlineResult*         inlineResult);
 
+#ifdef TARGET_INTERP
+    bool impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method, unsigned methAttr, CORINFO_METHOD_INFO* methInfo);
+#endif // TARGET_INTERP
+
     void impCheckCanInline(GenTreeCall*           call,
                            uint8_t                candidateIndex,
                            CORINFO_METHOD_HANDLE  fncHandle,

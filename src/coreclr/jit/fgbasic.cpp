@@ -1794,6 +1794,18 @@ void Compiler::fgFindJumpTargets(const BYTE* codeAddr, IL_OFFSET codeSize, Fixed
                 if (makeInlineObservations && (jmpDist < 0))
                 {
                     compInlineResult->Note(InlineObservation::CALLEE_BACKWARD_JUMP);
+
+#ifdef TARGET_INTERP
+                    // The machine code of a loop is faster than its bytecode, even if the loop runs only once. See
+                    // impIsCompiledCalleeTooLarge.
+                    if (isInlining && (JitConfig.JitInterpInlineCompiledMax() >= 0) &&
+                        ((impInlineInfo->inlineCandidateInfo->methAttr &
+                          (CORINFO_FLG_COMPILED | CORINFO_FLG_FORCEINLINE)) == CORINFO_FLG_COMPILED))
+                    {
+                        compInlineResult->NoteFatal(InlineObservation::CALLSITE_NOT_PROFITABLE_INLINE);
+                        return;
+                    }
+#endif // TARGET_INTERP
                 }
 
                 // Mark the jump target

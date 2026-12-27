@@ -363,7 +363,6 @@ class InterpCodeGen
     void    EmitCall(GenTreeCall* call, int32_t dst);
     bool    TryEmitHelper(GenTreeCall* call, int32_t dst);
     bool    TryEmitDirectCall(GenTreeCall* call, int32_t dst);
-    static const int MaxHelperArgs = 5; // see INTOP_J_HELPER_5
     void    EmitHelperCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const int32_t* args, int count);
     void    EmitArg(int32_t dst, CallArg& arg);
     void    CheckFrameSize(int32_t size);
@@ -386,12 +385,15 @@ class InterpCodeGen
     void     CombineInstructions();
     void     BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize);
     void     BuildEHInfo();
+    InterpOpcode SelectRegisterForm(int32_t previous, int32_t start);
     void BuildAsyncInfo(InterpByteCodeStart* start, InterpAsyncSuspendData* data, uint8_t* dataExec, void** dataItems);
     void AddILMapping(IPmappingDscKind kind, const DebugInfo& di);
     void BuildILMappings();
     void BuildGCInfo(uint32_t codeSizeBytes);
 
 public:
+    static const int MaxHelperArgs = 5; // see INTOP_J_HELPER_5
+
     InterpCodeGen(Compiler* compiler);
     void CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize);
 };

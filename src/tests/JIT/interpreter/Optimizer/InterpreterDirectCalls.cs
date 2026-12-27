@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -313,6 +314,73 @@ public unsafe class InterpreterDirectCalls
         Assert.Same(last, counter.Last);
 
         Assert.Equal(nameof(CheckMethods), Compiled.CallerName());
+    }
+
+    // Methods with machine code are only inlined if they are small and have no loop, because the inlined copy is interpreted.
+    // The two tests for this need the settings of the project: with InterpMode, the callee can be interpreted, too. If the
+    // caller is optimized on its first call, the optimizer doesn't know about the machine code yet.
+    private static bool KnowsMachineCode =>
+        IsInterpreted() &&
+        string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_InterpMode")) &&
+        Environment.GetEnvironmentVariable("DOTNET_InterpTieringThreshold") is not ("1" or "20");
+
+    [Fact]
+    public static void LargeCallees()
+    {
+        if (KnowsMachineCode)
+        {
+            Repeat(i => Assert.Equal("Large", CallLarge(i)));
+        }
+    }
+
+    [Fact]
+    public static void CalleesWithLoops()
+    {
+        if (KnowsMachineCode)
+        {
+            Repeat(i => Assert.Equal("Loop", CallLoop(i)));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallLarge(int i) => Compiled.Large(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallLoop(int i) => Compiled.Loop(i & 3);
+
+    // The limit for the size is just large enough for this method, which does little more than call another one
+    [Fact]
+    public static void DictionaryLookup()
+    {
+        var comparer = new CallersComparer();
+        var dictionary = new Dictionary<string, object>(comparer) { ["key"] = comparer };
+        Repeat(i => Assert.True(LookUp(dictionary, "key")));
+        if (KnowsMachineCode && Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") == "2")
+        {
+            comparer.Callers = "";
+            LookUp(dictionary, "key");
+            Assert.Contains(nameof(LookUp), comparer.Callers);
+            Assert.DoesNotContain("TryGetValue", comparer.Callers);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool LookUp(Dictionary<string, object> dictionary, string key) => dictionary.TryGetValue(key, out _);
+
+    private sealed class CallersComparer : IEqualityComparer<string>
+    {
+        public string Callers;
+
+        public bool Equals(string x, string y) => x == y;
+
+        public int GetHashCode(string key)
+        {
+            if (Callers != null)
+            {
+                Callers = new StackTrace().ToString();
+            }
+            return key.Length;
+        }
     }
 
     [Fact]

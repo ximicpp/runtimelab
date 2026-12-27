@@ -11331,6 +11331,13 @@ void Compiler::impCheckCanInline(GenTreeCall*           call,
 #ifdef TARGET_INTERP
         inlineResult->NoteBool(InlineObservation::CALLEE_HAS_COMPILED_CODE,
                                (pParam->methAttr & CORINFO_FLG_COMPILED) != 0);
+
+        if (!forceInline && ((pParam->methAttr & CORINFO_FLG_COMPILED) != 0) &&
+            compiler->impIsCompiledCalleeTooLarge(ftn, pParam->methAttr, &methInfo))
+        {
+            inlineResult->NoteFatal(InlineObservation::CALLSITE_NOT_PROFITABLE_INLINE);
+            return;
+        }
 #endif // TARGET_INTERP
 
         compiler->impCanInlineIL(ftn, &methInfo, forceInline, inlineResult);
