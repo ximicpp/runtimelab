@@ -3419,6 +3419,12 @@ int32_t InterpCodeGen::DestFor(int32_t index)
         }
         info.tempKind = (int16_t)(TK_Count + temp);
         info.loc      = m_structTemps[temp].offset;
+        if (info.user < 0)
+        {
+            // Unused value
+            m_toRelease.push_back(EncodeRelease(TK_Count, temp));
+            info.tempKind = -1;
+        }
         return info.loc;
     }
 
