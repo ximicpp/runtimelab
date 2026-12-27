@@ -1051,7 +1051,13 @@ PCODE MethodDesc::JitCompileCodeLockedEventWrapper(PrepareCodeConfig* pConfig, J
 // thread has found precompiled code while this thread compiled the method.
 bool MethodDesc::SetInterpreterCodeFromEntryPoint(PCODE entryPoint)
 {
-    STANDARD_VM_CONTRACT;
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
 
 #ifndef FEATURE_PORTABLE_ENTRYPOINTS
     if (GetInterpreterCodeFromEntryPointIfPresent(entryPoint) == entryPoint)

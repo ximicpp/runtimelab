@@ -670,8 +670,8 @@ InterpByteCodeStart* InterpreterLookahead::PublishCode(MethodDesc* pMD)
 {
     CONTRACTL
     {
-        THROWS;
-        GC_TRIGGERS;
+        NOTHROW;
+        GC_NOTRIGGER;
         MODE_COOPERATIVE;
     }
     CONTRACTL_END;
@@ -686,8 +686,18 @@ InterpByteCodeStart* InterpreterLookahead::PublishCode(MethodDesc* pMD)
     {
         return NULL; // it was not compiled, or not by the interpreter
     }
+
+    if (pMD->IsVersionable())
     {
-        GCX_PREEMP();
+        // If a profiler has rewritten the method, calls have to go through the entry point, which has the new code
+        CodeVersionManager::LockHolder codeVersioningLockHolder;
+        if (pMD->GetCodeVersionManager()->GetActiveILCodeVersion(pMD).IsDefaultVersion())
+        {
+            pMD->SetInterpreterCodeFromEntryPoint(pCode);
+        }
+    }
+    else
+    {
         pMD->SetInterpreterCodeFromEntryPoint(pCode);
     }
     return pMD->GetInterpreterCode();
