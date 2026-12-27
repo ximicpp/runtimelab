@@ -629,7 +629,7 @@ public:
         ICorDebugInfo::AsyncContinuationVarInfo* vars,
         uint32_t                              numVars) CORINFO_OVERRIDE_FINAL;
 
-    void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
+    void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE;
 
     CORINFO_VIRTUAL void WriteCode(EECodeGenManager * jitMgr) CORINFO_PURE;
 
@@ -1032,6 +1032,8 @@ public:
     CORINFO_VIRTUAL void getCallInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CORINFO_RESOLVED_TOKEN* pConstrainedResolvedToken, CORINFO_METHOD_HANDLE callerHandle, CORINFO_CALLINFO_FLAGS flags, CORINFO_CALL_INFO* pResult) CORINFO_OVERRIDE_FINAL;
 
     CORINFO_VIRTUAL uint32_t getMethodAttribs(CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE_FINAL;
+
+    void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
 
 private:
     uint32_t GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn);

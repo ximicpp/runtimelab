@@ -95,6 +95,9 @@ extern void DECLSPEC_NORETURN implLimitation();
 extern void DECLSPEC_NORETURN implReadyToRunUnsupported();
 extern void DECLSPEC_NORETURN NOMEM();
 extern void DECLSPEC_NORETURN fatal(int errCode);
+#ifdef TARGET_INTERP
+extern void DECLSPEC_NORETURN interpSkipMethod(Compiler* comp, const char* reason);
+#endif
 
 extern void DECLSPEC_NORETURN noWayAssertBody();
 extern void DECLSPEC_NORETURN noWayAssertBody(const char* cond, const char* file, unsigned line);

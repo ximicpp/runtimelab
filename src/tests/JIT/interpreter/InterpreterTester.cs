@@ -30,4 +30,38 @@ public class InterpreterTester
         if (status.ExitCode != 100)
             throw new Exception("Interpreted App failed execution");
     }
+
+    [Fact]
+    public static void ReportOnlyInterpretedMethods()
+    {
+        string root = Environment.GetEnvironmentVariable("CORE_ROOT");
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled ||
+            Directory.GetFiles(root, "*clrjit_universal_interp_*").Length == 0)
+        {
+            Console.WriteLine("This test requires a native JIT and the interpreter optimizer.");
+            return;
+        }
+
+        // BoxedSubtraction has NoOptimization. Only an interpreted call should be reported.
+        string app = Path.Combine(Path.GetDirectoryName(typeof(InterpreterTester).Assembly.Location), "Interpreter.dll");
+        foreach (bool selected in new[] { false, true })
+        {
+            ProcessStartInfo info = new(Path.Combine(root, "corerun"), [app]);
+            info.InheritedHandles = [];
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            info.Environment["DOTNET_TieredCompilation"] = "0";
+            info.Environment["DOTNET_InterpMode"] = "0";
+            info.Environment["DOTNET_Interpreter"] = selected ? "InterpreterTest:BoxedSubtraction" : "UnmatchedClass";
+            info.Environment["DOTNET_InterpTieredCompilation"] = "2";
+            info.Environment["DOTNET_InterpReportFallbacks"] = "1";
+
+            ProcessTextOutput result = Process.RunAndCaptureText(info);
+            Assert.Equal(100, result.ExitStatus.ExitCode);
+            Assert.Contains("TestBoxing", result.StandardOutput);
+            string output = result.StandardOutput + result.StandardError;
+            bool reported = output.Split('\n').Any(line => line.Contains("Interpreter fallback:") && line.Contains("::BoxedSubtraction("));
+            Assert.Equal(selected, reported);
+        }
+    }
 }

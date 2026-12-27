@@ -7,8 +7,10 @@
 
 #include "interpexec.h"
 #include "interptiering.h"
+#include <minipal/log.h>
 
 InterpreterTieringManager::Mode InterpreterTieringManager::s_mode = Mode::Disabled;
+DWORD InterpreterTieringManager::s_reportFallbacks = 0;
 AssemblyNamesList* InterpreterTieringManager::s_pExcludedAssemblies = NULL;
 CrstStatic InterpreterTieringManager::s_lock;
 CLREventStatic InterpreterTieringManager::s_workAvailableEvent;
@@ -85,6 +87,8 @@ void InterpreterTieringManager::StaticInitialize()
             break;
     }
 
+    s_reportFallbacks = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpReportFallbacks);
+
     NewArrayHolder<WCHAR> wszExcludedAssemblies;
     IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpTieringExcludeAssemblies, &wszExcludedAssemblies));
     if ((wszExcludedAssemblies != NULL) && (wszExcludedAssemblies[0] != W('\0')))
@@ -96,30 +100,57 @@ void InterpreterTieringManager::StaticInitialize()
     s_workAvailableEvent.CreateAutoEvent(false);
 }
 
-bool InterpreterTieringManager::IsEligible(NativeCodeVersion codeVersion)
+const char* InterpreterTieringManager::GetIneligibleReason(NativeCodeVersion codeVersion)
 {
     STANDARD_VM_CONTRACT;
 
-    if (s_mode == Mode::Disabled)
-    {
-        return false;
-    }
-
     MethodDesc* pMD = codeVersion.GetMethodDesc();
-    return
-        // Dynamic methods and IL stubs are often short-lived, and their resolvers keep track of one code block only
-        !pMD->IsNoMetadata() &&
-        pMD->IsIL() &&
-
-        // Methods that a profiler has rewritten keep the bytecode of the interpreter's compiler
-        codeVersion.IsDefaultVersion() &&
-
-        !pMD->IsJitOptimizationDisabled() &&
-        !IsExcluded(pMD) &&
+    if (pMD->IsNoMetadata())
+    {
+        // They are often short-lived, and their resolvers keep track of one code block only
+        return pMD->IsILStub() ? "IL stub" : "dynamic method";
+    }
+    if (!pMD->IsIL())
+    {
+        return "no IL";
+    }
+    if (!codeVersion.IsDefaultVersion())
+    {
+        return "rewritten by a profiler";
+    }
+    if (pMD->IsJitOptimizationDisabled())
+    {
+        return "optimization disabled";
+    }
+    if (IsExcluded(pMD))
+    {
+        return "excluded assembly";
+    }
 #ifdef FEATURE_METADATA_UPDATER
-        !pMD->GetModule()->IsEditAndContinueEnabled() &&
+    if (pMD->GetModule()->IsEditAndContinueEnabled())
+    {
+        return "Edit and Continue";
+    }
 #endif
-        !CORProfilerDisableTieredCompilation();
+    if (CORProfilerDisableTieredCompilation())
+    {
+        return "tiering disabled by a profiler";
+    }
+    return NULL;
+}
+
+void InterpreterTieringManager::ReportFallbackWorker(MethodDesc* pMD, const char* reason)
+{
+    STANDARD_VM_CONTRACT;
+
+    SString name;
+    pMD->GetFullMethodInfo(name);
+    minipal_log_print_info("Interpreter fallback: %s: %s\n", reason, name.GetUTF8());
+    if (s_reportFallbacks == 2)
+    {
+        minipal_log_flush_info();
+        EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("The optimizing compiler of the interpreter does not compile a method"));
+    }
 }
 
 bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod)
@@ -362,6 +393,7 @@ void InterpreterTieringManager::Optimize(MethodDesc* pMD)
     }
 #endif
 
+    HRESULT hr = S_OK;
     EX_TRY
     {
         InterpreterTier1CodeConfig config(pMD);
@@ -370,9 +402,23 @@ void InterpreterTieringManager::Optimize(MethodDesc* pMD)
     EX_CATCH
     {
         // The method keeps the bytecode that it has
-        STRESS_LOG2(LF_TIEREDCOMPILATION, LL_WARNING, "InterpreterTieringManager: optimizing %pM failed, hr=0x%x\n", pMD, GET_EXCEPTION()->GetHR());
+        hr = GET_EXCEPTION()->GetHR();
+        STRESS_LOG2(LF_TIEREDCOMPILATION, LL_WARNING, "InterpreterTieringManager: optimizing %pM failed, hr=0x%x\n", pMD, hr);
     }
     EX_END_CATCH
+
+    if (FAILED(hr))
+    {
+        EX_TRY
+        {
+            ReportFallback(pMD, "exception");
+        }
+        EX_CATCH
+        {
+            // Out of memory
+        }
+        EX_END_CATCH
+    }
 }
 
 #endif // FEATURE_INTERPRETER && !DACCESS_COMPILE
