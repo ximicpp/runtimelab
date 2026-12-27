@@ -5267,7 +5267,7 @@ static void InitializeOpcodeSlots()
     for (int i = 0; i < INTOP_LAST; i++)
     {
         size_t position = (const char*)handlers[i] - first;
-        // The limit is 1 MB. All handlers together take at most about 150 KB and are in one section.
+        // The limit is 1 MB. With optimizations, all handlers together take 100 to 200 KB, and they are in one section.
         if (position >= ((size_t)1 << (32 - INTERP_OPCODE_BITS)))
         {
             EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("The handlers of the interpreter are too far apart\n"));
