@@ -483,7 +483,21 @@ int32_t InterpCodeGen::LocalOffset(GenTreeLclVarCommon* node)
 // Fields that live inside a struct do not have a slot of their own, so small stores must not touch the rest.
 bool InterpCodeGen::IsSmallInPlace(LclVarDsc* varDsc)
 {
-    return varTypeIsSmall(varDsc) && varDsc->lvIsStructField;
+    return varTypeIsSmall(varDsc) && varDsc->lvIsStructField && !IsSmallRegister(varDsc);
+}
+
+// Is this a small field of a promoted struct that native code would keep in a register? Then it can have all 32 bits
+// here too: the JIT adds a cast to each read that needs one.
+bool InterpCodeGen::IsSmallRegister(LclVarDsc* varDsc)
+{
+    return varTypeIsSmall(varDsc) && varDsc->lvIsStructField && varDsc->lvTracked && !varDsc->lvDoNotEnregister &&
+           !varDsc->IsAddressExposed() && !IsInParent(varDsc) INDEBUG(&&(JitConfig.JitInterpSmallFields() != 0));
+}
+
+// Does a read of the local have to extend the value?
+bool InterpCodeGen::IsExtendedOnLoad(LclVarDsc* varDsc)
+{
+    return varDsc->lvNormalizeOnLoad() && !IsSmallRegister(varDsc);
 }
 
 // Does the local live inside of the struct that it is a field of, instead of in slots of its own?
@@ -1232,8 +1246,7 @@ void InterpCodeGen::AnalyzeBlock(BasicBlock* block)
                 case GT_LCL_FLD:
                 {
                     LclVarDsc* varDsc  = m_compiler->lvaGetDesc(node->AsLclVarCommon());
-                    bool       isSmall = varTypeIsSmall(node) &&
-                                   (node->OperIs(GT_LCL_FLD) || IsSmallInPlace(varDsc) || varDsc->lvNormalizeOnLoad());
+                    bool       isSmall = varTypeIsSmall(node) && (node->OperIs(GT_LCL_FLD) || IsExtendedOnLoad(varDsc));
                     if (!isSmall && CanMoveLocalRead(i, root, node->AsLclVarCommon()))
                     {
                         Contain(info, root);
@@ -3455,7 +3468,7 @@ void InterpCodeGen::EmitValue(GenTree* node, int32_t dst)
         {
             LclVarDsc* varDsc = m_compiler->lvaGetDesc(node->AsLclVar());
             var_types  type   = node->TypeGet();
-            if (varTypeIsSmall(type) && !IsSmallInPlace(varDsc) && !varDsc->lvNormalizeOnLoad())
+            if (varTypeIsSmall(type) && !IsExtendedOnLoad(varDsc))
             {
                 type = TYP_INT;
             }

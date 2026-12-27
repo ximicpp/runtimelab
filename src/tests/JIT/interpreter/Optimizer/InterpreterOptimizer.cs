@@ -4990,6 +4990,21 @@ public unsafe class InterpreterOptimizer
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BigInt32InTry(byte[] b, int p)
+    {
+        int value = -1;
+        try
+        {
+            value = (b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3];
+        }
+        catch (IndexOutOfRangeException)
+        {
+            value--;
+        }
+        return value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static int StoreByte(int p) =>
         (s_bytes[p] << 24) | (s_bytes[p + 1] << 16) | ((s_bytes[p + 3] = 7) << 8) | s_bytes[p + 3];
 
@@ -5041,6 +5056,7 @@ public unsafe class InterpreterOptimizer
             Assert.Equal((expected & ~0xFFFF) | (b[p + 3] << 8) | b[p + 2], WrongOrder(b, p));
             Assert.Equal((expected & ~0xFF00) | (other[p + 2] << 8), WrongArray(b, other, p));
             Assert.Equal((expected & ~0xFF00) | (b[5] << 8), WrongIndex(b, p, 3));
+            Assert.Equal(expected, BigInt32InTry(b, p));
             Assert.Equal(expected, StoreIndex(b, p));
             Assert.Equal((s_bytes[p] << 24) | (s_bytes[p + 1] << 16) | 0x707, StoreByte(p));
             fixed (byte* pointer = b)
@@ -5063,6 +5079,7 @@ public unsafe class InterpreterOptimizer
             Assert.Throws<IndexOutOfRangeException>(() => LittleUInt32(b, p));
             Assert.Throws<IndexOutOfRangeException>(() => BigInt64(b, p));
             Assert.Throws<IndexOutOfRangeException>(() => new ByteReader(b, p).ReadInt32());
+            Assert.Equal(-2, BigInt32InTry(b, p));
             int first = p;
             while ((uint)first < (uint)b.Length)
             {
@@ -5071,6 +5088,110 @@ public unsafe class InterpreterOptimizer
             Assert.Equal(first, StoreIndex(b, p));
         }
         Assert.Throws<NullReferenceException>(() => BigInt32(null, 0));
+    }
+
+    private enum SmallKind : byte
+    {
+        None,
+        First,
+        Last = 200,
+    }
+
+    private struct PackedFields
+    {
+        public SmallKind Kind;
+        public sbyte Signed;
+        public short Id;
+        public bool Flag;
+        public string Name;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PackedFields ReadPackedFields(byte[] b, int p)
+    {
+        PackedFields fields = default;
+        fields.Kind = (SmallKind)b[p];
+        if (fields.Kind != SmallKind.None)
+        {
+            fields.Signed = (sbyte)b[p + 1];
+            fields.Id = (short)((b[p + 2] << 8) | b[p + 3]);
+        }
+        fields.Flag = fields.Signed < 0;
+        return fields;
+    }
+
+    // The fields are separate locals. The stored values have more bits than the fields.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ChangePackedFields(int value, int count)
+    {
+        PackedFields fields = default;
+        fields.Kind = (SmallKind)value;
+        fields.Signed = (sbyte)(value >> 3);
+        fields.Id = (short)(value * 5);
+        PackedFields copy = fields;
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            fields.Kind += 3;
+            fields.Signed -= (sbyte)i;
+            fields.Id = (short)(fields.Id << 1);
+            fields.Flag ^= fields.Id > copy.Id;
+            try
+            {
+                sum += fields.Flag ? (int)fields.Kind : fields.Signed;
+                if (fields.Id == 0)
+                {
+                    copy = fields;
+                }
+            }
+            finally
+            {
+                sum += copy.Id;
+            }
+        }
+        return (sum * 31) + (int)fields.Kind + (fields.Signed * 1000) + (fields.Id * 7) + (int)copy.Kind + copy.Signed;
+    }
+
+    private static int ChangePackedFieldsExpected(int value, int count)
+    {
+        int kind = value & 0xFF;
+        int signed = ((value >> 3) << 24) >> 24;
+        int id = ((value * 5) << 16) >> 16;
+        bool flag = false;
+        (int kindCopy, int signedCopy, int idCopy) = (kind, signed, id);
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            kind = (kind + 3) & 0xFF;
+            signed = ((signed - ((i << 24) >> 24)) << 24) >> 24;
+            id = (id << 17) >> 16;
+            flag ^= id > idCopy;
+            sum += flag ? kind : signed;
+            if (id == 0)
+            {
+                (kindCopy, signedCopy, idCopy) = (kind, signed, id);
+            }
+            sum += idCopy;
+        }
+        return (sum * 31) + kind + (signed * 1000) + (id * 7) + kindCopy + signedCopy;
+    }
+
+    [Fact]
+    public static void SmallStructFields()
+    {
+        byte[] b = { 0, 0x81, 0xFF, 0x7F, 200, 0x80, 0x80, 1, 1 };
+        for (int i = 0; i < WarmUp; i++)
+        {
+            PackedFields fields = ReadPackedFields(b, i % 5);
+            bool isEmpty = (i % 5) == 0;
+            Assert.Equal((int)b[i % 5], (int)fields.Kind);
+            Assert.Equal(isEmpty ? 0 : ((b[(i % 5) + 1] << 24) >> 24), (int)fields.Signed);
+            Assert.Equal(isEmpty ? 0 : (((b[(i % 5) + 2] << 24) >> 16) | b[(i % 5) + 3]), (int)fields.Id);
+            Assert.Equal(!isEmpty && (b[(i % 5) + 1] > 127), fields.Flag);
+
+            int value = (i * 0x1234567) - 99;
+            Assert.Equal(ChangePackedFieldsExpected(value, i % 40), ChangePackedFields(value, i % 40));
+        }
     }
 
     private struct OneUInt16

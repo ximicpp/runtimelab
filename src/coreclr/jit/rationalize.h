@@ -84,6 +84,9 @@ private:
     Compiler::fgWalkResult RewriteNode(GenTree** useEdge, Compiler::GenTreeStack& parents);
 
 private:
+#ifdef TARGET_INTERP
+    bool IsRedundantSmallCast(GenTreeCast* cast);
+#endif // TARGET_INTERP
     bool ShouldRecordParameterUse(unsigned lclNum);
     void RecordParameterUse(GenTree* node, unsigned lclNum, ParameterUseKind kind);
     void ForgetParameterUses(const LIR::ReadOnlyRange& range);

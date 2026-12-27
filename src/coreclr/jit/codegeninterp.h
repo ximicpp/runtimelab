@@ -320,6 +320,8 @@ class InterpCodeGen
     void      EmitConstant(int32_t dst, int64_t value, bool is8);
     int32_t   LocalOffset(GenTreeLclVarCommon* node);
     bool      IsSmallInPlace(LclVarDsc* varDsc);
+    bool      IsSmallRegister(LclVarDsc* varDsc);
+    bool      IsExtendedOnLoad(LclVarDsc* varDsc);
     bool      IsInParent(LclVarDsc* varDsc);
     int32_t   OsrSlot(unsigned lclNum);
     bool      StaysInOsrSlot(unsigned lclNum);

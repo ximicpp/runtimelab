@@ -414,6 +414,16 @@ such as `(b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]` by one lo
 - Volatile loads are not combined, and nothing that other code can see may happen between the loads.
 - All loads have to be in one expression. A reader that moves its position after each byte is not improved.
 
+### Small integers
+
+The slot of a local has room for all 32 bits of a small integer. When RyuJIT splits a struct into separate locals, it treats their
+small fields like registers: a stored value can have any upper bits, and the reads that need an extended value have a cast. So a
+field with a slot of its own is stored and read as an `int32`. Fields that stay inside of the struct are stored with the size of
+the field.
+
+RyuJIT leaves some casts of small loads in the code, for example if a range check is between the cast and the load, because native
+targets load and extend with one instruction. `Rationalizer::IsRedundantSmallCast` finds them, and they are removed for this target.
+
 ### Hardware-dependent members
 
 A result must not change when a method is optimized. Tier 0 calls members such as `Vector128.IsHardwareAccelerated`,

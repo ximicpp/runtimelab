@@ -146,8 +146,10 @@ private:
             {
                 return false;
             }
-            // A handler can see the store if one of the loads throws.
-            if (m_block->HasPotentialEHSuccs(m_compiler) && (!lcl->lvTracked || lcl->IsLiveInOutOfHandler()))
+            // A handler can see the store if one of the loads throws. Common subexpressions are never used in handlers,
+            // and they are not tracked yet.
+            if (m_block->HasPotentialEHSuccs(m_compiler) && !lcl->lvIsCSE &&
+                (!lcl->lvTracked || lcl->IsLiveInOutOfHandler()))
             {
                 return false;
             }
