@@ -2826,8 +2826,14 @@ void Compiler::compInitOptions(JitFlags* jitFlags)
 #ifdef PROFILING_SUPPORTED
     opts.compNoPInvokeInlineCB = jitFlags->IsSet(JitFlags::JIT_FLAG_PROF_NO_PINVOKE_INLINE);
 
+#ifdef TARGET_INTERP
+    const bool profilerHooks = false; // compCompileHelper refuses the method
+#else
+    const bool profilerHooks = jitFlags->IsSet(JitFlags::JIT_FLAG_PROF_ENTERLEAVE);
+#endif
+
     // Cache the profiler handle
-    if (jitFlags->IsSet(JitFlags::JIT_FLAG_PROF_ENTERLEAVE))
+    if (profilerHooks)
     {
         bool hookNeeded;
         bool indirected;
@@ -6862,6 +6868,12 @@ int Compiler::compCompileHelper(CORINFO_MODULE_HANDLE classPtr,
         if (skipMethod())
         {
             interpSkipMethod(this, "excluded by the JIT method filter");
+        }
+#endif
+#ifdef PROFILING_SUPPORTED
+        if (opts.jitFlags->IsSet(JitFlags::JIT_FLAG_PROF_ENTERLEAVE))
+        {
+            interpSkipMethod(this, "profiler enter/leave hooks");
         }
 #endif
     }
