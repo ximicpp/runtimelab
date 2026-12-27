@@ -9,8 +9,10 @@ using Xunit;
 
 public class ReversePInvoke
 {
-    [Fact]
-    public static void ExceptionStopsAtUnmanagedCaller()
+    [Theory]
+    [InlineData("100")] // optimizes Throw after a few calls, while its caller is still in tier 0
+    [InlineData("1")]   // optimizes each method at its first call
+    public static void ExceptionStopsAtUnmanagedCaller(string threshold)
     {
         string root = Environment.GetEnvironmentVariable("CORE_ROOT");
         if (RuntimeFeature.IsDynamicCodeCompiled && Directory.GetFiles(root, "*clrjit_universal_interp_*").Length == 0)
@@ -29,14 +31,14 @@ public class ReversePInvoke
         info.Environment["DOTNET_InterpMode"] = "0";
         info.Environment["DOTNET_Interpreter"] = "ReversePInvokeChild:*";
         info.Environment["DOTNET_InterpTieredCompilation"] = "2";
-        // Optimize Throw after a few calls, while its caller is still in tier 0.
-        info.Environment["DOTNET_InterpTieringThreshold"] = "100";
+        info.Environment["DOTNET_InterpTieringThreshold"] = threshold;
 
         ProcessTextOutput result = Process.RunAndCaptureText(info);
         Console.WriteLine($"Child exit code: 0x{result.ExitStatus.ExitCode:X8}");
         Console.WriteLine(result.StandardOutput);
         Console.WriteLine(result.StandardError);
         Assert.Contains("sum 115", result.StandardOutput);
+        Assert.Contains("handlers 9", result.StandardOutput);
         Assert.DoesNotContain("CAUGHT", result.StandardOutput);
         Assert.Contains("Unhandled exception. System.InvalidOperationException: from UCO", result.StandardError);
         Assert.Equal(OperatingSystem.IsWindows() ? unchecked((int)0xE0434352) : 128 + 6, result.ExitStatus.ExitCode);

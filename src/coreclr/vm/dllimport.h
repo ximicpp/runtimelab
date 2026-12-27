@@ -130,12 +130,14 @@ public:
     // Creates the IL stub that marshals an unmanaged calli call site described by
     // calliSignature. Returns NULL if the call site does not describe an unmanaged call, or if
     // no marshaling is required and fMustCreate is false (in which case the caller - the JIT -
-    // can emit the unmanaged call inline instead).
+    // can emit the unmanaged call inline instead). fSecretStubArgument tells whether the caller
+    // passes the target in the secret stub register or as an ordinary last argument.
     static MethodDesc* CreateCalliILStub(
                     Module*                  pModule,
                     const Signature&         calliSignature,
                     const SigTypeContext*    pTypeContext,
-                    bool                     fMustCreate);
+                    bool                     fMustCreate,
+                    bool                     fSecretStubArgument);
 
     static COR_ILMETHOD_DECODER* CreatePInvokeMethodIL(
                     PInvokeMethodDesc* pMD,

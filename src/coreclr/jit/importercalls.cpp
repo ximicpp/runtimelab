@@ -341,7 +341,13 @@ var_types Compiler::impImportCall(OPCODE                  opcode,
 
     if (opcode == CEE_CALLI)
     {
-        if (info.compCompHnd->convertPInvokeCalliToCall(pResolvedToken, !impCanPInvokeInlineCallSite(compCurBB)))
+#ifdef TARGET_INTERP
+        // The interpreter sets up the transition frame for each call, so handlers and try regions don't need a stub.
+        const bool mustConvert = false;
+#else
+        const bool mustConvert = !impCanPInvokeInlineCallSite(compCurBB);
+#endif // TARGET_INTERP
+        if (info.compCompHnd->convertPInvokeCalliToCall(pResolvedToken, mustConvert))
         {
             eeGetCallInfo(pResolvedToken, nullptr, CORINFO_CALLINFO_ALLOWINSTPARAM, callInfo);
             return impImportCall(CEE_CALL, pResolvedToken, nullptr, nullptr, prefixFlags, callInfo, rawILOffset);
