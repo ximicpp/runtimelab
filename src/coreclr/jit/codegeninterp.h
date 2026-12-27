@@ -246,7 +246,7 @@ class InterpCodeGen
     bool    IsBackEdge(BasicBlock* target);
     int32_t DataItem(void* value);
     int32_t NewDataItem(void* value);
-    int32_t HelperData(CorInfoHelpFunc helper);
+    int32_t HelperData(const CORINFO_CONST_LOOKUP& lookup);
 
     // Combined instructions
     bool IsInstr(int32_t instr, int32_t end, InterpOpcode op, int32_t length);
@@ -279,6 +279,10 @@ class InterpCodeGen
     int32_t   LocalOffset(GenTreeLclVarCommon* node);
     bool      IsSmallInPlace(LclVarDsc* varDsc);
     bool      IsInParent(LclVarDsc* varDsc);
+    int32_t   OsrSlot(unsigned lclNum);
+    bool      StaysInOsrSlot(unsigned lclNum);
+    bool      IsLiveAtOsrEntry(unsigned lclNum);
+    bool      HasLocallocMemory();
     bool      IsImm(GenTree* node, int32_t* value);
     AddrMode  GetAddr(GenTree* addr);
     bool      MatchAddr(GenTree* addr, AddrMode* am, bool mark, int32_t root);
@@ -337,6 +341,9 @@ class InterpCodeGen
     bool    IsNativeStructCall(GenTreeCall* call);
     void    EmitCall(GenTreeCall* call, int32_t dst);
     bool    TryEmitHelper(GenTreeCall* call, int32_t dst);
+    bool    TryEmitDirectCall(GenTreeCall* call, int32_t dst);
+    static const int MaxHelperArgs = 5; // see INTOP_J_HELPER_5
+    void    EmitHelperCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const int32_t* args, int count);
     void    EmitArg(int32_t dst, CallArg& arg);
     void    CheckFrameSize(int32_t size);
     void    CheckFrameGrowth();
@@ -349,6 +356,10 @@ class InterpCodeGen
     SlotKind SlotKindOf(LclVarDsc* varDsc, unsigned slot);
     unsigned PlaceLocal(const PlacedLocal& local, jitstd::vector<FrameSlot>& slots, bool canGrow);
     void     Layout();
+    void     EmitOsrEntry();
+#ifdef DEBUG
+    void PoisonOsrSlots();
+#endif
     void     EmitAll();
     void     PatchBranches();
     void     CombineInstructions();

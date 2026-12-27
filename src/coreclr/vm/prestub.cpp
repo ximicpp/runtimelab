@@ -587,6 +587,20 @@ bool MethodDesc::IsExpectedToRunMachineCode()
     return false;
 #endif // FEATURE_READYTORUN
 }
+
+// Like IsExpectedToRunMachineCode, but without a guess: false if the method has not been called yet.
+bool MethodDesc::IsKnownToRunMachineCode()
+{
+    WRAPPER_NO_CONTRACT;
+
+    if (IsInterpreterCodePoisoned() || IsFCall())
+    {
+        return true;
+    }
+
+    // After the prestub, a method has bytecode or machine code. PrepareInterpreterCode relies on this, too.
+    return !ShouldCallPrestub() && (GetInterpreterCode() == NULL);
+}
 #endif // FEATURE_INTERPRETER
 
 #ifdef FEATURE_PORTABLE_ENTRYPOINTS

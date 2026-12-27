@@ -1036,11 +1036,15 @@ public:
 
     CORINFO_VIRTUAL uint32_t getMethodAttribs(CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE_FINAL;
 
+    CORINFO_VIRTUAL void getFunctionEntryPoint(CORINFO_METHOD_HANDLE ftn, CORINFO_CONST_LOOKUP* pResult, CORINFO_ACCESS_FLAGS accessFlags) CORINFO_OVERRIDE_FINAL;
+
     CORINFO_VIRTUAL unsigned getClassSize(CORINFO_CLASS_HANDLE clsHnd) CORINFO_OVERRIDE_FINAL;
 
     CORINFO_VIRTUAL void getFieldInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CORINFO_METHOD_HANDLE callerHandle, CORINFO_ACCESS_FLAGS flags, CORINFO_FIELD_INFO* pResult) CORINFO_OVERRIDE_FINAL;
 
     void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
+
+    CORINFO_VIRTUAL PatchpointInfo* getOSRInfo(unsigned* ilOffset) CORINFO_OVERRIDE_FINAL;
 
     CORINFO_VIRTUAL bool convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert) CORINFO_OVERRIDE_FINAL;
 
@@ -1052,10 +1056,19 @@ public:
         m_pCallees = pCallees;
     }
 
+    void SetOSRInfo(PatchpointInfo* patchpointInfo, unsigned ilOffset)
+    {
+        LIMITED_METHOD_CONTRACT;
+        m_pPatchpointInfo = patchpointInfo;
+        m_osrILOffset = ilOffset;
+    }
+
 private:
     uint32_t GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn);
 
     InterpreterLookahead::CalleeList* m_pCallees = NULL;
+    PatchpointInfo* m_pPatchpointInfo = NULL;
+    unsigned m_osrILOffset = 0;
 #endif // !DACCESS_COMPILE
 };
 #endif // FEATURE_INTERPRETER

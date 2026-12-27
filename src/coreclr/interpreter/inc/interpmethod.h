@@ -24,8 +24,9 @@ class MethodTable;
 
 struct CallStubHeader;
 struct InterpByteCodeStart;
+struct PatchpointInfo;
 
-// What INTOP_TIER_COUNT subtracts from InterpMethod::tierCounter
+// What INTOP_TIER_COUNT and INTOP_PATCHPOINT (a loop iteration) subtract from InterpMethod::tierCounter
 #define INTERP_TIER_COUNT_CALL 32
 #define INTERP_TIER_COUNT_LOOP 1
 
@@ -52,6 +53,13 @@ struct InterpMethod
     int32_t isTierCountReported;
     // The bytecode that this one has replaced, or NULL. Frames from before that still run it.
     InterpByteCodeStart* pReplacedCode;
+    // On-stack replacement. pPatchpointInfo tells where the IL locals are in the frame, or is NULL if a frame of this
+    // bytecode can't switch to another one. pOsrCode is a list of optimized versions that such a frame can continue with.
+    // Each of them starts at one loop head (osrILOffset), and its pOsrCode is the next one of the list.
+    PatchpointInfo* pPatchpointInfo;
+    InterpByteCodeStart* pOsrCode;
+    int32_t osrILOffset;
+    int32_t isOsrRequested;
 #ifdef FEATURE_READYTORUN_AUXILIARY_MODULES
     int32_t auxiliaryEntryOpcodeIndex;
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES
@@ -84,6 +92,10 @@ struct InterpMethod
         this->tierCounter = tierCounter;
         this->isTierCountReported = 0;
         this->pReplacedCode = NULL;
+        this->pPatchpointInfo = NULL;
+        this->pOsrCode = NULL;
+        this->osrILOffset = -1;
+        this->isOsrRequested = 0;
 #ifdef FEATURE_READYTORUN_AUXILIARY_MODULES
         this->auxiliaryEntryOpcodeIndex = -1;
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES

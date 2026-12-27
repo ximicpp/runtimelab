@@ -11,6 +11,8 @@
 
 InterpreterTieringManager::Mode InterpreterTieringManager::s_mode = Mode::Disabled;
 DWORD InterpreterTieringManager::s_reportFallbacks = 0;
+int32_t InterpreterTieringManager::s_osrLimit = 0;
+int32_t InterpreterTieringManager::s_osrStress = 0;
 AssemblyNamesList* InterpreterTieringManager::s_pExcludedAssemblies = NULL;
 CrstStatic InterpreterTieringManager::s_lock;
 CLREventStatic InterpreterTieringManager::s_workAvailableEvent;
@@ -60,6 +62,58 @@ namespace
             return flags;
         }
     };
+
+    // Compiles a method for frames that are at a certain loop head. Nothing but the first version of the method refers
+    // to the result, see InterpreterTieringManager::AddOsrVersion.
+    class InterpreterOsrCodeConfig final : public PrepareCodeConfig
+    {
+    public:
+        InterpreterOsrCodeConfig(MethodDesc* pMD, InterpMethod* pMethod, unsigned ilOffset)
+            : PrepareCodeConfig(NativeCodeVersion(pMD), FALSE, FALSE)
+            , m_pMethod(pMethod)
+            , m_ilOffset(ilOffset)
+        {
+            WRAPPER_NO_CONTRACT;
+        }
+
+        virtual bool IsForInterpreterTier1() const override
+        {
+            LIMITED_METHOD_CONTRACT;
+            return true;
+        }
+
+        virtual InterpMethod* GetInterpreterOSRMethod(unsigned* pILOffset) const override
+        {
+            LIMITED_METHOD_CONTRACT;
+            *pILOffset = m_ilOffset;
+            return m_pMethod;
+        }
+
+        virtual PCODE IsJitCancellationRequested() override
+        {
+            LIMITED_METHOD_CONTRACT;
+            return (PCODE)NULL;
+        }
+
+        virtual BOOL SetNativeCode(PCODE pCode, PCODE* ppAlternateCodeToUse) override
+        {
+            LIMITED_METHOD_CONTRACT;
+            return TRUE;
+        }
+
+        virtual CORJIT_FLAGS GetJitCompilationFlags() override
+        {
+            LIMITED_METHOD_CONTRACT;
+            CORJIT_FLAGS flags;
+            flags.Set(CORJIT_FLAGS::CORJIT_FLAG_TIER1);
+            flags.Set(CORJIT_FLAGS::CORJIT_FLAG_OSR);
+            return flags;
+        }
+
+    private:
+        InterpMethod* m_pMethod;
+        unsigned m_ilOffset;
+    };
 }
 
 void InterpreterTieringManager::StaticInitialize()
@@ -88,6 +142,12 @@ void InterpreterTieringManager::StaticInitialize()
     }
 
     s_reportFallbacks = CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpReportFallbacks);
+
+    if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpOSR) != 0)
+    {
+        s_osrStress = (int32_t)CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpOSRStress);
+        s_osrLimit = (s_osrStress != 0) ? s_osrStress : (int32_t)CLRConfig::GetConfigValue(CLRConfig::UNSUPPORTED_InterpOSRLimit);
+    }
 
     NewArrayHolder<WCHAR> wszExcludedAssemblies;
     IfFailThrow(CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpTieringExcludeAssemblies, &wszExcludedAssemblies));
@@ -152,6 +212,14 @@ void InterpreterTieringManager::ReportFallbackWorker(MethodDesc* pMD, const char
     }
 }
 
+// The number of calls and iterations until the bytecode of the method, which has reported that it runs often, tells the
+// tiering manager again that a frame is still using it.
+int32_t InterpreterTieringManager::GetNextCount(InterpMethod* pMethod)
+{
+    LIMITED_METHOD_CONTRACT;
+    return ((pMethod->pPatchpointInfo != NULL) && (s_osrLimit > 0)) ? s_osrLimit : INT32_MAX;
+}
+
 bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod)
 {
     CONTRACTL
@@ -165,10 +233,10 @@ bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod)
     // This can run between a P/Invoke and the code that reads its error
     PreserveLastErrorHolder preserveLastError;
 
-    pMethod->tierCounter = INT32_MAX;
-    if (InterlockedExchange((LONG*)&pMethod->isTierCountReported, 1) != 0)
+    pMethod->tierCounter = GetNextCount(pMethod);
+    if ((s_osrStress != 0) || (InterlockedExchange((LONG*)&pMethod->isTierCountReported, 1) != 0))
     {
-        return false; // several threads can reach the count
+        return false; // several threads can reach the count, and patchpoints count on
     }
 
     MethodDesc* pMD = pMethod->methodHnd;
@@ -191,7 +259,112 @@ bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod)
     return false;
 }
 
-void InterpreterTieringManager::Enqueue(MethodDesc* pMD)
+InterpByteCodeStart* InterpreterTieringManager::FindOsrVersion(InterpMethod* pMethod, int32_t ilOffset)
+{
+    LIMITED_METHOD_CONTRACT;
+    for (InterpByteCodeStart* pCode = VolatileLoad(&pMethod->pOsrCode); pCode != NULL; pCode = pCode->Method->pOsrCode)
+    {
+        if (pCode->Method->osrILOffset == ilOffset)
+        {
+            return pCode;
+        }
+    }
+    return NULL;
+}
+
+InterpByteCodeStart* InterpreterTieringManager::OnLoopHot(InterpMethod* pMethod, int32_t ilOffset)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_TRIGGERS;
+        MODE_COOPERATIVE;
+    }
+    CONTRACTL_END;
+
+    // This can run between a P/Invoke and the code that reads its error
+    PreserveLastErrorHolder preserveLastError;
+
+    MethodDesc* pMD = pMethod->methodHnd;
+    pMethod->tierCounter = GetNextCount(pMethod);
+    if (s_osrStress == 0)
+    {
+        if (pMethod->isTierCountReported == 0)
+        {
+            OnMethodHot(pMethod);
+            return NULL;
+        }
+        InterpByteCodeStart* pCurrentCode = pMD->GetInterpreterCode();
+        if ((pCurrentCode == NULL) || (pCurrentCode->Method == pMethod))
+        {
+            return NULL; // The optimized version is not ready, or the compiler does not support the method
+        }
+    }
+    if ((pMethod->pPatchpointInfo == NULL) || (s_osrLimit <= 0))
+    {
+        return NULL;
+    }
+#ifdef DEBUGGING_SUPPORTED
+    if (CORDebuggerAttached())
+    {
+        return NULL; // the debugger may be stepping in the bytecode that the frame has
+    }
+#endif
+#ifdef PROFILING_SUPPORTED
+    if (CORProfilerPresent())
+    {
+        return NULL; // the profiler may have changed the IL of the method since the first compilation
+    }
+#endif
+
+    InterpByteCodeStart* pCode = FindOsrVersion(pMethod, ilOffset);
+    if (pCode == NULL)
+    {
+        int versionCount = 0;
+        for (InterpByteCodeStart* pOther = pMethod->pOsrCode; pOther != NULL; pOther = pOther->Method->pOsrCode)
+        {
+            versionCount++;
+        }
+        if (((versionCount >= MaxOsrVersions) && (s_osrStress == 0)) ||
+            (InterlockedExchange((LONG*)&pMethod->isOsrRequested, 1) != 0))
+        {
+            return NULL;
+        }
+
+        if ((s_mode != Mode::Synchronous) && (s_osrStress == 0))
+        {
+            EX_TRY
+            {
+                Enqueue(pMD, pMethod, ilOffset);
+            }
+            EX_CATCH
+            {
+                // Out of memory. The frame keeps the bytecode that it has.
+            }
+            EX_END_CATCH
+            return NULL;
+        }
+
+        {
+            GCX_PREEMP();
+            Optimize(pMD, pMethod, ilOffset);
+        }
+        pCode = FindOsrVersion(pMethod, ilOffset);
+    }
+    return pCode;
+}
+
+void InterpreterTieringManager::AddOsrVersion(InterpMethod* pMethod, InterpByteCodeStart* pNewCode, int32_t ilOffset)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    // Only one thread at a time compiles for the method, see isOsrRequested
+    pNewCode->Method->osrILOffset = ilOffset;
+    pNewCode->Method->pOsrCode = pMethod->pOsrCode;
+    VolatileStore(&pMethod->pOsrCode, pNewCode);
+}
+
+void InterpreterTieringManager::Enqueue(MethodDesc* pMD, InterpMethod* pOsrMethod, int32_t osrILOffset)
 {
     CONTRACTL
     {
@@ -204,6 +377,8 @@ void InterpreterTieringManager::Enqueue(MethodDesc* pMD)
     NewHolder<WorkItem> pItem(new WorkItem());
     pItem->pNext = NULL;
     pItem->pMD = pMD;
+    pItem->pOsrMethod = pOsrMethod;
+    pItem->osrILOffset = osrILOffset;
     pItem->hOwner = NULL;
 
     // Waiting for its optimization does not keep a dynamic method or a collectible assembly alive. The resolver of a dynamic
@@ -256,6 +431,7 @@ void InterpreterTieringManager::CreateBackgroundWorker()
 {
     STANDARD_VM_CONTRACT;
 
+#ifdef FEATURE_MULTITHREADING
     EX_TRY
     {
         Thread* pThread = SetupUnstartedThread();
@@ -277,8 +453,12 @@ void InterpreterTieringManager::CreateBackgroundWorker()
         s_isWorkerRunning = false;
     }
     EX_END_CATCH
+#else
+    UNREACHABLE(); // Without threads, the mode is never Background
+#endif // FEATURE_MULTITHREADING
 }
 
+#ifdef FEATURE_MULTITHREADING
 DWORD WINAPI InterpreterTieringManager::BackgroundWorkerStart(LPVOID args)
 {
     STANDARD_VM_CONTRACT;
@@ -297,6 +477,7 @@ DWORD WINAPI InterpreterTieringManager::BackgroundWorkerStart(LPVOID args)
     DestroyThread(pThread);
     return 0;
 }
+#endif // FEATURE_MULTITHREADING
 
 void InterpreterTieringManager::BackgroundWorkerMain(LPVOID)
 {
@@ -357,7 +538,7 @@ void InterpreterTieringManager::ProcessWorkItem(WorkItem* pItem)
 
     if (pItem->hOwner == NULL)
     {
-        Optimize(pItem->pMD);
+        Optimize(pItem->pMD, pItem->pOsrMethod, pItem->osrILOffset);
         return;
     }
 
@@ -370,13 +551,13 @@ void InterpreterTieringManager::ProcessWorkItem(WorkItem* pItem)
         GCPROTECT_BEGIN(owner);
         {
             GCX_PREEMP();
-            Optimize(pItem->pMD);
+            Optimize(pItem->pMD, pItem->pOsrMethod, pItem->osrILOffset);
         }
         GCPROTECT_END();
     }
 }
 
-void InterpreterTieringManager::Optimize(MethodDesc* pMD)
+void InterpreterTieringManager::Optimize(MethodDesc* pMD, InterpMethod* pOsrMethod, int32_t osrILOffset)
 {
     CONTRACTL
     {
@@ -395,8 +576,18 @@ void InterpreterTieringManager::Optimize(MethodDesc* pMD)
 
     EX_TRY
     {
-        InterpreterTier1CodeConfig config(pMD);
-        pMD->JitCompileCode(&config);
+        if (pOsrMethod != NULL)
+        {
+            InterpreterOsrCodeConfig config(pMD, pOsrMethod, osrILOffset);
+            pMD->JitCompileCode(&config);
+            VolatileStore(&pOsrMethod->isOsrRequested, 0); // if it fails, there are no more attempts
+            pOsrMethod->tierCounter = 1;                   // let the frame look for the new version soon
+        }
+        else
+        {
+            InterpreterTier1CodeConfig config(pMD);
+            pMD->JitCompileCode(&config);
+        }
     }
     EX_CATCH
     {

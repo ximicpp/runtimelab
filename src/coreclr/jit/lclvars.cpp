@@ -290,6 +290,35 @@ void Compiler::lvaInitTypeRef()
         }
     }
 
+#ifdef TARGET_INTERP
+    if (opts.IsOSR())
+    {
+        // The interpreter numbers the arguments and locals as the IL does. All arguments have the same offset in all
+        // versions of the method, so the hidden ones that the JIT adds do not matter.
+        //
+        // The JIT sees the IL of the whole method, so it finds out itself which locals other code has the address of.
+        // Code that it leaves out because of a condition that is known now did not run in the first version either: a
+        // static readonly field is only known when its class constructor has finished, and a frame that has read an
+        // earlier value belongs to the constructor's thread, which has to leave the frame first.
+        //
+        const PatchpointInfo* const ilInfo = info.compPatchpointInfo;
+        assert(ilInfo->NumberOfLocals() == info.compILlocalsCount);
+
+        const unsigned        infoSize = PatchpointInfo::ComputeSize(info.compLocalsCount);
+        PatchpointInfo* const newInfo  = (PatchpointInfo*)getAllocator(CMK_LvaTable).allocate<char>(infoSize);
+        newInfo->Initialize(info.compLocalsCount, ilInfo->TotalFrameSize());
+        for (unsigned lclNum = 0; lclNum < info.compLocalsCount; lclNum++)
+        {
+            newInfo->SetOffsetAndExposure(lclNum, 0, false);
+        }
+        for (unsigned ilNum = 0; ilNum < info.compILlocalsCount; ilNum++)
+        {
+            newInfo->SetOffsetAndExposure(compMapILvarNum(ilNum), ilInfo->Offset(ilNum), false);
+        }
+        info.compPatchpointInfo = newInfo;
+    }
+#endif // TARGET_INTERP
+
     // If this is an OSR method, mark all the OSR locals.
     //
     // Do this before we add the GS Cookie Dummy or Outgoing args to the locals
@@ -2274,6 +2303,12 @@ void Compiler::lvaSetVarAddrExposed(unsigned varNum DEBUGARG(AddressExposedReaso
 
     varDsc->SetAddressExposed(true DEBUGARG(reason));
 
+#ifdef TARGET_INTERP
+    // The code that took the address can be in front of the loop that an OSR method starts with, so it goes away. Without
+    // this mark, a single write that is left would look dead.
+    varDsc->lvImplicitlyReferenced |= varDsc->lvIsOSRLocal;
+#endif
+
     if (varDsc->lvPromoted)
     {
         noway_assert(varTypeIsStruct(varDsc));
@@ -2282,6 +2317,9 @@ void Compiler::lvaSetVarAddrExposed(unsigned varNum DEBUGARG(AddressExposedReaso
         {
             noway_assert(lvaTable[i].lvIsStructField);
             lvaTable[i].SetAddressExposed(true DEBUGARG(AddressExposedReason::PARENT_EXPOSED));
+#ifdef TARGET_INTERP
+            lvaTable[i].lvImplicitlyReferenced |= lvaTable[i].lvIsOSRLocal;
+#endif
             lvaSetVarDoNotEnregister(i DEBUGARG(DoNotEnregisterReason::AddrExposed));
         }
     }

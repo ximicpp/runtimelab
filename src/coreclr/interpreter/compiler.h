@@ -350,6 +350,12 @@ struct InterpBasicBlock
     // True if this block is the target of a backward branch, i.e. a loop head.
     bool isBackwardBranchTarget;
 
+    // True if the IL contains a backward branch to this block. Known before the code is generated.
+    bool isLoopHead;
+
+    // True if the block starts with INTOP_PATCHPOINT, which also counts the iterations of the loop.
+    bool hasPatchpoint;
+
     // If this basic block is a catch or filter funclet entry, this is the index of the variable
     // that holds the exception object.
     int clauseVarIndex;
@@ -383,6 +389,8 @@ struct InterpBasicBlock
         isFinallyCallIsland = false;
         isLeaveChainIsland = false;
         isBackwardBranchTarget = false;
+        isLoopHead = false;
+        hasPatchpoint = false;
         clauseVarIndex = -1;
         overlappingEHClauseCount = 0;
         enclosingTryBlockCount = -1;
@@ -708,6 +716,16 @@ private:
     bool m_asyncVersionIsTailCalling = false;
     bool m_hasLocalloc = false;
 
+    // On-stack replacement
+    bool m_hasPatchpoints = false;
+    struct BackEdgeCount
+    {
+        InterpInst* pIns;
+        InterpBasicBlock* pTargetBB;
+    };
+    TArray<BackEdgeCount, MemPoolAllocator> m_backEdgeCounts; // INTOP_TIER_COUNT instructions of back edges
+    bool m_isThisModified = false;
+
     // If true, this is a recognized await of ValueTaskReturn().AsTask(). This
     // does not have strictly the same semantics as 'await ValueTaskReturn()'
     // so some special treatment is needed.
@@ -890,8 +908,12 @@ private:
     void                LinkBBs(InterpBasicBlock *from, InterpBasicBlock *to);
     void                UnlinkBBs(InterpBasicBlock *from, InterpBasicBlock *to);
 
-    void    EmitLoopSafepoint();
+    void    EmitLoopSafepoint(InterpBasicBlock *pTargetBB);
+    void    RemoveDoubleCounts();
     void    EmitTierCount(int32_t weight);
+    bool    CanHavePatchpoints();
+    void    EmitPatchpoint();
+    void    BuildPatchpointInfo(PatchpointInfo* pInfo);
     void    EmitBranch(InterpOpcode opcode, int ilOffset);
     void    EmitOneArgBranch(InterpOpcode opcode, int ilOffset, int insSize);
     void    EmitTwoArgBranch(InterpOpcode opcode, int ilOffset, int insSize);

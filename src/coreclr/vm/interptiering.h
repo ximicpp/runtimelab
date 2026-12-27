@@ -12,6 +12,11 @@
 // bytecode. The new bytecode replaces the old one for the calls that start after that. Frames that already run keep
 // the old bytecode, which stays allocated as long as the method does.
 //
+// A frame that runs a loop for a long time can switch, too (on-stack replacement, OSR). Loops start with a patchpoint. If
+// the iterations go on after the method has been optimized, it is compiled again for an entry at this patchpoint. No
+// call uses this bytecode. The frame stays where it is: the arguments and IL locals of the old bytecode have fixed
+// offsets, and the new one takes over the values at its start.
+//
 // This has nothing to do with TieredCompilationManager, which needs a JIT and is disabled when methods are interpreted.
 class InterpreterTieringManager
 {
@@ -69,25 +74,49 @@ public:
     // Called by the bytecode of a method when its count is reached. Returns true if the method has new bytecode already.
     static bool OnMethodHot(InterpMethod* pMethod);
 
+    // Called by a patchpoint when the count is reached. Returns the bytecode that the frame continues with, or NULL.
+    static InterpByteCodeStart* OnLoopHot(InterpMethod* pMethod, int32_t ilOffset);
+
+    // Called when the first version of a method has been compiled
+    static void InitializeFirstVersion(InterpMethod* pMethod)
+    {
+        LIMITED_METHOD_CONTRACT;
+        if (s_osrStress != 0)
+        {
+            pMethod->tierCounter = 1; // the first call sets it
+        }
+    }
+
+    // Adds bytecode for the frames of another one, see InterpMethod::pOsrCode
+    static void AddOsrVersion(InterpMethod* pMethod, InterpByteCodeStart* pNewCode, int32_t ilOffset);
+
 private:
     struct WorkItem
     {
         WorkItem* pNext;
         MethodDesc* pMD;
+        InterpMethod* pOsrMethod; // for on-stack replacement, otherwise NULL
+        int32_t osrILOffset;
         OBJECTHANDLE hOwner; // weak handle for dynamic methods and collectible assemblies, otherwise NULL
     };
 
-    static void Enqueue(MethodDesc* pMD);
+    static const int MaxOsrVersions = 4;
+
+    static int32_t GetNextCount(InterpMethod* pMethod);
+    static InterpByteCodeStart* FindOsrVersion(InterpMethod* pMethod, int32_t ilOffset);
+    static void Enqueue(MethodDesc* pMD, InterpMethod* pOsrMethod = NULL, int32_t osrILOffset = 0);
     static void CreateBackgroundWorker();
     static DWORD WINAPI BackgroundWorkerStart(LPVOID args);
     static void BackgroundWorkerMain(LPVOID args);
     static WorkItem* TakeWork();
     static void ProcessWorkItem(WorkItem* pItem);
-    static void Optimize(MethodDesc* pMD);
+    static void Optimize(MethodDesc* pMD, InterpMethod* pOsrMethod = NULL, int32_t osrILOffset = 0);
     static void ReportFallbackWorker(MethodDesc* pMD, const char* reason);
 
     static Mode s_mode;
     static DWORD s_reportFallbacks;
+    static int32_t s_osrLimit;  // 0: no on-stack replacement
+    static int32_t s_osrStress; // see InterpOSRStress
     static AssemblyNamesList* s_pExcludedAssemblies; // NULL if there are none
     static CrstStatic s_lock; // protects the fields below
     static CLREventStatic s_workAvailableEvent;
