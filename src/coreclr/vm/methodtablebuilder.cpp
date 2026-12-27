@@ -10239,7 +10239,9 @@ MethodTableBuilder::LoadExactInterfaceMap(MethodTable *pMT)
 
     // Always use exact loading behavior with normal classes or shared generics, as they have to deal with inheritance, and the
     // inexact matching logic for classes would be more complex to write.
-    bool retryWithExactInterfaces = !(pMT->IsValueType() || pMT->IsInterface()) || pMT->IsSharedByGenericInstantiations();
+    // MayHaveOpenInterfacesInInterfaceMap is already set if this type has been here before and its load failed after the retry.
+    bool retryWithExactInterfaces = !(pMT->IsValueType() || pMT->IsInterface()) || pMT->IsSharedByGenericInstantiations() ||
+                                    pMT->GetAuxiliaryData()->MayHaveOpenInterfacesInInterfaceMap();
     if (retryWithExactInterfaces)
     {
         pMT->GetAuxiliaryDataForWrite()->SetMayHaveOpenInterfacesInInterfaceMap();
