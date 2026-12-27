@@ -13795,6 +13795,7 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         if (isForInterpreterTier0)
         {
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
+            interpreterJitInfo.getJitFlagsInternal()->Clear(CORJIT_FLAGS::CORJIT_FLAG_PGO_OPT);
         }
         const char* ineligibleReason = NULL;
         // The stub of a multicast delegate has a loop, and stubs are compiled only once

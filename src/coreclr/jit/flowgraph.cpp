@@ -4200,6 +4200,7 @@ PhaseStatus Compiler::fgSetBlockOrder()
     BasicBlock::s_nMaxTrees = 0;
 #endif
 
+#ifndef TARGET_INTERP // the interpreter polls for a GC in every loop
     if (fgHasCycleWithoutGCSafePoint())
     {
 #if defined(TARGET_WASMARCH)
@@ -4214,6 +4215,7 @@ PhaseStatus Compiler::fgSetBlockOrder()
 
 #endif // defined(TARGET_WASMARCH)
     }
+#endif // !TARGET_INTERP
 
     for (BasicBlock* const block : Blocks())
     {

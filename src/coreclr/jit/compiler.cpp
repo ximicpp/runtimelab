@@ -4724,7 +4724,13 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
 
     // Figure out the order in which operators are to be evaluated
     //
-    DoPhase(this, PHASE_FIND_OPER_ORDER, &Compiler::fgFindOperOrder);
+#ifdef TARGET_INTERP
+    // This saves registers, and the interpreter has none. Without optimizations, it only costs time.
+    if (opts.OptimizationEnabled())
+#endif // TARGET_INTERP
+    {
+        DoPhase(this, PHASE_FIND_OPER_ORDER, &Compiler::fgFindOperOrder);
+    }
 
     // Weave the tree lists. Anyone who modifies the tree shapes after
     // this point is responsible for calling fgSetStmtSeq() to keep the
