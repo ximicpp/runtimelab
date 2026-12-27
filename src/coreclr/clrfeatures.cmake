@@ -142,6 +142,12 @@ if((FEATURE_STATIC_INTERPRETER_OPTIMIZER OR FEATURE_JIT_AS_INTERP_BACKEND) AND N
   message(FATAL_ERROR "The optimizing compiler for interpreted code supports only x64 and arm64.")
 endif()
 
+# FEATURE_SMALL_STATIC_INTERPRETER_OPTIMIZER: Compile the statically linked optimizing compiler for size instead of speed.
+# This has no effect without FEATURE_STATIC_INTERPRETER_OPTIMIZER, and isn't supported with MSVC.
+if(NOT DEFINED FEATURE_SMALL_STATIC_INTERPRETER_OPTIMIZER)
+  set(FEATURE_SMALL_STATIC_INTERPRETER_OPTIMIZER 0)
+endif()
+
 # FEATURE_INTERPRETER_DIRECT_CALLS: In interpreter-only runtimes, the interpreter and GC info encoder
 # call the VM's JIT-EE implementation directly instead of through the virtual ICorJitInfo interface.
 # JITs and other tools that use ICorJitInfo opt out via the IGNORE_FEATURE_INTERPRETER_DIRECT_CALLS target property.
