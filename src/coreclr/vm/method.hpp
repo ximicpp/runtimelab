@@ -2523,6 +2523,8 @@ public:
 #ifdef FEATURE_INTERPRETER
     // Whether this is the second compilation of an interpreted method, see InterpreterTieringManager
     virtual bool IsForInterpreterTier1() const { return false; }
+    // The bytecode whose frames switch to the new bytecode at a loop head (on-stack replacement), or NULL
+    virtual struct InterpMethod* GetInterpreterOSRMethod(unsigned* pILOffset) const { return NULL; }
 #endif
     BOOL ProfilerRejectedPrecompiledCode();
     BOOL ReadyToRunRejectedPrecompiledCode();

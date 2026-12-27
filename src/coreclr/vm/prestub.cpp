@@ -1018,7 +1018,13 @@ PCODE MethodDesc::JitCompileCodeLockedEventWrapper(PrepareCodeConfig* pConfig, J
 #endif // PROFILING_SUPPORTED
 
 #if defined(FEATURE_INTERPRETER)
-    if (isInterpreterCode)
+    unsigned osrILOffset;
+    if (pConfig->GetInterpreterOSRMethod(&osrILOffset) != NULL)
+    {
+        // Such bytecode has no entry point, this is its own address
+        PerfMap::LogInterpreterMethod(this, pCode, sizeOfCode);
+    }
+    else if (isInterpreterCode)
     {
 #ifdef FEATURE_PORTABLE_ENTRYPOINTS
         InterpByteCodeStart* interpreterCode = (InterpByteCodeStart*)PortableEntryPoint::GetInterpreterData(pCode);

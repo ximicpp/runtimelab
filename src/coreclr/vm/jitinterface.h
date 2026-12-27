@@ -1042,6 +1042,8 @@ public:
 
     void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
 
+    CORINFO_VIRTUAL PatchpointInfo* getOSRInfo(unsigned* ilOffset) CORINFO_OVERRIDE_FINAL;
+
     CORINFO_VIRTUAL bool convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert) CORINFO_OVERRIDE_FINAL;
 
 #ifndef DACCESS_COMPILE
@@ -1052,10 +1054,19 @@ public:
         m_pCallees = pCallees;
     }
 
+    void SetOSRInfo(PatchpointInfo* patchpointInfo, unsigned ilOffset)
+    {
+        LIMITED_METHOD_CONTRACT;
+        m_pPatchpointInfo = patchpointInfo;
+        m_osrILOffset = ilOffset;
+    }
+
 private:
     uint32_t GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn);
 
     InterpreterLookahead::CalleeList* m_pCallees = NULL;
+    PatchpointInfo* m_pPatchpointInfo = NULL;
+    unsigned m_osrILOffset = 0;
 #endif // !DACCESS_COMPILE
 };
 #endif // FEATURE_INTERPRETER

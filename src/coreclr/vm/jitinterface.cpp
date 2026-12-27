@@ -11495,6 +11495,14 @@ uint32_t CInterpreterJitInfo::GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn)
     return result;
 }
 
+PatchpointInfo* CInterpreterJitInfo::getOSRInfo(unsigned* ilOffset)
+{
+    LIMITED_METHOD_CONTRACT;
+    _ASSERTE(m_pPatchpointInfo != NULL);
+    *ilOffset = m_osrILOffset;
+    return m_pPatchpointInfo;
+}
+
 uint32_t CInterpreterJitInfo::getMethodAttribs(CORINFO_METHOD_HANDLE ftn)
 {
     STANDARD_VM_CONTRACT;
@@ -13272,6 +13280,10 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
             }
             comp->ResetForJitRetry();
             ret = CORJIT_SKIPPED;
+            if (comp->getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_OSR))
+            {
+                return ret; // the frame keeps its bytecode
+            }
         }
     }
 #endif // FEATURE_INTERPRETER
@@ -13777,6 +13789,12 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         CInterpreterJitInfo interpreterJitInfo{ config, ftn, ILHeader, interpreterMgr };
         const bool isForInterpreterTier1 = config->IsForInterpreterTier1();
         const bool isForInterpreterTier0 = !isForInterpreterTier1 && InterpreterTieringManager::IsEligible(nativeCodeVersion);
+        unsigned osrILOffset = 0;
+        InterpMethod* const pOsrMethod = config->GetInterpreterOSRMethod(&osrILOffset);
+        if (pOsrMethod != NULL)
+        {
+            interpreterJitInfo.SetOSRInfo(pOsrMethod->pPatchpointInfo, osrILOffset);
+        }
         if (isForInterpreterTier0)
         {
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
@@ -13818,6 +13836,10 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
             }
 
             sizeOfILCode = interpreterJitInfo.getMethodInfoInternal()->ILCodeSize;
+            if (isForInterpreterTier0)
+            {
+                InterpreterTieringManager::InitializeFirstVersion(reinterpret_cast<InterpByteCodeStart*>(ret)->Method);
+            }
 
 #ifdef FEATURE_READYTORUN_AUXILIARY_MODULES
             // Passing auxiliary state through the JIT-EE interface would allow direct
@@ -13825,66 +13847,78 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
             reinterpret_cast<InterpByteCodeStart*>(ret)->InitializeAuxiliaryEntry(config->GetAuxiliaryActivationFlag());
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES
 
-#ifdef FEATURE_PORTABLE_ENTRYPOINTS
-            PCODE portableEntryPoint = ftn->GetPortableEntryPoint();
-            _ASSERTE(portableEntryPoint != NULL);
-            // The deadlock-aware lock may allow multiple compilations of this method.
-            // The first compilation to publish interpreter data must win.
-            InterpByteCodeStart* pNewCode = reinterpret_cast<InterpByteCodeStart*>(PCODEToPINSTR(ret));
-            InterpByteCodeStart* pOldCode = reinterpret_cast<InterpByteCodeStart*>(PortableEntryPoint::SetInterpreterDataInterlocked(portableEntryPoint, pNewCode));
-            if (isForInterpreterTier1 && (pOldCode != pNewCode))
+            if (pOsrMethod != NULL)
             {
-                pNewCode->Method->pReplacedCode = pOldCode;
-                PortableEntryPoint::ReplaceInterpreterData(portableEntryPoint, pNewCode);
-                ftn->ReplaceInterpreterCode(pOldCode, pNewCode);
+                // No call uses this bytecode, so the entry point of the method stays the same
+                InterpreterTieringManager::AddOsrVersion(pOsrMethod, reinterpret_cast<InterpByteCodeStart*>(ret), osrILOffset);
             }
-            ret = portableEntryPoint;
+            else
+            {
+#ifdef FEATURE_PORTABLE_ENTRYPOINTS
+                PCODE portableEntryPoint = ftn->GetPortableEntryPoint();
+                _ASSERTE(portableEntryPoint != NULL);
+                // The deadlock-aware lock may allow multiple compilations of this method.
+                // The first compilation to publish interpreter data must win.
+                InterpByteCodeStart* pNewCode = reinterpret_cast<InterpByteCodeStart*>(PCODEToPINSTR(ret));
+                InterpByteCodeStart* pOldCode = reinterpret_cast<InterpByteCodeStart*>(PortableEntryPoint::SetInterpreterDataInterlocked(portableEntryPoint, pNewCode));
+                if (isForInterpreterTier1 && (pOldCode != pNewCode))
+                {
+                    pNewCode->Method->pReplacedCode = pOldCode;
+                    PortableEntryPoint::ReplaceInterpreterData(portableEntryPoint, pNewCode);
+                    ftn->ReplaceInterpreterCode(pOldCode, pNewCode);
+                }
+                ret = portableEntryPoint;
 
 #else // !FEATURE_PORTABLE_ENTRYPOINTS
-            InterpreterPrecode* pPrecode = NULL;
-            AllocMemTracker amt;
-            PCODE existingEntryPoint = isForInterpreterTier1 ? ftn->GetNativeCode() : (PCODE)NULL;
-            // If the first compilation has not published its result yet, or another thread has published precompiled code
-            // instead, there is nothing to replace. SetNativeCode then decides which code is used.
-            if (GetInterpreterCodeFromEntryPointIfPresent(existingEntryPoint) != existingEntryPoint)
-            {
-                // Calls that start from here on run the new bytecode. Frames that run already keep the old one, which
-                // is not freed before the method is.
-                pPrecode = InterpreterPrecode::FromEntryPoint(existingEntryPoint);
-                InterpByteCodeStart* pOldCode = reinterpret_cast<InterpByteCodeStart*>(pPrecode->GetData()->ByteCodeAddr);
-                InterpByteCodeStart* pNewCode = reinterpret_cast<InterpByteCodeStart*>(PCODEToPINSTR(ret));
-                pNewCode->Method->pReplacedCode = pOldCode;
-                VolatileStore(&pPrecode->GetData()->ByteCodeAddr, (TADDR)ret);
-                ftn->ReplaceInterpreterCode(pOldCode, pNewCode);
-            }
-            else if (ftn->IsDynamicMethod())
-            {
-                // For LCG methods, the precode is stashed in the DynamicMethodDesc, and is shared across all future uses of the DynamicMethodDesc
-                DynamicMethodDesc* pDMD = ftn->AsDynamicMethodDesc();
-                if (pDMD->m_interpreterPrecode != NULL)
+                InterpreterPrecode* pPrecode = NULL;
+                AllocMemTracker amt;
+                PCODE existingEntryPoint = isForInterpreterTier1 ? ftn->GetNativeCode() : (PCODE)NULL;
+                // If the first compilation has not published its result yet, or another thread has published precompiled code
+                // instead, there is nothing to replace. SetNativeCode then decides which code is used.
+                if (GetInterpreterCodeFromEntryPointIfPresent(existingEntryPoint) != existingEntryPoint)
                 {
-                    pPrecode = pDMD->m_interpreterPrecode;
-                    pPrecode->GetData()->ByteCodeAddr = ret;
-                    FlushCacheForDynamicMappedStub(pPrecode, sizeof(InterpreterPrecode));
+                    // Calls that start from here on run the new bytecode. Frames that run already keep the old one, which
+                    // is not freed before the method is.
+                    pPrecode = InterpreterPrecode::FromEntryPoint(existingEntryPoint);
+                    InterpByteCodeStart* pOldCode = reinterpret_cast<InterpByteCodeStart*>(pPrecode->GetData()->ByteCodeAddr);
+                    InterpByteCodeStart* pNewCode = reinterpret_cast<InterpByteCodeStart*>(PCODEToPINSTR(ret));
+                    pNewCode->Method->pReplacedCode = pOldCode;
+                    VolatileStore(&pPrecode->GetData()->ByteCodeAddr, (TADDR)ret);
+                    ftn->ReplaceInterpreterCode(pOldCode, pNewCode);
+                }
+                else if (ftn->IsDynamicMethod())
+                {
+                    // For LCG methods, the precode is stashed in the DynamicMethodDesc, and is shared across all future uses of the DynamicMethodDesc
+                    DynamicMethodDesc* pDMD = ftn->AsDynamicMethodDesc();
+                    if (pDMD->m_interpreterPrecode != NULL)
+                    {
+                        pPrecode = pDMD->m_interpreterPrecode;
+                        pPrecode->GetData()->ByteCodeAddr = ret;
+                        FlushCacheForDynamicMappedStub(pPrecode, sizeof(InterpreterPrecode));
+                    }
+                    else
+                    {
+                        pPrecode = Precode::AllocateInterpreterPrecode(ret, ftn->GetLoaderAllocator(), &amt);
+                        pDMD->m_interpreterPrecode = pPrecode;
+                    }
                 }
                 else
                 {
                     pPrecode = Precode::AllocateInterpreterPrecode(ret, ftn->GetLoaderAllocator(), &amt);
-                    pDMD->m_interpreterPrecode = pPrecode;
                 }
-            }
-            else
-            {
-                pPrecode = Precode::AllocateInterpreterPrecode(ret, ftn->GetLoaderAllocator(), &amt);
-            }
-            amt.SuppressRelease();
-            ret = PINSTRToPCODE(pPrecode->GetEntryPoint());
+                amt.SuppressRelease();
+                ret = PINSTRToPCODE(pPrecode->GetEntryPoint());
 
 #endif // FEATURE_PORTABLE_ENTRYPOINTS
 
-            *isInterpreterCode = true;
+                *isInterpreterCode = true;
+            }
             // TieredCompilationManager has nothing to do with the tiers of the interpreter
             *isTier0 = !isForInterpreterTier0 && interpreterJitInfo.getJitFlagsInternal()->IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
+        }
+        else if (pOsrMethod != NULL)
+        {
+            COMPlusThrowHR(E_FAIL); // InterpreterTieringManager::Optimize catches it
         }
     }
 #endif // FEATURE_INTERPRETER

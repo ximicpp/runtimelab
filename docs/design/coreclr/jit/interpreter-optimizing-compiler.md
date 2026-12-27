@@ -49,6 +49,7 @@ executable.
 | `DOTNET_InterpTieredCompilation` | 0 | 0: off. 1: compile hot methods again on a background thread. 2: compile them on the thread that runs them, for tests and for runtimes without threads. |
 | `DOTNET_InterpTieringThreshold` | 1000 (`3E8`) | How hot a method has to be. A call counts 32, a loop iteration counts 1. |
 | `DOTNET_InterpTieringExcludeAssemblies` | none | Simple names of assemblies, separated by semicolons or white space. Case does not matter. Their methods are not optimized. |
+| `DOTNET_InterpOSR` | 1 | 0: a loop that already runs keeps its bytecode, see [On-stack replacement](#on-stack-replacement). |
 | `DOTNET_InterpLookahead` | 0 | 0: off. Otherwise the maximum number of background threads that compile methods before their first call, see [Lookahead](#lookahead). It does not depend on the other settings. |
 | `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
 | `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
@@ -104,7 +105,8 @@ bytecode, it is about 23 % and 22 % less, mostly because of the pairs of instruc
 
 1. `UnsafeJitFunction` compiles an interpreted method with the interpreter's compiler. If
    `InterpreterTieringManager::IsEligible` agrees, it passes `CORJIT_FLAG_TIER0`, and the compiler emits `INTOP_TIER_COUNT` at the
-   entry of the method and in its loops. This instruction decrements `InterpMethod::tierCounter`.
+   entry of the method, and `INTOP_PATCHPOINT` or `INTOP_TIER_COUNT` in its loops. These instructions decrement
+   `InterpMethod::tierCounter`.
 2. When the counter reaches zero, the execution loop calls `InterpreterTieringManager::OnMethodHot`, once per method. It appends
    the method to a list and makes sure that a background worker runs.
 3. The worker calls `MethodDesc::JitCompileCode` with a `PrepareCodeConfig` for tier 1. This is the path that all compilations
@@ -141,10 +143,31 @@ If tiering for interpreted methods becomes permanent, the two workers could shar
 - All methods, if a profiler has disabled tiered compilation.
 - Methods that become hot while a debugger is attached. Breakpoints are patched into the bytecode.
 
-### Frames that already run
+### On-stack replacement
 
-A frame keeps the bytecode that it was started with. Only calls that start after the replacement run the optimized version, so a
-method that is called once and then loops for a long time stays in tier 0. See [Open points](#open-points).
+Calls that start after the replacement run the optimized version. A frame that already runs keeps its bytecode, except in a loop:
+
+1. In the first version, `INTOP_PATCHPOINT` is the first instruction of a loop, and counts its iterations. When the method has
+   become hot, the counter starts again with 10,000 (`DOTNET_InterpOSRLimit`).
+2. If it reaches zero again and the method has been optimized, the background worker compiles it once more, with `CORJIT_FLAG_OSR`
+   and the IL offset of this loop. No call uses this bytecode. It is added to the list `InterpMethod::pOsrCode` of the first
+   version, for at most four loops.
+3. The worker sets the counter to 1. The next patchpoint of this loop finds the new bytecode, and the frame continues with it. It
+   starts with instructions that take over the locals.
+
+The frame stays where it is. The arguments and IL locals of the first version have fixed places, which `PatchpointInfo` describes.
+The slots of the new version come after them.
+
+- An IL local that is still needed is copied to a slot of the new version. From then on, it can share its slot or have several, like
+  in any other method.
+- Locals that other code may have the address of, and pinned locals, keep their old places.
+- No GC can happen between the switch and the last copy.
+
+A loop has no patchpoint if the IL stack is not empty at its start, or if it is in a catch, filter or finally handler, which runs in
+a frame of its own. Synchronized, async, vararg and `UnmanagedCallersOnly` methods have none either. In a method that changes `this` or
+uses `unbox` with a nullable type, whose result is the address of a copy in the frame, patchpoints only count the iterations. Frames
+don't switch while a debugger is attached or a profiler is present. In these cases, the loop runs the first version until the method
+returns.
 
 ## Publishing
 
@@ -420,7 +443,7 @@ first. Otherwise the handler would see the cleared local when the call fails aft
   `InterpOpIsCondBranch` in `intops.h`.
 - If a debugger attaches later, a method can have two versions, and frames from before the replacement still run the old one.
   `InterpMethod::pReplacedCode` leads to it, so that breakpoints are set in both versions, and addresses in the old one belong to
-  the right debug information.
+  the right debug information. The same applies to the versions for on-stack replacement, `InterpMethod::pOsrCode`.
 - Locations of variables are not reported.
 - Crash reports tell for each interpreted method whether the initial or the optimized bytecode ran.
 - Profilers and event listeners get the compilation events for every version of a method, as with the JIT.
@@ -583,8 +606,9 @@ prints a line with `DOTNET_InterpMode=3`.
    most here. Lowering, register allocation and the native emitter do not run, which helps. The code generator runs twice to
    find the size of the frame, and may need a cheaper way for this tier.
 2. **Optimized version.** The same as today.
-3. **On-stack replacement.** It moves long loops in methods that are called once to the optimized version. The JIT supports
-   patchpoints for other targets, and both versions come from one compiler that knows both frame layouts.
+3. **On-stack replacement.** The optimizer already compiles methods for an entry at a loop, see
+   [On-stack replacement](#on-stack-replacement). What is missing are the patchpoints in the first version. The JIT supports them for
+   other targets.
 
 Precompiled bytecode in ReadyToRun images could avoid the first compilation completely. It is a separate step, and only worth it
 if startup is still slower after the others.
@@ -671,8 +695,6 @@ This was tested on macOS arm64 with `FEATURE_DYNAMIC_CODE_COMPILED=0`, which is 
 
 These apply to the prototype. [What is missing](#what-is-missing) lists what a build with one compiler needs in addition.
 
-- **On-stack replacement.** The mechanism of the JIT fits: the optimized version can use the same frame base, find the locals of
-  tier 0 at their old offsets and place its own slots behind them. `INTOP_TIER_COUNT` in loops would be the patchpoint.
 - **Profile data.** Tier 0 could collect block counts and class profiles for the optimizer.
 - **32-bit targets.** The code generator assumes that a pointer fills a slot.
 - **Variable locations** for debuggers.

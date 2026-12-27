@@ -2195,6 +2195,34 @@ static NOINLINE const int32_t* OnMethodHot(InterpreterFrame* pInterpreterFrame, 
     return ip;
 }
 
+// Called when a patchpoint finds that the method runs its loops often. If there is optimized bytecode for an entry at this
+// loop, the frame continues with it (on-stack replacement). Returns the address of the instruction that follows.
+static NOINLINE const int32_t* OnLoopHot(InterpMethodContextFrame* pFrame, InterpThreadContext* pThreadContext, const int32_t* ip)
+{
+    WRAPPER_NO_CONTRACT;
+
+    pFrame->ip = ip;
+    InterpByteCodeStart* pNewCode = InterpreterTieringManager::OnLoopHot(pFrame->startIp->Method, ip[1]);
+    if (pNewCode == NULL)
+    {
+        return ip + 2;
+    }
+
+    // The new bytecode has its locals behind the ones of the old one, so the frame can be larger
+    int8_t* pFrameEnd = pFrame->pStack + pNewCode->Method->allocaSize;
+    if (UNLIKELY(!pThreadContext->EnsureStack(pFrameEnd)))
+    {
+        return ip + 2;
+    }
+
+    // From here on, no GC can happen until the new bytecode has taken over the arguments and IL locals
+    pFrame->startIp = pNewCode;
+    ip = pNewCode->GetByteCodes();
+    pFrame->ip = ip;
+    pThreadContext->pStackPointer = pFrameEnd;
+    return ip;
+}
+
 static FORCEINLINE void ZeroSlots(int8_t* start, int32_t count)
 {
     LIMITED_METHOD_CONTRACT;
@@ -2415,6 +2443,19 @@ SWITCH_OPCODE:
                         ip = OnMethodHot(pInterpreterFrame, pFrame, pThreadContext, ip, weight);
                         pMethod = pFrame->startIp->Method;
                     }
+                    INTOP_NEXT;
+                }
+                INTOP_CASE(INTOP_PATCHPOINT)
+                {
+                    int32_t left = pMethod->tierCounter - INTERP_TIER_COUNT_LOOP;
+                    pMethod->tierCounter = left;
+                    if (UNLIKELY(left <= 0))
+                    {
+                        ip = OnLoopHot(pFrame, pThreadContext, ip);
+                        pMethod = pFrame->startIp->Method;
+                        INTOP_NEXT;
+                    }
+                    ip += 2;
                     INTOP_NEXT;
                 }
                 INTOP_CASE(INTOP_MEMBAR)

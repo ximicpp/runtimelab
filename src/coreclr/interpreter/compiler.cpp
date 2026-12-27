@@ -9,6 +9,7 @@
 #include "interpreter.h"
 #endif
 #include "stackmap.h"
+#include "patchpointinfo.h"
 
 #include <algorithm>
 #include <inttypes.h>
@@ -2027,6 +2028,12 @@ void InterpCompiler::PrepareInterpMethod()
         m_methodDataBuilder.AllocateInSection(InterpMethodDataSection::IntervalMaps,
             (uint32_t)m_asyncSuspendDataItems.GetSize() * (uint32_t)sizeof(int32_t));
     }
+
+    if (m_hasPatchpoints && !m_isThisModified && !m_isTempExposed)
+    {
+        m_methodDataBuilder.AllocateInSection(InterpMethodDataSection::PatchpointInfo,
+            PatchpointInfo::ComputeSize(m_numILVars), alignof(PatchpointInfo));
+    }
 }
 
 int32_t* InterpCompiler::GetCode(int32_t *pCodeSize)
@@ -2091,6 +2098,13 @@ InterpMethod* InterpCompiler::FinalizeMethodData(void* baseAddressRW, void* base
     assert(m_pEntrySafepointIns != nullptr);
     pMethodRW->auxiliaryEntryOpcodeIndex = m_pEntrySafepointIns->nativeOffset;
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES
+
+    if (m_methodDataBuilder.GetSectionSize(InterpMethodDataSection::PatchpointInfo) != 0)
+    {
+        uint32_t patchpointInfoOffset = m_methodDataBuilder.GetSectionOffset(InterpMethodDataSection::PatchpointInfo);
+        BuildPatchpointInfo((PatchpointInfo*)(rwBase + patchpointInfoOffset));
+        pMethodRW->pPatchpointInfo = (PatchpointInfo*)(rxBase + patchpointInfoOffset);
+    }
 
     // Copy async suspend data and fix up pointers
     uint32_t currentAsyncOffset = asyncSuspendDataOffset;
@@ -2234,6 +2248,7 @@ InterpCompiler::InterpCompiler(COMP_HANDLE compHnd,
     , m_hiddenArgumentVar(-1)
     , m_nextCallGenericContextVar(-1)
     , m_nextCallAsyncContinuationVar(-1)
+    , m_backEdgeCounts(GetMemPoolAllocator(IMK_BasicBlock))
     , m_leavesTable(GetMemPoolAllocator(IMK_EHClause))
     , m_dataItems(GetMemPoolAllocator(IMK_DataItem))
     , m_asyncSuspendDataItems(GetMemPoolAllocator(IMK_DataItem))
@@ -2373,6 +2388,8 @@ bool InterpCompiler::CompileMethod()
 
     if (m_hasLocalloc)
         FixLocallocRet();
+
+    RemoveDoubleCounts();
 
 #ifdef DEBUG
     if (IsInterpDumpActive())
@@ -2870,6 +2887,7 @@ void InterpCompiler::CreateBasicBlocks(CORINFO_METHOD_INFO* methodInfo)
             if (target >= codeSize)
                 BADCODE("ShortInlineBrTarget out of bounds");
             pTargetBB = GetBB(target);
+            pTargetBB->isLoopHead |= (target <= insOffset);
             if (opcode == CEE_LEAVE_S)
             {
                 CreateLeaveChainIslandBasicBlocks(methodInfo, insOffset, pTargetBB);
@@ -2882,6 +2900,7 @@ void InterpCompiler::CreateBasicBlocks(CORINFO_METHOD_INFO* methodInfo)
             if (target >= codeSize)
                 BADCODE("Branch target out of bounds");
             pTargetBB = GetBB(target);
+            pTargetBB->isLoopHead |= (target <= insOffset);
             if (opcode == CEE_LEAVE)
             {
                 CreateLeaveChainIslandBasicBlocks(methodInfo, insOffset, pTargetBB);
@@ -2902,7 +2921,7 @@ void InterpCompiler::CreateBasicBlocks(CORINFO_METHOD_INFO* methodInfo)
                 target = insOffset + getI4LittleEndian(ip);
                 if (target >= codeSize)
                     BADCODE("Switch target out of bounds");
-                GetBB(target);
+                GetBB(target)->isLoopHead |= (target < insOffset);
                 ip += 4;
             }
             GetBB((int32_t)(ip - codeStart));
@@ -3051,14 +3070,73 @@ void InterpCompiler::EmitTierCount(int32_t weight)
 }
 
 // Emit a loop safepoint and, when enabled, a profiler sampling point
-void InterpCompiler::EmitLoopSafepoint()
+void InterpCompiler::EmitLoopSafepoint(InterpBasicBlock *pTargetBB)
 {
     AddIns(INTOP_SAFEPOINT);
     EmitTierCount(INTERP_TIER_COUNT_LOOP);
+    if (m_pLastNewIns->opcode == INTOP_TIER_COUNT)
+        m_backEdgeCounts.Add({m_pLastNewIns, pTargetBB});
 #ifdef PERFTRACING_DISABLE_THREADS
     if (m_emitSamplingProfiler)
         AddIns(INTOP_PROF_SAMPLEPOINT);
 #endif // PERFTRACING_DISABLE_THREADS
+}
+
+// The patchpoint at the start of a loop counts the iterations. The code of a loop can come after a branch to it, so what
+// the back edges count can only be removed when all code has been generated.
+void InterpCompiler::RemoveDoubleCounts()
+{
+    for (int32_t i = 0; i < m_backEdgeCounts.GetSize(); i++)
+    {
+        InterpBasicBlock *pTargetBB = m_backEdgeCounts.Get(i).pTargetBB;
+        if ((pTargetBB != NULL) && pTargetBB->hasPatchpoint)
+            ClearIns(m_backEdgeCounts.Get(i).pIns);
+    }
+}
+
+// Whether a frame of this method can continue with the bytecode of the optimizing compiler in the middle of a loop
+// (on-stack replacement). See INTOP_PATCHPOINT.
+bool InterpCompiler::CanHavePatchpoints()
+{
+    // Synchronized and async methods have state of their own in the frame
+    return m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0) &&
+           !m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_DEBUG_CODE) &&
+           !m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_REVERSE_PINVOKE) && !m_isSynchronized &&
+           !m_isAsyncMethodWithContextSaveRestore && !m_methodInfo->args.isAsyncCall() && !m_methodInfo->args.isVarArg();
+}
+
+// Called at the start of a basic block. At the start of a loop, the only values that are live are in arguments and IL
+// locals, if the IL stack is empty. Both have a fixed place in the frame. The code of handlers runs in another frame.
+void InterpCompiler::EmitPatchpoint()
+{
+    if (!m_pCBB->isLoopHead || (m_pStackPointer != m_pStackBase) || !CanHavePatchpoints())
+        return;
+
+    for (unsigned int i = 0; i < getEHcount(m_methodInfo); i++)
+    {
+        CORINFO_EH_CLAUSE clause;
+        getEHinfo(m_methodInfo, i, &clause);
+        uint32_t start = (clause.Flags == CORINFO_EH_CLAUSE_FILTER) ? clause.FilterOffset : clause.HandlerOffset;
+        if (((uint32_t)m_pCBB->ilOffset >= start) &&
+            ((uint32_t)m_pCBB->ilOffset < clause.HandlerOffset + clause.HandlerLength))
+            return;
+    }
+
+    AddIns(INTOP_PATCHPOINT);
+    m_pLastNewIns->data[0] = m_pCBB->ilOffset;
+    m_pCBB->hasPatchpoint = true;
+    m_hasPatchpoints = true;
+}
+
+// Describe the frame at the patchpoints. The locals are numbered as in the IL, with the arguments first.
+void InterpCompiler::BuildPatchpointInfo(PatchpointInfo* pInfo)
+{
+    pInfo->Initialize(m_numILVars, m_ILLocalsOffset + m_ILLocalsSize);
+    for (int32_t i = 0; i < m_numILVars; i++)
+    {
+        // The optimizing compiler finds out itself which locals other code can have the address of
+        pInfo->SetOffsetAndExposure(i, m_pVars[i].offset, false);
+    }
 }
 
 // ilOffset represents relative branch offset
@@ -3068,13 +3146,13 @@ void InterpCompiler::EmitBranch(InterpOpcode opcode, int32_t ilOffset)
     if (target < 0 || target >= m_ILCodeSize)
         BADCODE("code jumps to outer space");
 
-    // Back edge, including a branch to itself, emit safepoint
-    if (ilOffset <= 0)
-        EmitLoopSafepoint();
-
     InterpBasicBlock *pTargetBB = m_ppOffsetToBB[target];
     if (pTargetBB == NULL)
         BADCODE("code jumps to invalid offset");
+
+    // Back edge, including a branch to itself, emit safepoint
+    if (ilOffset <= 0)
+        EmitLoopSafepoint(pTargetBB);
 
     if (ilOffset <= 0)
         pTargetBB->isBackwardBranchTarget = true;
@@ -3234,6 +3312,7 @@ void InterpCompiler::EmitStoreVar(int32_t var)
     {
         m_shadowCopyOfThisPointerActuallyNeeded = true;
     }
+    m_isThisModified |= (var == 0) && m_methodInfo->args.hasThis();
 
     InterpType interpType = m_pVars[var].interpType;
     CHECK_STACK(1);
@@ -3279,7 +3358,7 @@ void InterpCompiler::EmitLeave(int32_t ilOffset, int32_t target)
         pTargetBB->isBackwardBranchTarget = true;
 
     if (target <= ilOffset)
-        EmitLoopSafepoint();
+        EmitLoopSafepoint(pTargetBB);
 
     m_pStackPointer = m_pStackBase;
 
@@ -7259,6 +7338,7 @@ void InterpCompiler::EmitLdLocA(int32_t var)
     {
         m_shadowCopyOfThisPointerActuallyNeeded = true;
     }
+    m_isThisModified |= (var == 0) && m_methodInfo->args.hasThis();
 
     if (m_pCBB->clauseType == BBClauseFilter)
     {
@@ -9444,6 +9524,10 @@ retry_emit:
                     m_pLastNewIns->data[0] = m_pVars[m_paramArgIndex].offset;
                 }
             }
+            if (m_pCBB->emitState == BBStateEmitting)
+            {
+                EmitPatchpoint();
+            }
         }
 
         int32_t opcodeSize = CEEOpcodeSize(m_ip, codeEnd);
@@ -10556,6 +10640,7 @@ retry_emit:
                 InterpBasicBlock **targetBBTable = getAllocator(IMK_SwitchTable).allocate<InterpBasicBlock*>(n);
                 uint32_t *targetOffsets = getAllocator(IMK_SwitchTable).allocate<uint32_t>(n);
                 bool hasBackwardTarget = false;
+                InterpBasicBlock *pBackwardTargetBB = NULL;
 
                 for (uint32_t i = 0; i < n; i++)
                 {
@@ -10568,6 +10653,8 @@ retry_emit:
                     if (offset < 0)
                     {
                         targetBB->isBackwardBranchTarget = true;
+                        // With more than one loop, the count stays: one of them may have no patchpoint
+                        pBackwardTargetBB = (!hasBackwardTarget || (pBackwardTargetBB == targetBB)) ? targetBB : NULL;
                         hasBackwardTarget = true;
                     }
                     targetOffsets[i] = target;
@@ -10598,7 +10685,7 @@ retry_emit:
                 }
 
                 if (hasBackwardTarget)
-                    EmitLoopSafepoint();
+                    EmitLoopSafepoint(pBackwardTargetBB);
 
 #ifdef TARGET_64BIT
                 if (m_pStackPointer->GetStackType() == StackTypeI)
@@ -11640,6 +11727,7 @@ retry_emit:
                         EmitPushUnboxAnyNullable(embedInfo, m_pStackPointer[0].var, g_stackTypeFromInterpType[GetInterpType(m_compHnd->asCorInfoType(resolvedToken.hClass))], resolvedToken.hClass);
                         m_pStackPointer--;
                         EmitLdLocA(m_pStackPointer[0].var);
+                        m_isTempExposed = true;
                     }
                 }
                 else
