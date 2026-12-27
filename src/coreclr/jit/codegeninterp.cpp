@@ -4464,6 +4464,12 @@ void InterpCodeGen::EmitBlock(BasicBlock* block)
             }
             break;
         case BBJ_CALLFINALLYRET:
+            if (m_compiler->opts.compDbgCode)
+            {
+                // The return address of the finally has no IL offset, so that the call stack shows the method only
+                // once. Without this it would have the one of the code behind the try statement.
+                Op(INTOP_DEBUG_SEQ_POINT);
+            }
             EmitJump(block->GetFinallyContinuation());
             break;
         case BBJ_EHFINALLYRET:
