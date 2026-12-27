@@ -5097,7 +5097,7 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
     activePhaseChecks = PhaseChecks::CHECK_NONE;
     activePhaseDumps  = PhaseDumps::DUMP_NONE;
 
-    if (m_dfsTree == nullptr)
+    if (opts.OptimizationEnabled() && (m_dfsTree == nullptr))
     {
         m_dfsTree = fgComputeDfs();
     }

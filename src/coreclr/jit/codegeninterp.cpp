@@ -249,7 +249,7 @@ int32_t InterpCodeGen::AllocTemp(TempKind kind)
         m_freeTemps[kind].pop_back();
         return offset;
     }
-    if (m_final && (m_tempCur[kind] == m_tempMax[kind]))
+    if (m_tempsFixed && (m_tempCur[kind] == m_tempMax[kind]))
     {
         Bailout("more temps than in the first pass");
     }
@@ -270,7 +270,7 @@ int32_t InterpCodeGen::AllocStructTemp(ClassLayout* layout)
             return (int32_t)i;
         }
     }
-    if (m_final)
+    if (m_tempsFixed)
     {
         Bailout("more struct temps than in the first pass");
     }
@@ -458,6 +458,23 @@ static void SetNodeIndex(GenTree* node, unsigned index)
 static unsigned NodeIndex(GenTree* node)
 {
     return (unsigned)node->GetVN(VNK_Liberal);
+}
+
+// While the number of temps is guessed, they hold the number of calls before the node, and what happens to its value.
+enum TempUse : unsigned
+{
+    TU_None,      // no user
+    TU_Temp,      // in a temp
+    TU_InPlace,   // written right to a local or to an argument
+    TU_Contained, // part of its user
+};
+static void SetTempUse(GenTree* node, unsigned callsBefore, TempUse use)
+{
+    node->SetVNs(ValueNumPair((ValueNum)callsBefore, (ValueNum)use));
+}
+static TempUse GetTempUse(GenTree* node)
+{
+    return (TempUse)node->GetVN(VNK_Conservative);
 }
 
 InterpCodeGen::NodeInfo& InterpCodeGen::Info(GenTree* node)
@@ -4111,6 +4128,9 @@ void InterpCodeGen::FindUsedLocals()
         // A debugger can show all locals of the IL
         memset(m_lclUsed, true, comp->info.compLocalsCount * sizeof(bool));
     }
+
+    const bool guessTemps = !comp->opts.OptimizationEnabled();
+    unsigned   callCount  = 0;
     for (BasicBlock* const block : comp->Blocks())
     {
         for (GenTree* const node : LIR::AsRange(block))
@@ -4125,8 +4145,239 @@ void InterpCodeGen::FindUsedLocals()
                     m_lclUsed[varDsc->lvParentLcl] = true;
                 }
             }
+            if (guessTemps)
+            {
+                SetTempUse(node, callCount, TU_None);
+                callCount += node->IsCall() ? 1 : 0;
+            }
         }
     }
+    if (guessTemps)
+    {
+        m_hasCall = (callCount != 0) || comp->compJmpOpUsed;
+        GuessTemps();
+    }
+}
+
+//------------------------------------------------------------------------
+// GuessTemps: Guess the number of temps, so that the first version of a method needs only one pass in most cases.
+//
+// Notes:
+//    This walks backwards through each block, because the user of a value decides if the value needs a temp. See
+//    AnalyzeBlock and DestFor for the exact rules.
+//
+void InterpCodeGen::GuessTemps()
+{
+    for (BasicBlock* const block : m_compiler->Blocks())
+    {
+        int32_t     live[TK_Count] = {};
+        LIR::Range& range          = LIR::AsRange(block);
+        for (LIR::Range::ReverseIterator it = range.rbegin(); it != range.rend(); ++it)
+        {
+            GenTree* const node = *it;
+            const TempUse  use  = GetTempUse(node);
+            if (use == TU_Contained)
+            {
+                continue; // see the user
+            }
+            const TempKind kind                 = KindOf(node->TypeGet());
+            int32_t        shortLived[TK_Count] = {};
+            if (!node->OperIsLeaf())
+            {
+                GuessOperands(node, live, shortLived);
+                if ((use == TU_None) && (node->IsValue() || node->IsCall()) && !varTypeIsStruct(node))
+                {
+                    shortLived[kind]++; // the result is not used
+                }
+            }
+            for (int i = 0; i < TK_Count; i++)
+            {
+                m_tempMax[i] = max(m_tempMax[i], live[i] + shortLived[i]);
+            }
+            live[kind] -= (use == TU_Temp) ? 1 : 0;
+        }
+    }
+}
+
+//------------------------------------------------------------------------
+// IsImmOperand: Whether a constant is part of the instruction of its user, see EmitBinary and EmitJTrue.
+//
+static bool IsImmOperand(GenTree* user, GenTree* op)
+{
+    if (!op->OperIs(GT_CNS_INT) || user->gtOverflowEx() ||
+        (!user->OperIsIndir() && !FitsIn<int32_t>(op->AsIntCon()->IconValue())))
+    {
+        return false;
+    }
+    switch (user->OperGet())
+    {
+        case GT_IND:
+            return true;
+        case GT_STOREIND:
+            return (op == user->AsIndir()->Addr()) && !varTypeIsGC(user);
+        case GT_ADD:
+        case GT_MUL:
+        case GT_AND:
+        case GT_OR:
+        case GT_XOR:
+        case GT_LSH:
+        case GT_RSH:
+        case GT_RSZ:
+            return op == user->gtGetOp2();
+        case GT_SUB:
+            return true;
+        case GT_LT:
+        case GT_LE:
+        case GT_GT:
+        case GT_GE:
+            return (GetTempUse(user) == TU_Contained) && (genTypeSize(op) == 4);
+        case GT_EQ:
+        case GT_NE:
+            return GetTempUse(user) == TU_Contained;
+        default:
+            return false;
+    }
+}
+
+//------------------------------------------------------------------------
+// GuessOperand: Count the temp that a value needs until its user has run.
+//
+// Arguments:
+//    user       - The instruction, or a contained part of it
+//    op         - One of its operands
+//    argType    - The type of the parameter if this is an argument of a call to a method, else TYP_UNDEF
+//    live       - Counts the temps that are live before the user
+//    shortLived - Counts the temps that the user needs in addition, while it runs
+//
+void InterpCodeGen::GuessOperand(GenTree* user, GenTree* op, var_types argType, int32_t* live, int32_t* shortLived)
+{
+    if (!op->IsValue())
+    {
+        return;
+    }
+    const bool isArg = (argType != TYP_UNDEF);
+    TempUse    use   = TU_Temp;
+    switch (op->OperGet())
+    {
+        case GT_CNS_INT:
+        case GT_CNS_DBL:
+            if (isArg)
+            {
+                // A small argument is extended. The temp is free again before the next argument.
+                shortLived[TK_Other] = max(shortLived[TK_Other], varTypeIsSmall(argType) ? 1 : 0);
+            }
+            else if (!user->OperIsLocalStore() && !IsImmOperand(user, op))
+            {
+                shortLived[TK_Other]++;
+            }
+            return;
+
+        case GT_LCL_VAR:
+        case GT_LCL_FLD:
+        {
+            LclVarDsc* const varDsc = m_compiler->lvaGetDesc(op->AsLclVarCommon());
+            if (!varTypeIsSmall(op) ||
+                !(op->OperIs(GT_LCL_FLD) || IsSmallInPlace(varDsc) || varDsc->lvNormalizeOnLoad()))
+            {
+                use = TU_Contained;
+            }
+            break;
+        }
+
+        case GT_EQ:
+        case GT_NE:
+        case GT_LT:
+        case GT_LE:
+        case GT_GT:
+        case GT_GE:
+            use = user->OperIs(GT_JTRUE) ? TU_Contained : TU_Temp;
+            break;
+
+        case GT_INDEX_ADDR:
+            use = IsElementAccess(user) ? TU_Contained : TU_Temp;
+            break;
+
+        case GT_ARR_LENGTH:
+            use = user->OperIs(GT_BOUNDS_CHECK) ? TU_Contained : TU_Temp;
+            break;
+
+        case GT_CAST:
+            use = IsTruncatingCast(op) ? TU_Contained : TU_Temp;
+            break;
+
+        case GT_ADD:
+            if (((user->OperIsIndir() && (user->AsIndir()->Addr() == op)) ||
+                 (user->OperIs(GT_ADD) && (GetTempUse(user) == TU_Contained))) &&
+                !op->gtOverflow() && op->gtGetOp2()->OperIs(GT_CNS_INT))
+            {
+                use = TU_Contained;
+            }
+            break;
+
+        case GT_LCL_ADDR:
+            use = (user->OperIsIndir() || user->OperIs(GT_ADD)) ? TU_Contained : TU_Temp;
+            break;
+
+        case GT_FIELD_LIST:
+            use = TU_Contained;
+            break;
+
+        default:
+            if (varTypeIsStruct(op))
+            {
+                use = op->OperIsIndir() ? TU_Contained : TU_InPlace; // temps for structs are not counted here
+            }
+            break;
+    }
+
+    if (use == TU_Temp)
+    {
+        // See DestFor
+        if (user->OperIsLocalStore() && (user->gtPrev == op))
+        {
+            use = TU_InPlace;
+        }
+        else if (isArg && !varTypeIsStruct(argType) && !varTypeIsSmall(argType) && !IsWidened(argType, op) &&
+                 (NodeIndex(op) + (op->IsCall() ? 1 : 0) == NodeIndex(user)))
+        {
+            use = TU_InPlace; // no other call in between
+        }
+        else
+        {
+            live[KindOf(op->TypeGet())]++;
+        }
+    }
+    SetTempUse(op, NodeIndex(op), use);
+    if ((use == TU_Contained) && !op->OperIsLeaf())
+    {
+        SetTempUse(op, NodeIndex(user), use);
+        GuessOperands(op, live, shortLived);
+    }
+}
+
+void InterpCodeGen::GuessOperands(GenTree* node, int32_t* live, int32_t* shortLived)
+{
+    if (node->IsCall() && !node->AsCall()->IsHelperCall())
+    {
+        for (CallArg& arg : node->AsCall()->gtArgs.Args())
+        {
+            GuessOperand(node, arg.GetNode(), arg.GetSignatureType(), live, shortLived);
+        }
+        if (node->AsCall()->gtControlExpr != nullptr)
+        {
+            GuessOperand(node, node->AsCall()->gtControlExpr, TYP_UNDEF, live, shortLived);
+        }
+        return;
+    }
+    node->VisitOperands([&](GenTree* op) {
+        GuessOperand(node, op, TYP_UNDEF, live, shortLived);
+        if (node->IsCall() && (genTypeSize(genActualType(op)) == 4) && !op->OperIs(GT_CNS_INT) &&
+            !node->AsCall()->IsHelperCall(CORINFO_HELP_ARRADDR_ST))
+        {
+            shortLived[TK_Other]++; // helpers get 64 bits
+        }
+        return GenTree::VisitResult::Continue;
+    });
 }
 
 //------------------------------------------------------------------------
@@ -6270,17 +6521,30 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
         m_refLoops  = new (comp, CMK_Codegen) RefLoop[comp->fgBBNumMax + 1];
     }
 
+    // The first pass finds the number of temps, the constants that are used in loops, and the live ranges. The first
+    // version of a method has to be cheap: a single pass is enough if the guess for the number of temps is right.
     FindUsedLocals();
+    int32_t guess[TK_Count];
+    memcpy(guess, m_tempMax, sizeof(guess));
+    INDEBUG(const bool hasCall = m_hasCall);
+    m_final = !comp->opts.OptimizationEnabled();
     Layout();
     EmitAll();
+    assert(comp->opts.OptimizationEnabled() || (m_hasCall == hasCall));
 
-    m_final = true;
-    if (m_lclRanges != nullptr)
+    const bool guessedRight = (memcmp(guess, m_tempCur, sizeof(guess)) == 0) && m_structTemps.empty();
+    if (comp->opts.OptimizationEnabled() || !guessedRight)
     {
-        ComputeLiveRanges();
+        if (m_lclRanges != nullptr)
+        {
+            ComputeLiveRanges();
+        }
+        memcpy(m_tempMax, m_tempCur, sizeof(guess));
+        m_final      = true;
+        m_tempsFixed = true;
+        Layout();
+        EmitAll();
     }
-    Layout();
-    EmitAll();
     CheckFrameSize(m_callArgs + m_maxCallArgs);
     CheckFrameGrowth();
 #if INTERP_USE_HANDLER_FUNCTIONS

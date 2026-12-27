@@ -178,7 +178,8 @@ class InterpCodeGen
     };
 
     Compiler* m_compiler;
-    bool      m_final                   = false; // second pass
+    bool      m_final                   = false; // the last pass, or the only one
+    bool      m_tempsFixed              = false; // the number of temps is known
     bool      m_hasCombinedInstructions = false;
 
     // Frame layout
@@ -357,6 +358,9 @@ class InterpCodeGen
     int32_t ArgumentSlot(int32_t index);
 
     void     FindUsedLocals();
+    void     GuessTemps();
+    void     GuessOperand(GenTree* user, GenTree* op, var_types argType, int32_t* live, int32_t* shortLived);
+    void     GuessOperands(GenTree* node, int32_t* live, int32_t* shortLived);
     void     RecordAccess(const NodeInfo& info, int32_t index);
     void     ComputeLiveRanges();
     SlotKind SlotKindOf(LclVarDsc* varDsc, unsigned slot);

@@ -261,7 +261,8 @@ parameters | constants | locals | locals to zero | GC locals | GC temporaries | 
 
 Slots have eight bytes, and structs take as many as they need. Fields of promoted structs have their own slots, or stay in the
 parent if the promotion is dependent. Temporaries are assigned while code is generated, but the layout needs to know their number.
-The code is therefore generated twice: the first pass counts, and the second pass uses the final offsets.
+The code is therefore generated twice: the first pass counts, and the second pass uses the final offsets. With MinOpts the numbers are
+guessed first (`InterpCodeGen::GuessTemps`), and about 98% of the methods need only one pass.
 
 Locals share a slot if they are not live at the same time and are of the same kind for the GC (`InterpCodeGen::ComputeLiveRanges`).
 Frames can still be larger than in tier 0, because they contain the locals of inlined methods. A recursion that fits into the
