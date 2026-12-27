@@ -11514,6 +11514,18 @@ void CInterpreterJitInfo::getCallInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CO
     pResult->methodFlags |= GetCompiledAttrib(pResult->hMethod);
 }
 
+void CInterpreterJitInfo::reportMetadata(const char* key, const void* value, size_t length)
+{
+    STANDARD_VM_CONTRACT;
+
+    if (strcmp(key, "InterpSkipReason") == 0)
+    {
+        JIT_TO_EE_TRANSITION();
+        InterpreterTieringManager::ReportFallback(m_pMethodBeingCompiled, static_cast<const char*>(value));
+        EE_TO_JIT_TRANSITION();
+    }
+}
+
 LPVOID CInterpreterJitInfo::GetCookieForInterpreterCalliSig(CORINFO_SIG_INFO* szMetaSig)
 {
     InterpreterCalliCookie result = NULL;
@@ -13207,6 +13219,10 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
 
         if (FAILED(ret))
         {
+            if (ret != CORJIT_SKIPPED) // see CInterpreterJitInfo::reportMetadata
+            {
+                InterpreterTieringManager::ReportFallback(nativeCodeVersion.GetMethodDesc(), (ret == CORJIT_BADCODE) ? "invalid IL" : "error in the JIT");
+            }
             comp->ResetForJitRetry();
             ret = CORJIT_SKIPPED;
         }
@@ -13718,17 +13734,28 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         {
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
         }
+        const char* ineligibleReason = NULL;
         if ((InterpreterTieringManager::GetMode() != InterpreterTieringManager::Mode::Disabled) &&
             ftn->IsILStub() && ftn->AsDynamicMethodDesc()->IsMulticastStub())
         {
             // This stub has a loop, and stubs are compiled only once
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER1);
         }
+        else if (!isForInterpreterTier0 && !isForInterpreterTier1)
+        {
+            ineligibleReason = InterpreterTieringManager::GetIneligibleReason(nativeCodeVersion);
+        }
         ret = UnsafeJitFunctionWorker(interpreterMgr, &interpreterJitInfo, nativeCodeVersion, pSizeOfCode);
 
         // If successful, record data.
         if (ret)
         {
+            // The interpreter can skip a method selected for the native JIT. Only report actual bytecode.
+            if (ineligibleReason != NULL)
+            {
+                InterpreterTieringManager::ReportFallback(ftn, ineligibleReason);
+            }
+
             sizeOfILCode = interpreterJitInfo.getMethodInfoInternal()->ILCodeSize;
 
 #ifdef FEATURE_READYTORUN_AUXILIARY_MODULES

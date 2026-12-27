@@ -62,12 +62,22 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
 }
 
 //------------------------------------------------------------------------
-// Bailout: Stop generating bytecode for this method. The JIT returns CORJIT_SKIPPED.
+// interpSkipMethod: Leave the method to the interpreter's own compiler. The JIT returns CORJIT_SKIPPED.
 //
+void DECLSPEC_NORETURN interpSkipMethod(Compiler* comp, const char* reason)
+{
+    JITDUMP("Interpreter JIT skips the method: %s\n", reason);
+    // If only the inlining of a method fails, its caller is still compiled
+    if (!comp->compIsForInlining())
+    {
+        JitMetadata::report(comp, JitMetadata::InterpSkipReason, reason, strlen(reason));
+    }
+    fatal(CORJIT_SKIPPED);
+}
+
 void InterpCodeGen::Bailout(const char* reason)
 {
-    JITDUMP("Interpreter codegen bailout: %s\n", reason);
-    fatal(CORJIT_SKIPPED);
+    interpSkipMethod(m_compiler, reason);
 }
 
 //------------------------------------------------------------------------
@@ -5737,10 +5747,25 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     JITDUMP("*************** In InterpCodeGen::CompileMethod()\n");
 
     // Everything that can bail out must run before BuildOutput allocates the method's memory.
-    if (comp->opts.IsReversePInvoke() || comp->opts.compDbgCode || comp->compIsAsync() || comp->info.compIsVarArgs ||
-        comp->compJmpOpUsed)
+    if (comp->opts.IsReversePInvoke())
     {
-        Bailout("method kind");
+        Bailout("UnmanagedCallersOnly");
+    }
+    if (comp->opts.compDbgCode)
+    {
+        Bailout("debuggable code");
+    }
+    if (comp->compIsAsync())
+    {
+        Bailout("runtime async");
+    }
+    if (comp->info.compIsVarArgs)
+    {
+        Bailout("varargs");
+    }
+    if (comp->compJmpOpUsed)
+    {
+        Bailout("jmp");
     }
 
     if (comp->opts.OptimizationEnabled())

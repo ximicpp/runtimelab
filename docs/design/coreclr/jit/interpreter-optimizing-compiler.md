@@ -49,6 +49,7 @@ executable.
 | `DOTNET_InterpTieringThreshold` | 1000 (`3E8`) | How hot a method has to be. A call counts 32, a loop iteration counts 1. |
 | `DOTNET_InterpTieringExcludeAssemblies` | none | Simple names of assemblies, separated by semicolons or white space. Case does not matter. Their methods are not optimized. |
 | `DOTNET_InterpOptimizerName` | `clrjit_universal_interp_<arch>` | File name of the optimizer. It is loaded from the directory of the runtime. |
+| `DOTNET_InterpReportFallbacks` | 0 | 1: print each method that the optimizer does not compile. 2: also stop the process, see [Fallback](#fallback). |
 
 As for all `DOTNET_` settings, numbers are hexadecimal.
 
@@ -394,6 +395,10 @@ The optimizer finds out whether it supports a method before it allocates memory 
 - LIR nodes without an implementation.
 
 The caller then uses the interpreter's compiler. This keeps the optimizer simple: a gap costs performance, not correctness.
+
+With `DOTNET_InterpReportFallbacks=1`, the runtime prints each method that keeps the bytecode of the interpreter's compiler, and the
+reason. This includes interpreted methods that it never gives to the optimizer, such as IL stubs. Methods that the interpreter
+skips and the native JIT compiles are not reported. With 2, a reported fallback also stops the process.
 
 The JIT does not optimize methods over certain limits, for example 60,000 bytes of IL or 2,000 blocks. Here, methods up to five times
 as large are optimized without the phases that need SSA and the ones for loops, whose time and memory grow faster than the method
