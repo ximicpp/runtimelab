@@ -97,6 +97,13 @@ class InterpCodeGen
         int32_t offset;
     };
 
+    // A range of the code in which no reference dies
+    struct CodeRange
+    {
+        int32_t start;
+        int32_t end;
+    };
+
     struct StructTemp
     {
         ClassLayout* layout;
@@ -216,7 +223,19 @@ class InterpCodeGen
     jitstd::vector<BranchReloc> m_relocs;
     jitstd::vector<ArgRange>    m_argRanges;
     jitstd::vector<ILMapping>   m_ilMappings;
-    int32_t                     m_debugEnter = -1; // INTOP_DEBUG_METHOD_ENTER that has no offset yet
+
+    // Without optimizations there are no live ranges. A reference is dead behind the last instruction that uses its
+    // slot, or behind the loop around it. See FindRefEnds.
+    static constexpr int32_t  REF_END_NONE   = INT32_MAX; // the slot is reported for the whole method
+    static constexpr unsigned MAX_DYING_REFS = 16;
+    int32_t*                  m_refEnd       = nullptr; // for each local
+    jitstd::vector<int32_t>   m_refTempEnd;             // for each TK_Ref
+    jitstd::vector<unsigned>  m_refUses;                // locals that the current node uses
+    jitstd::vector<CodeRange> m_refRanges;              // loops and combined instructions, in the order of their ends
+    int32_t                   m_combinedAt = -1;        // the current node has removed the instruction at this offset
+    int32_t                   m_lastStop   = 0;         // start of the last call, with its arguments, or branch back
+
+    int32_t m_debugEnter = -1; // INTOP_DEBUG_METHOD_ENTER that has no offset yet
 
     // Where a debugger finds the result of a call, right after the call
     struct CallReturn
@@ -283,6 +302,10 @@ class InterpCodeGen
     TempKind KindOf(var_types type);
     int32_t  AllocStructTemp(ClassLayout* layout);
     void     ReleaseConsumed(size_t mark = 0);
+    int32_t& RefTempEnd(int32_t offset);
+    void     InitRefEnds();
+    void     EndRefUses(size_t mark = 0);
+    void     FindRefEnds();
     void     SetTemp(NodeInfo& info, var_types type);
 
     // Operands

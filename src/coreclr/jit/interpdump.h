@@ -12,6 +12,9 @@
 // interpreter library's own dump (DumpCompiledCode in interpreter/compiler.cpp).
 void dumpInterpCode(const int32_t* code, int32_t codeSizeSlots);
 
+// Verify that all instructions that have the frame slot i as an operand end at or before slotEnds[i].
+void checkInterpSlotEnds(const int32_t* code, int32_t codeSizeSlots, const int32_t* slotEnds, int32_t slotCount);
+
 #endif // DEBUG
 
 #endif // _INTERPDUMP_H_

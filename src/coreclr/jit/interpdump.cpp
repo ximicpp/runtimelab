@@ -119,4 +119,21 @@ void dumpInterpCode(const int32_t* code, int32_t codeSizeSlots)
     printf("End of method: %04x: IR_%04x\n", (int32_t)interpConvertOffset((int32_t)(ip - code)), (int32_t)(ip - code));
 }
 
+void checkInterpSlotEnds(const int32_t* code, int32_t codeSizeSlots, const int32_t* slotEnds, int32_t slotCount)
+{
+    const int32_t* ip = code;
+    while (ip < code + codeSizeSlots)
+    {
+        const int32_t opLen    = (*ip == INTOP_SWITCH) ? 3 + ip[2] : s_interpOpLen[*ip];
+        const int32_t len      = (opLen != 0) ? opLen : 1;
+        const int     operands = s_interpOpDVars[*ip] + s_interpOpSVars[*ip];
+        for (int i = 1; i <= operands; i++)
+        {
+            const int32_t slot = ip[i] / (int32_t)sizeof(int64_t);
+            assert((slot < 0) || (slot >= slotCount) || ((ip - code) + len <= slotEnds[slot]));
+        }
+        ip += len;
+    }
+}
+
 #endif // DEBUG

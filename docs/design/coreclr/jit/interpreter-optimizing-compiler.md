@@ -358,6 +358,12 @@ The information uses the existing encoder and decoder, with offsets relative to 
 
 - Locals and temporaries with references are *untracked*: they are zeroed on entry and reported for the whole method. References,
   byrefs and other values use different temporaries, so that a slot never changes its kind.
+- In the first version of a method, there are no live ranges. A reference local or temporary is reported up to the last instruction
+  that uses it, or up to the end of the loop around that instruction. No branch leads back from there to a use of the slot, so a
+  slot that the GC does not update any more is never reported again. This matters for a method that keeps running in its first
+  version, because nothing replaces its frame. Methods with exception handlers, async methods and debuggable code report all locals
+  for the whole method, as do parameters, byrefs, structs and address-exposed locals. So does a method in which more than 16
+  references die early, because each of them makes the GC information larger and slower to encode.
 - Outgoing arguments are reported as pinned interior pointers during the call instruction, also while the runtime looks up the
   target, because the callee can report them as well.
 
