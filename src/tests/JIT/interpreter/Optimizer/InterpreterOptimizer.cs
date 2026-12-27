@@ -4289,4 +4289,122 @@ public unsafe class InterpreterOptimizer
         // The stack overflows if these are not tail calls
         Assert.False(even(3_000_001));
     }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Dynamic methods, which are freed when nobody uses them any more, and the marshalling code of P/Invoke methods
+
+    private class DynamicMethodTarget
+    {
+        public int Value;
+        public virtual int Add(int i) => Value + i;
+    }
+
+    // int M(DynamicMethodTarget target, int count)
+    // {
+    //     int sum = 0;
+    //     try { for (int i = 0; i < count; i++) sum += target.Add(i) + "constant".Length; }
+    //     catch (NullReferenceException) { sum = -constant; }
+    //     return sum;
+    // }
+    private static Func<DynamicMethodTarget, int, int> CreateDynamicMethod(int constant)
+    {
+        // The name of the owner matches DOTNET_Interpreter in the project files
+        DynamicMethod method = new DynamicMethod("InterpreterOptimizerDynamic", typeof(int), new[] { typeof(DynamicMethodTarget), typeof(int) }, typeof(InterpreterOptimizer), skipVisibility: true);
+        ILGenerator il = method.GetILGenerator();
+        LocalBuilder sum = il.DeclareLocal(typeof(int));
+        LocalBuilder i = il.DeclareLocal(typeof(int));
+        Label condition = il.DefineLabel();
+        Label body = il.DefineLabel();
+        il.BeginExceptionBlock();
+        il.Emit(OpCodes.Br, condition);
+        il.MarkLabel(body);
+        il.Emit(OpCodes.Ldloc, sum);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, i);
+        il.Emit(OpCodes.Callvirt, typeof(DynamicMethodTarget).GetMethod("Add"));
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldstr, "constant" + constant);
+        il.Emit(OpCodes.Callvirt, typeof(string).GetProperty("Length").GetMethod);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, sum);
+        il.Emit(OpCodes.Ldloc, i);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, i);
+        il.MarkLabel(condition);
+        il.Emit(OpCodes.Ldloc, i);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Blt, body);
+        il.BeginCatchBlock(typeof(NullReferenceException));
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldc_I4, -constant);
+        il.Emit(OpCodes.Stloc, sum);
+        il.EndExceptionBlock();
+        il.Emit(OpCodes.Ldloc, sum);
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<Func<DynamicMethodTarget, int, int>>();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UseDynamicMethod(int constant, int calls)
+    {
+        Func<DynamicMethodTarget, int, int> method = CreateDynamicMethod(constant);
+        DynamicMethodTarget target = new DynamicMethodTarget { Value = constant };
+        int length = ("constant" + constant).Length;
+        for (int i = 0; i < calls; i++)
+        {
+            Assert.Equal((constant + length) * 5 + 10, method(target, 5));
+            Assert.Equal(0, method(null, 0));
+        }
+        Assert.Equal(-constant, method(null, 1));
+    }
+
+    [Fact]
+    public static void DynamicMethods()
+    {
+        UseDynamicMethod(1, WarmUp);
+
+        // Methods that are freed before, while and after the optimizer compiles them. Their descriptors are used again.
+        for (int i = 2; i < 200; i++)
+        {
+            UseDynamicMethod(i, i % 50);
+            if (i % 20 == 0)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+        }
+    }
+
+    [Fact]
+    public static void DynamicMethodsAreOptimized()
+    {
+        // The name of the owner matches DOTNET_Interpreter in the project files
+        DynamicMethod method = new DynamicMethod("DynamicMethodName", typeof(string), Type.EmptyTypes, typeof(InterpreterOptimizer));
+        ILGenerator il = method.GetILGenerator();
+        il.Emit(OpCodes.Call, typeof(InterpreterOptimizerInlinee).GetMethod(nameof(InterpreterOptimizerInlinee.Inlinee)));
+        il.Emit(OpCodes.Ret);
+        if (HasOptimizer())
+        {
+            CheckOptimized(method.CreateDelegate<Func<string>>(), "DynamicMethodName!");
+        }
+    }
+
+    // These are in this class because its name matches DOTNET_Interpreter in the project files
+    [DllImport("msvcrt", EntryPoint = "strlen", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern nint StringLengthWindows(string text);
+
+    [DllImport("libc", EntryPoint = "strlen", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern nint StringLengthUnix(string text);
+
+    [Fact]
+    public static void MarshalledPInvokes()
+    {
+        for (int i = 0; i < WarmUp; i++)
+        {
+            string text = new string('x', i % 100);
+            Assert.Equal(text.Length, (int)(OperatingSystem.IsWindows() ? StringLengthWindows(text) : StringLengthUnix(text)));
+        }
+    }
 }

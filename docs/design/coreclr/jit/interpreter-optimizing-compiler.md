@@ -126,7 +126,9 @@ If tiering for interpreted methods becomes permanent, the two workers could shar
 
 ### Methods that are not compiled again
 
-- Dynamic methods and IL stubs. They are often short-lived, and their resolvers keep track of one block of code only.
+- IL stubs. Their IL is freed when they are compiled. Only the stub of a multicast delegate is compiled by the optimizer, right
+  away, because it contains a loop. The marshalling code of a P/Invoke method is not such a stub: its IL is generated again for the
+  second compilation.
 - Code versions other than the default one, that is, methods that a profiler has rewritten (ReJIT).
 - Methods of modules with Edit and Continue enabled, and methods with optimizations disabled.
 - Methods of the assemblies that `DOTNET_InterpTieringExcludeAssemblies` lists, for example because the optimizer has a problem
@@ -166,6 +168,9 @@ object of the `LoaderAllocator`. The worker turns it into a strong reference whi
 is gone. An unload can therefore finish later, by up to the time that the methods of the assembly in the list take to compile. On
 Windows, the file of the assembly stays open that long. Tests that expect an assembly to be gone after a fixed number of
 collections can fail for this reason with `interpmode1_tiering`.
+
+Dynamic methods work in the same way: the list refers to their managed resolver, and their two versions are freed when the resolver
+is gone.
 
 The worker thread exits when it has had nothing to do for four seconds. If the thread cannot be created or if memory runs out,
 the affected method keeps its bytecode, and the program does not notice.
@@ -476,7 +481,7 @@ prints a line with `DOTNET_InterpMode=3`.
 | Today compiled by the existing compiler | Direction |
 | --- | --- |
 | Methods without optimizations, for example for debugging or Edit and Continue | Compile them with minimal optimizations. Debuggers need the locations of variables. |
-| Dynamic methods, IL stubs and methods that a profiler has rewritten | Compile them once, without tiering. Their resolvers then still have one block of code to keep track of. |
+| IL stubs and methods that a profiler has rewritten | Compile them once, without tiering. |
 | Runtime async methods | Emit the suspension and resumption opcodes, and the table of suspension points in `InterpMethod`. |
 | Methods with explicit tail calls or `jmp` | Use the tail call opcodes of the interpreter instead of the helpers of the JIT. |
 | Methods with `UnmanagedCallersOnlyAttribute` | Follow the conventions of the existing compiler. |
@@ -581,5 +586,4 @@ These apply to the prototype. [What is missing](#what-is-missing) lists what a b
   tier 0 at their old offsets and place its own slots behind them. `INTOP_TIER_COUNT` in loops would be the patchpoint.
 - **Profile data.** Tier 0 could collect block counts and class profiles for the optimizer.
 - **32-bit targets.** The code generator assumes that a pointer fills a slot.
-- **Dynamic methods.** Freeing two versions needs a change in their resolvers.
 - **Variable locations** for debuggers.
