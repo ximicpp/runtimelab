@@ -35,9 +35,9 @@ INSTRUCTION_VALUE(LDLOCA, void*, LOCAL_SLOT(2))
     INSTRUCTION_VALUE(AND_ ## suffix, utype, VAR(2, utype) & VAR(3, utype)) \
     INSTRUCTION_VALUE(OR_ ## suffix, utype, VAR(2, utype) | VAR(3, utype)) \
     INSTRUCTION_VALUE(XOR_ ## suffix, utype, VAR(2, utype) ^ VAR(3, utype)) \
-    INSTRUCTION_VALUE(SHL_ ## suffix, utype, VAR(2, utype) << VAR(3, int32_t)) \
-    INSTRUCTION_VALUE(SHR_ ## suffix, type, VAR(2, type) >> VAR(3, int32_t)) \
-    INSTRUCTION_VALUE(SHR_UN_ ## suffix, utype, VAR(2, utype) >> VAR(3, int32_t)) \
+    INSTRUCTION_VALUE(SHL_ ## suffix, utype, VAR(2, utype) << (VAR(3, int32_t) & ((bits) - 1))) \
+    INSTRUCTION_VALUE(SHR_ ## suffix, type, VAR(2, type) >> (VAR(3, int32_t) & ((bits) - 1))) \
+    INSTRUCTION_VALUE(SHR_UN_ ## suffix, utype, VAR(2, utype) >> (VAR(3, int32_t) & ((bits) - 1))) \
     INSTRUCTION_VALUE(NEG_ ## suffix, utype, 0 - VAR(2, utype)) \
     INSTRUCTION_VALUE(NOT_ ## suffix, utype, ~VAR(2, utype)) \
     INSTRUCTION_VALUE(ADD_ ## suffix ## _IMM, utype, VAR(2, utype) + (utype)(int64_t)IMM(3)) \
