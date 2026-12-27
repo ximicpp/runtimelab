@@ -749,13 +749,28 @@ internal sealed class FrameHelpers
         Data.InterpMethodContextFrame topContextFrame = _target.ProcessedData.GetOrAdd<Data.InterpMethodContextFrame>(topContextFramePtr);
         context.InstructionPointer = new TargetCodePointer((ulong)topContextFrame.Ip);
         context.StackPointer = topContextFramePtr;
-        context.FramePointer = topContextFrame.Stack;
         SetFirstArgRegister(context, interpreterFrame.Address);
+        context.FramePointer = GetInterpretedFramePointer(context, topContextFrame);
 
         uint flags = context.FullContextFlags;
         if (interpreterFrame.IsFaulting)
             flags |= ContextExceptionActive;
         context.RawContextFlags = flags;
+    }
+
+    // Mirrors native InterpreterFrame::GetFramePointer (frames.cpp): the first interpreted frame of an exception filter
+    // has its own stack, but its frame pointer is the address of the variables of its method.
+    // The first-argument register of the context has to be set.
+    private TargetPointer GetInterpretedFramePointer(IPlatformAgnosticContext context, Data.InterpMethodContextFrame frame)
+    {
+        if (frame.ParentPtr != TargetPointer.Null)
+            return frame.Stack;
+
+        TargetPointer interpreterFrame = GetFirstArgRegister(context);
+        TargetPointer? filterVariables = interpreterFrame == TargetPointer.Null
+            ? null
+            : _target.ProcessedData.GetOrAdd<Data.InterpreterFrame>(interpreterFrame).FilterVariables;
+        return filterVariables is TargetPointer variables && variables != TargetPointer.Null ? variables : frame.Stack;
     }
 
     /// <summary>
@@ -797,7 +812,7 @@ internal sealed class FrameHelpers
             Data.InterpMethodContextFrame parentFrame = _target.ProcessedData.GetOrAdd<Data.InterpMethodContextFrame>(currentFrame.ParentPtr);
             context.InstructionPointer = new TargetCodePointer((ulong)parentFrame.Ip);
             context.StackPointer = currentFrame.ParentPtr;
-            context.FramePointer = parentFrame.Stack;
+            context.FramePointer = GetInterpretedFramePointer(context, parentFrame);
         }
         else
         {
@@ -822,7 +837,7 @@ internal sealed class FrameHelpers
 
         context.InstructionPointer = new TargetCodePointer((ulong)parentFrame.Ip);
         context.StackPointer = currentFrame.ParentPtr;
-        context.FramePointer = parentFrame.Stack;
+        context.FramePointer = GetInterpretedFramePointer(context, parentFrame);
         context.RawContextFlags = context.FullContextFlags;
         return true;
     }

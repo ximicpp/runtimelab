@@ -2301,6 +2301,7 @@ public:
         , m_SSP(0)
 #endif
         , m_continuation(NULL)
+        , m_filterVariables((TADDR)NULL)
     {
         WRAPPER_NO_CONTRACT;
         Push(pThread);
@@ -2316,6 +2317,13 @@ public:
     {
         LIMITED_METHOD_CONTRACT;
         return m_pExceptionClauseArgs;
+    }
+
+    // The first interpreted frame runs an exception filter. The filter has its own frame, but uses the variables of its method.
+    void SetFilterVariables(int8_t* pVariables)
+    {
+        LIMITED_METHOD_CONTRACT;
+        m_filterVariables = (TADDR)pVariables;
     }
 
     void SetTopInterpMethodContextFrame(InterpMethodContextFrame* pTopInterpMethodContextFrame)
@@ -2363,6 +2371,9 @@ public:
     PTR_InterpMethodContextFrame GetTopInterpMethodContextFrame();
 
     void SetContextToInterpMethodContextFrame(T_CONTEXT * pContext);
+
+    // The variables of the method of pFrame are relative to this address, also if pFrame runs a filter of the method.
+    static TADDR GetFramePointer(TADDR interpreterFrame, PTR_InterpMethodContextFrame pFrame);
 
 #if defined(HOST_AMD64) && defined(HOST_WINDOWS)
     void SetInterpExecMethodSSP(TADDR ssp)
@@ -2453,6 +2464,8 @@ private:
     TADDR m_SSP;
 #endif // HOST_AMD64 && HOST_WINDOWS
     PTR_Object m_continuation;
+    // See SetFilterVariables. NULL if the first interpreted frame doesn't run a filter.
+    TADDR m_filterVariables;
     // Only set if an exception clause is executed
     struct ExceptionClauseArgs* m_pExceptionClauseArgs;
     // The native frame that InterpResumeAfterCatch returns to, on platforms that don't use a C++ exception for this
@@ -2467,6 +2480,7 @@ struct cdac_data<InterpreterFrame>
     static constexpr size_t TopInterpMethodContextFrame = offsetof(InterpreterFrame, m_pTopInterpMethodContextFrame);
     static constexpr size_t IsFaulting = offsetof(InterpreterFrame, m_isFaulting);
     static constexpr size_t Continuation = offsetof(InterpreterFrame, m_continuation);
+    static constexpr size_t FilterVariables = offsetof(InterpreterFrame, m_filterVariables);
 };
 
 #endif // FEATURE_INTERPRETER

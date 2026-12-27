@@ -1858,12 +1858,26 @@ void InterpreterFrame::SetResumeAfterCatchFrame(InterpMethodContextFrame* pResum
 }
 #endif // DACCESS_COMPILE
 
+TADDR InterpreterFrame::GetFramePointer(TADDR interpreterFrame, PTR_InterpMethodContextFrame pFrame)
+{
+    LIMITED_METHOD_DAC_CONTRACT;
+    if ((pFrame->pParent == NULL) && (interpreterFrame != (TADDR)NULL))
+    {
+        TADDR filterVariables = dac_cast<PTR_InterpreterFrame>(interpreterFrame)->m_filterVariables;
+        if (filterVariables != (TADDR)NULL)
+        {
+            return filterVariables;
+        }
+    }
+    return (TADDR)pFrame->pStack;
+}
+
 void InterpreterFrame::SetContextToInterpMethodContextFrame(T_CONTEXT * pContext)
 {
     PTR_InterpMethodContextFrame pFrame = GetTopInterpMethodContextFrame();
     SetIP(pContext, (TADDR)pFrame->ip);
     SetSP(pContext, dac_cast<TADDR>(pFrame));
-    SetFP(pContext, (TADDR)pFrame->pStack);
+    SetFP(pContext, GetFramePointer(dac_cast<TADDR>(this), pFrame));
     SetFirstArgReg(pContext, dac_cast<TADDR>(this));
     pContext->ContextFlags = CONTEXT_FULL;
     if (m_isFaulting)

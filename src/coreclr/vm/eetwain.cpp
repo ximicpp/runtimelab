@@ -1982,6 +1982,10 @@ extern "C" DWORD_PTR STDCALL CallInterpreterFuncletWorker(OBJECTREF throwable, v
     frames.interpMethodContextFrame.startIp = pOriginalFrame->startIp;
     frames.interpMethodContextFrame.pStack = isFilter ? sp : pOriginalFrame->pStack;
     frames.interpMethodContextFrame.pRetVal = (int8_t*)&retVal;
+    if (isFilter)
+    {
+        frames.interpreterFrame.SetFilterVariables(pOriginalFrame->pStack);
+    }
 
     ExceptionClauseArgs exceptionClauseArgs;
     exceptionClauseArgs.ip = (const int32_t *)pHandler;
@@ -2199,7 +2203,7 @@ static void VirtualUnwindInterpreterCallFrame(TADDR sp, T_CONTEXT *pContext)
         // The parent frame's IP points past the call instruction (the resumption point).
         SetIP(pContext, (TADDR)pFrame->ip);
         SetSP(pContext, dac_cast<TADDR>(pFrame));
-        SetFP(pContext, (TADDR)pFrame->pStack);
+        SetFP(pContext, InterpreterFrame::GetFramePointer(GetFirstArgReg(pContext), pFrame));
     }
     else
     {
@@ -2440,11 +2444,19 @@ bool InterpreterCodeManager::EnumGcRefs(PREGDISPLAY     pContext,
     return true;
 }
 
+// The address of the variables of an interpreted method. The FP register has it only until StackFrameIterator::SkipTo,
+// which takes the callee-saved registers from the native code that called the interpreter.
+static TADDR GetInterpretedFramePointer(PREGDISPLAY pContext)
+{
+    LIMITED_METHOD_DAC_CONTRACT;
+    T_CONTEXT *pCurrentContext = pContext->pCurrentContext;
+    return InterpreterFrame::GetFramePointer(GetFirstArgReg(pCurrentContext), dac_cast<PTR_InterpMethodContextFrame>(GetSP(pCurrentContext)));
+}
+
 OBJECTREF InterpreterCodeManager::GetInstance(PREGDISPLAY     pContext,
                                               EECodeInfo *    pCodeInfo)
 {
-    PTR_InterpMethodContextFrame frame = dac_cast<PTR_InterpMethodContextFrame>(GetSP(pContext->pCurrentContext));
-    TADDR baseStackSlot = dac_cast<TADDR>((uintptr_t)frame->pStack);
+    TADDR baseStackSlot = GetInterpretedFramePointer(pContext);
     // Read the slot as a raw pointer: interpreter stack slots are not viewed through checked
     // OBJECTREFs (see LOCAL_VAR_OBJREF in interpexec.cpp).
     return ObjectToOBJECTREF(*dac_cast<PTR_PTR_Object>(baseStackSlot));
@@ -2465,8 +2477,7 @@ PTR_VOID InterpreterCodeManager::GetParamTypeArg(PREGDISPLAY     pContext,
     INT32 spOffsetGenericsContext = gcInfoDecoder.GetGenericsInstContextStackSlot();
     if (spOffsetGenericsContext != NO_GENERICS_INST_CONTEXT)
     {
-        PTR_InterpMethodContextFrame frame = dac_cast<PTR_InterpMethodContextFrame>(GetSP(pContext->pCurrentContext));
-        TADDR baseStackSlot = dac_cast<TADDR>((uintptr_t)frame->pStack);
+        TADDR baseStackSlot = GetInterpretedFramePointer(pContext);
         TADDR taSlot = (TADDR)( spOffsetGenericsContext + baseStackSlot );
         TADDR taExactGenericsToken = *PTR_TADDR(taSlot);
         return PTR_VOID(taExactGenericsToken);
@@ -2504,8 +2515,7 @@ GenericParamContextType InterpreterCodeManager::GetParamContextType(PREGDISPLAY 
         INT32 spOffsetGenericsContext = gcInfoDecoder.GetGenericsInstContextStackSlot();
         if (spOffsetGenericsContext != NO_GENERICS_INST_CONTEXT)
         {
-            PTR_InterpMethodContextFrame frame = dac_cast<PTR_InterpMethodContextFrame>(GetSP(pContext->pCurrentContext));
-            TADDR baseStackSlot = dac_cast<TADDR>((uintptr_t)frame->pStack);
+            TADDR baseStackSlot = GetInterpretedFramePointer(pContext);
             TADDR taSlot = (TADDR)(spOffsetGenericsContext + baseStackSlot);
             *ppGenericsToken = PTR_VOID(*PTR_TADDR(taSlot));
         }

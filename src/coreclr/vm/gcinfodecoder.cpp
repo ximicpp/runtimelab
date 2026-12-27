@@ -2169,12 +2169,13 @@ template <> OBJECTREF* TGcInfoDecoder<InterpreterGcInfoEncoding>::GetStackSlot(
         // Interpreter-TODO: Enhance GcInfoEncoder/Decoder to allow omitting the stack slot base register for interpreted
         //  methods, since only one base (fp) is ever used for interpreter locals. See Interpreter-TODO in DecodeSlotTable.
         _ASSERTE( GC_FRAMEREG_REL == spBase );
-        uint8_t* fp = (uint8_t *)GetFP(pRD->pCurrentContext);
-        _ASSERTE(fp);
-        pObjRef = (OBJECTREF*)(fp + spOffset);
     }
+
+    // The slots are in the frame's own stack. The FP of a filter's context is the stack of its method.
     PTR_InterpMethodContextFrame pFrame = dac_cast<PTR_InterpMethodContextFrame>(GetSP(pRD->pCurrentContext));
-    _ASSERTE(pFrame->pStack == (int8_t *)GetFP(pRD->pCurrentContext));
+    _ASSERTE(pFrame->pStack != NULL);
+    pObjRef = (OBJECTREF*)(pFrame->pStack + spOffset);
+
     PTR_InterpMethodContextFrame pFrameCallee = pFrame->pNext;
 
     // If the stack slot is in a callee's frame, then we do not actually need to report it. This should ONLY happen if the

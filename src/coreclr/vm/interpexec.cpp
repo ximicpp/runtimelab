@@ -1009,7 +1009,7 @@ static void InterpHalt()
 
 #ifdef DEBUGGING_SUPPORTED
 // Not inlined, because it has a CONTEXT, which would make the frame of InterpExecMethod a lot larger.
-static NOINLINE void InterpBreakpoint(const int32_t *ip, const InterpMethodContextFrame *pFrame, const int8_t *stack, InterpreterFrame *pInterpreterFrame)
+static NOINLINE void InterpBreakpoint(const int32_t *ip, InterpMethodContextFrame *pFrame, InterpreterFrame *pInterpreterFrame)
 {
     Thread *pThread = GetThread();
     if (pThread != NULL && g_pDebugInterface != NULL)
@@ -1024,7 +1024,7 @@ static NOINLINE void InterpBreakpoint(const int32_t *ip, const InterpMethodConte
 
         ctx.ContextFlags = CONTEXT_FULL;
         SetSP(&ctx, (DWORD64)pFrame);
-        SetFP(&ctx, (DWORD64)stack);
+        SetFP(&ctx, InterpreterFrame::GetFramePointer(dac_cast<TADDR>(pInterpreterFrame), pFrame));
         SetIP(&ctx, (DWORD64)ip);
         SetFirstArgReg(&ctx, dac_cast<TADDR>(pInterpreterFrame)); // Enable debugger to iterate over interpreter frames
 
@@ -2566,7 +2566,7 @@ SWITCH_OPCODE:
                 {
                     pFrame->ip = ip;
                     LOG((LF_CORDB, LL_INFO10000, "InterpExecMethod: Hit breakpoint at IP %p\n", (const int32_t*)ip));
-                    InterpBreakpoint(ip, pFrame, stack, pInterpreterFrame);
+                    InterpBreakpoint(ip, pFrame, pInterpreterFrame);
 
                     int32_t bypassOpcode = 0;
 
