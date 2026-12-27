@@ -193,8 +193,9 @@ class InterpCodeGen
     int32_t      m_zeroEnd   = 0;
     int32_t      m_localsEnd = 0;
     int32_t      m_tempBase[TK_Count];
-    int32_t      m_tempMax[TK_Count];
+    int32_t      m_tempMax[TK_Count]; // the frame has room for these
     int32_t      m_tempCur[TK_Count];
+    int32_t      m_tempUsed[TK_Count]; // by the current pass
     int32_t      m_constBase   = 0;
     int32_t      m_callArgs    = 0; // offset of the outgoing arguments
     int32_t      m_maxCallArgs = 0;

@@ -59,7 +59,7 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
 {
     for (int i = 0; i < TK_Count; i++)
     {
-        m_tempBase[i] = m_tempMax[i] = m_tempCur[i] = 0;
+        m_tempBase[i] = m_tempMax[i] = m_tempCur[i] = m_tempUsed[i] = 0;
     }
 }
 
@@ -255,7 +255,7 @@ int32_t InterpCodeGen::AllocTemp(TempKind kind)
     }
     int32_t offset = m_tempBase[kind] + m_tempCur[kind] * (int32_t)INTERP_STACK_SLOT_SIZE;
     m_tempCur[kind]++;
-    m_tempMax[kind] = max(m_tempMax[kind], m_tempCur[kind]);
+    m_tempUsed[kind] = max(m_tempUsed[kind], m_tempCur[kind]);
     return offset;
 }
 
@@ -5733,7 +5733,7 @@ void InterpCodeGen::EmitAll()
     for (int kind = 0; kind < TK_Count; kind++)
     {
         m_freeTemps[kind].clear();
-        m_tempCur[kind] = 0;
+        m_tempCur[kind] = m_tempUsed[kind] = 0;
     }
     for (size_t i = 0; i < m_structTemps.size(); i++)
     {
@@ -6532,14 +6532,18 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     EmitAll();
     assert(comp->opts.OptimizationEnabled() || (m_hasCall == hasCall));
 
-    const bool guessedRight = (memcmp(guess, m_tempCur, sizeof(guess)) == 0) && m_structTemps.empty();
+    const bool guessedRight = (memcmp(guess, m_tempUsed, sizeof(guess)) == 0) && m_structTemps.empty();
     if (comp->opts.OptimizationEnabled() || !guessedRight)
     {
+        if (!comp->opts.OptimizationEnabled())
+        {
+            JITDUMP("The number of temps was not guessed right, generate the code again\n");
+        }
         if (m_lclRanges != nullptr)
         {
             ComputeLiveRanges();
         }
-        memcpy(m_tempMax, m_tempCur, sizeof(guess));
+        memcpy(m_tempMax, m_tempUsed, sizeof(guess));
         m_final      = true;
         m_tempsFixed = true;
         Layout();
