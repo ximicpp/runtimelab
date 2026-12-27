@@ -606,6 +606,43 @@ Statement* Compiler::impAppendTree(GenTree* tree, unsigned chkLevel, const Debug
     return stmt;
 }
 
+#ifdef TARGET_INTERP
+//------------------------------------------------------------------------
+// impAppendInterpPatchpoint: Let the frames of the first version of a method continue with optimized bytecode at the
+//    start of this block if a loop starts here.
+//
+// Arguments:
+//    block - The block whose import begins
+//
+// Notes:
+//    If the IL stack is empty, all values are in arguments and IL locals here, apart from the contexts that an async
+//    method restores. Synchronized methods have state of their own in the frame. If the method changes `this`, the IL
+//    uses a copy of it. Handlers run in another frame.
+//
+//    The node keeps the IL offset, because later phases can move the code of the block to a new one.
+//
+void Compiler::impAppendInterpPatchpoint(BasicBlock* block)
+{
+    if (!opts.IsTier0() || opts.compDbgCode || compIsForInlining() || !block->HasFlag(BBF_BACKWARD_JUMP_TARGET) ||
+        (stackState.esStackDepth != 0) || block->hasHndIndex() || bbInFilterBBRange(block))
+    {
+        return;
+    }
+    if (opts.IsReversePInvoke() || info.compIsVarArgs || ((info.compFlags & CORINFO_FLG_SYNCH) != 0) ||
+        (!info.compIsStatic && !lvaIsOriginalThisReadOnly()))
+    {
+        return;
+    }
+
+    // This node has no counter address: INTOP_PATCHPOINT counts by itself
+    GenTree* patchpoint = gtNewOperNode(GT_PATCHPOINT_FORCED, TYP_VOID, gtNewIconNode(block->bbCodeOffs));
+    patchpoint->gtFlags |= GTF_CALL | GTF_GLOB_REF;
+    impAppendTree(patchpoint, CHECK_SPILL_NONE, impCurStmtDI);
+    block->SetFlags(BBF_OSR_PATCHPOINT);
+    setMethodHasPatchpoint();
+}
+#endif // TARGET_INTERP
+
 /*****************************************************************************
  *
  *  Append a store of the given value to a temp to the current tree list.
@@ -6578,6 +6615,10 @@ void Compiler::impImportBlockCode(BasicBlock* block)
 
 #endif // FEATURE_ON_STACK_REPLACEMENT
 
+#ifdef TARGET_INTERP
+    impAppendInterpPatchpoint(block);
+#endif // TARGET_INTERP
+
     /* Walk the opcodes that comprise the basic block */
 
     const BYTE* codeAddr = info.compCode + block->bbCodeOffs;
@@ -10977,6 +11018,10 @@ void Compiler::impImportBlockCode(BasicBlock* block)
 
                         // op1 is always a local, see code above for CORINFO_HELP_UNBOX_NULLABLE
                         op1 = gtNewLclVarAddrNode(op1->AsLclVar()->GetLclNum(), TYP_I_IMPL);
+#ifdef TARGET_INTERP
+                        // An IL local can keep this address in a loop, but the optimized version doesn't know the temp
+                        compNoInterpPatchpoints = true;
+#endif
                     }
                 }
                 else

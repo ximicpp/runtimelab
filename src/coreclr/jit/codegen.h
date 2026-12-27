@@ -827,7 +827,7 @@ public:
             CHECK_NONE,
             CHECK_SMALL_INT_RANGE,
             CHECK_POSITIVE,
-#if defined(TARGET_64BIT) || defined(TARGET_WASMARCH)
+#if !LOWER_DECOMPOSE_LONGS
             CHECK_UINT_RANGE,
             CHECK_POSITIVE_INT_RANGE,
             CHECK_INT_RANGE,
@@ -839,13 +839,13 @@ public:
             COPY,
             ZERO_EXTEND_SMALL_INT,
             SIGN_EXTEND_SMALL_INT,
-#if defined(TARGET_64BIT) || defined(TARGET_WASMARCH)
+#if !LOWER_DECOMPOSE_LONGS
             ZERO_EXTEND_INT,
             SIGN_EXTEND_INT,
 #endif
             LOAD_ZERO_EXTEND_SMALL_INT,
             LOAD_SIGN_EXTEND_SMALL_INT,
-#if defined(TARGET_64BIT) || defined(TARGET_WASMARCH)
+#if !LOWER_DECOMPOSE_LONGS
             LOAD_ZERO_EXTEND_INT,
             LOAD_SIGN_EXTEND_INT,
 #endif

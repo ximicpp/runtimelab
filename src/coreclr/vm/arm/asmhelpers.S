@@ -733,135 +733,135 @@ NESTED_END IL_Rethrow, _TEXT
 
 #ifdef FEATURE_INTERPRETER
 LEAF_ENTRY Load_R0
-    ldr r0, [r7], #8
+    ldr r0, [r11], #8
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Load_R0
 
 LEAF_ENTRY Load_R0_R1
-    ldr r0, [r7], #8
+    ldr r0, [r11], #8
 ALTERNATE_ENTRY Load_R1
-    ldr r1, [r7], #8
+    ldr r1, [r11], #8
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Load_R0_R1
 
 LEAF_ENTRY Load_R0_R1_R2
-    ldr r0, [r7], #8
+    ldr r0, [r11], #8
 ALTERNATE_ENTRY Load_R1_R2
-    ldr r1, [r7], #8
+    ldr r1, [r11], #8
 ALTERNATE_ENTRY Load_R2
-    ldr r2, [r7], #8
+    ldr r2, [r11], #8
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Load_R0_R1_R2
 
 LEAF_ENTRY Load_R0_R1_R2_R3
-    ldr r0, [r7], #8
+    ldr r0, [r11], #8
 ALTERNATE_ENTRY Load_R1_R2_R3
-    ldr r1, [r7], #8
+    ldr r1, [r11], #8
 ALTERNATE_ENTRY Load_R2_R3
-    ldr r2, [r7], #8
+    ldr r2, [r11], #8
 ALTERNATE_ENTRY Load_R3
-    ldr r3, [r7], #8
+    ldr r3, [r11], #8
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Load_R0_R1_R2_R3
 
 LEAF_ENTRY Load_R0_R1_4B
-    ldr r0, [r7], #4
-    ldr r1, [r7], #4
+    ldr r0, [r11], #4
+    ldr r1, [r11], #4
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Load_R0_R1_4B
 
 LEAF_ENTRY Load_R0_R1_R2_4B
-    ldr r0, [r7], #4
+    ldr r0, [r11], #4
 ALTERNATE_ENTRY Load_R1_R2_4B
-    ldr r1, [r7], #4
-    ldr r2, [r7], #4
+    ldr r1, [r11], #4
+    ldr r2, [r11], #4
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Load_R0_R1_R2_4B
 
 LEAF_ENTRY Load_R0_R1_R2_R3_4B
-    ldr r0, [r7], #4
+    ldr r0, [r11], #4
 ALTERNATE_ENTRY Load_R1_R2_R3_4B
-    ldr r1, [r7], #4
+    ldr r1, [r11], #4
 ALTERNATE_ENTRY Load_R2_R3_4B
-    ldr r2, [r7], #4
+    ldr r2, [r11], #4
 ALTERNATE_ENTRY Load_R3_4B
-    ldr r3, [r7], #4
+    ldr r3, [r11], #4
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Load_R0_R1_R2_R3_4B
 
 LEAF_ENTRY Store_R0
-    str r0, [r7], #8
+    str r0, [r11], #8
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Store_R0
 
 LEAF_ENTRY Store_R0_R1
-    str r0, [r7], #8
+    str r0, [r11], #8
 ALTERNATE_ENTRY Store_R1
-    str r1, [r7], #8
+    str r1, [r11], #8
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Store_R0_R1
 
 LEAF_ENTRY Store_R0_R1_R2
-    str r0, [r7], #8
+    str r0, [r11], #8
 ALTERNATE_ENTRY Store_R1_R2
-    str r1, [r7], #8
+    str r1, [r11], #8
 ALTERNATE_ENTRY Store_R2
-    str r2, [r7], #8
+    str r2, [r11], #8
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Store_R0_R1_R2
 
 LEAF_ENTRY Store_R0_R1_R2_R3
-    str r0, [r7], #8
+    str r0, [r11], #8
 ALTERNATE_ENTRY Store_R1_R2_R3
-    str r1, [r7], #8
+    str r1, [r11], #8
 ALTERNATE_ENTRY Store_R2_R3
-    str r2, [r7], #8
+    str r2, [r11], #8
 ALTERNATE_ENTRY Store_R3
-    str r3, [r7], #8
+    str r3, [r11], #8
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Store_R0_R1_R2_R3
 
 LEAF_ENTRY Store_R0_R1_4B
-    str r0, [r7], #4
-    str r1, [r7], #4
+    str r0, [r11], #4
+    str r1, [r11], #4
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Store_R0_R1_4B
 
 LEAF_ENTRY Store_R0_R1_R2_4B
-    str r0, [r7], #4
+    str r0, [r11], #4
 ALTERNATE_ENTRY Store_R1_R2_4B
-    str r1, [r7], #4
-    str r2, [r7], #4
+    str r1, [r11], #4
+    str r2, [r11], #4
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Store_R0_R1_R2_4B
 
 LEAF_ENTRY Store_R0_R1_R2_R3_4B
-    str r0, [r7], #4
+    str r0, [r11], #4
 ALTERNATE_ENTRY Store_R1_R2_R3_4B
-    str r1, [r7], #4
+    str r1, [r11], #4
 ALTERNATE_ENTRY Store_R2_R3_4B
-    str r2, [r7], #4
+    str r2, [r11], #4
 ALTERNATE_ENTRY Store_R3_4B
-    str r3, [r7], #4
+    str r3, [r11], #4
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END Store_R0_R1_R2_R3_4B
 
 LEAF_ENTRY InjectInterpStackAlign
-    add r7, r7, #4
+    add r11, r11, #4
     ldr r5, [r6], #4
     EPILOG_BRANCH_REG r5
 LEAF_END InjectInterpStackAlign
@@ -871,7 +871,7 @@ LEAF_ENTRY Load_Stack
     ldr r9, [r6], #4 // number of stack slots
     add r8, sp, r8
 LOCAL_LABEL(CopyLoop):
-    ldr r5, [r7], #8
+    ldr r5, [r11], #8
     str r5, [r8], #4
     subs r9, r9, #4
     bne LOCAL_LABEL(CopyLoop)
@@ -884,7 +884,7 @@ LEAF_ENTRY Load_Stack_4B
     ldr r9, [r6], #4 // number of stack slots
     add r8, sp, r8
 LOCAL_LABEL(CopyLoop_4B):
-    ldr r5, [r7], #4
+    ldr r5, [r11], #4
     str r5, [r8], #4
     subs r9, r9, #4
     bne LOCAL_LABEL(CopyLoop_4B)
@@ -893,27 +893,27 @@ LOCAL_LABEL(CopyLoop_4B):
 LEAF_END Load_Stack_4B
 
 NESTED_ENTRY CallJittedMethodRetVoid, _TEXT, NoHandler
-    PROLOG_PUSH "{r4-r10,lr}"
-    mov r4, sp
+    PROLOG_PUSH "{r4-r6,r8-r11,lr}"
+    PROLOG_STACK_SAVE r4
     sub sp, sp, r3
     mov r6, r0
-    mov r7, r1
+    mov r11, r1
     ldr r5, [r6], #4
     CHECK_STACK_ALIGNMENT
     blx r5
     mov sp, r4
     ldr r4, [r4, 32]
     str r2, [r4]
-    EPILOG_POP "{r4-r10,pc}"
+    EPILOG_POP "{r4-r6,r8-r11,pc}"
 NESTED_END CallJittedMethodRetVoid, _TEXT
 
 NESTED_ENTRY CallJittedMethodRetI4, _TEXT, NoHandler
-    PROLOG_PUSH "{r4-r10,lr}"
+    PROLOG_PUSH "{r4-r6,r8-r11,lr}"
     mov r10, r2
-    mov r4, sp
+    PROLOG_STACK_SAVE r4
     sub sp, sp, r3
     mov r6, r0
-    mov r7, r1
+    mov r11, r1
     ldr r5, [r6], #4
     CHECK_STACK_ALIGNMENT
     blx r5
@@ -921,16 +921,16 @@ NESTED_ENTRY CallJittedMethodRetI4, _TEXT, NoHandler
     str r0, [r10]
     ldr r4, [r4, 32]
     str r2, [r4]
-    EPILOG_POP "{r4-r10,pc}"
+    EPILOG_POP "{r4-r6,r8-r11,pc}"
 NESTED_END CallJittedMethodRetI4, _TEXT
 
 NESTED_ENTRY CallJittedMethodRetI8, _TEXT, NoHandler
-    PROLOG_PUSH "{r4-r10,lr}"
+    PROLOG_PUSH "{r4-r6,r8-r11,lr}"
     mov r10, r2
-    mov r4, sp
+    PROLOG_STACK_SAVE r4
     sub sp, sp, r3
     mov r6, r0
-    mov r7, r1
+    mov r11, r1
     ldr r5, [r6], #4
     CHECK_STACK_ALIGNMENT
     blx r5
@@ -939,7 +939,7 @@ NESTED_ENTRY CallJittedMethodRetI8, _TEXT, NoHandler
     str r1, [r10, 4]
     ldr r4, [r4, 32]
     str r2, [r4]
-    EPILOG_POP "{r4-r10,pc}"
+    EPILOG_POP "{r4-r6,r8-r11,pc}"
 NESTED_END CallJittedMethodRetI8, _TEXT
 
 NESTED_ENTRY CallJittedMethodRetFloat, _TEXT, NoHandler
@@ -951,11 +951,11 @@ NESTED_ENTRY CallJittedMethodRetDouble, _TEXT, NoHandler
 NESTED_END CallJittedMethodRetDouble, _TEXT
 
 NESTED_ENTRY CallJittedMethodRetBuffR0, _TEXT, NoHandler
-    PROLOG_PUSH "{r4-r10,lr}"
-    mov r4, sp
+    PROLOG_PUSH "{r4-r6,r8-r11,lr}"
+    PROLOG_STACK_SAVE r4
     sub sp, sp, r3
     mov r6, r0
-    mov r7, r1
+    mov r11, r1
     ldr r5, [r6], #4
     mov r0, r2
     CHECK_STACK_ALIGNMENT
@@ -963,15 +963,15 @@ NESTED_ENTRY CallJittedMethodRetBuffR0, _TEXT, NoHandler
     mov sp, r4
     ldr r4, [r4, 32]
     str r2, [r4]
-    EPILOG_POP "{r4-r10,pc}"
+    EPILOG_POP "{r4-r6,r8-r11,pc}"
 NESTED_END CallJittedMethodRetBuffR0, _TEXT
 
 NESTED_ENTRY CallJittedMethodRetBuffR1, _TEXT, NoHandler
-    PROLOG_PUSH "{r4-r10,lr}"
-    mov r4, sp
+    PROLOG_PUSH "{r4-r6,r8-r11,lr}"
+    PROLOG_STACK_SAVE r4
     sub sp, sp, r3
     mov r6, r0
-    mov r7, r1
+    mov r11, r1
     ldr r5, [r6], #4
     mov r1, r2
     CHECK_STACK_ALIGNMENT
@@ -979,16 +979,16 @@ NESTED_ENTRY CallJittedMethodRetBuffR1, _TEXT, NoHandler
     mov sp, r4
     ldr r4, [r4, 32]
     str r2, [r4]
-    EPILOG_POP "{r4-r10,pc}"
+    EPILOG_POP "{r4-r6,r8-r11,pc}"
 NESTED_END CallJittedMethodRetBuffR1, _TEXT
 
 NESTED_ENTRY CallJittedMethodRetI1, _TEXT, NoHandler
-    PROLOG_PUSH "{r4-r10,lr}"
+    PROLOG_PUSH "{r4-r6,r8-r11,lr}"
     mov r10, r2
-    mov r4, sp
+    PROLOG_STACK_SAVE r4
     sub sp, sp, r3
     mov r6, r0
-    mov r7, r1
+    mov r11, r1
     ldr r5, [r6], #4
     CHECK_STACK_ALIGNMENT
     blx r5
@@ -997,16 +997,16 @@ NESTED_ENTRY CallJittedMethodRetI1, _TEXT, NoHandler
     str r0, [r10]
     ldr r4, [r4, 32]
     str r2, [r4]
-    EPILOG_POP "{r4-r10,pc}"
+    EPILOG_POP "{r4-r6,r8-r11,pc}"
 NESTED_END CallJittedMethodRetI1, _TEXT
 
 NESTED_ENTRY CallJittedMethodRetI2, _TEXT, NoHandler
-    PROLOG_PUSH "{r4-r10,lr}"
+    PROLOG_PUSH "{r4-r6,r8-r11,lr}"
     mov r10, r2
-    mov r4, sp
+    PROLOG_STACK_SAVE r4
     sub sp, sp, r3
     mov r6, r0
-    mov r7, r1
+    mov r11, r1
     ldr r5, [r6], #4
     CHECK_STACK_ALIGNMENT
     blx r5
@@ -1015,16 +1015,16 @@ NESTED_ENTRY CallJittedMethodRetI2, _TEXT, NoHandler
     str r0, [r10]
     ldr r4, [r4, 32]
     str r2, [r4]
-    EPILOG_POP "{r4-r10,pc}"
+    EPILOG_POP "{r4-r6,r8-r11,pc}"
 NESTED_END CallJittedMethodRetI2, _TEXT
 
 NESTED_ENTRY CallJittedMethodRetU1, _TEXT, NoHandler
-    PROLOG_PUSH "{r4-r10,lr}"
+    PROLOG_PUSH "{r4-r6,r8-r11,lr}"
     mov r10, r2
-    mov r4, sp
+    PROLOG_STACK_SAVE r4
     sub sp, sp, r3
     mov r6, r0
-    mov r7, r1
+    mov r11, r1
     ldr r5, [r6], #4
     CHECK_STACK_ALIGNMENT
     blx r5
@@ -1033,16 +1033,16 @@ NESTED_ENTRY CallJittedMethodRetU1, _TEXT, NoHandler
     str r0, [r10]
     ldr r4, [r4, 32]
     str r2, [r4]
-    EPILOG_POP "{r4-r10,pc}"
+    EPILOG_POP "{r4-r6,r8-r11,pc}"
 NESTED_END CallJittedMethodRetU1, _TEXT
 
 NESTED_ENTRY CallJittedMethodRetU2, _TEXT, NoHandler
-    PROLOG_PUSH "{r4-r10,lr}"
+    PROLOG_PUSH "{r4-r6,r8-r11,lr}"
     mov r10, r2
-    mov r4, sp
+    PROLOG_STACK_SAVE r4
     sub sp, sp, r3
     mov r6, r0
-    mov r7, r1
+    mov r11, r1
     ldr r5, [r6], #4
     CHECK_STACK_ALIGNMENT
     blx r5
@@ -1051,7 +1051,7 @@ NESTED_ENTRY CallJittedMethodRetU2, _TEXT, NoHandler
     str r0, [r10]
     ldr r4, [r4, 32]
     str r2, [r4]
-    EPILOG_POP "{r4-r10,pc}"
+    EPILOG_POP "{r4-r6,r8-r11,pc}"
 NESTED_END CallJittedMethodRetU2, _TEXT
 
 NESTED_ENTRY InterpreterStub, _TEXT, NoHandler
@@ -1079,12 +1079,12 @@ LOCAL_LABEL(NoManagedThreadOrCallStub):
 
 LOCAL_LABEL(HaveInterpThreadContext):
 
-    ldr r7, [r4] // InterpMethod*
-    ldr r7, [r7, #OFFSETOF__InterpMethod__pCallStub]
-    cmp r7, #0
+    ldr r11, [r4] // InterpMethod*
+    ldr r11, [r11, #OFFSETOF__InterpMethod__pCallStub]
+    cmp r11, #0
     beq LOCAL_LABEL(NoManagedThreadOrCallStub)
-    add r6, r7, #OFFSETOF__CallStubHeader__Routines
-    ldr r7, [r5, #OFFSETOF__InterpThreadContext__pStackPointer]
+    add r6, r11, #OFFSETOF__CallStubHeader__Routines
+    ldr r11, [r5, #OFFSETOF__InterpThreadContext__pStackPointer]
     ldr r5, [r6], 4 // InterpThreadContext
 
     EPILOG_POP "{r0-r3}"
@@ -1164,7 +1164,7 @@ NESTED_ENTRY InterpreterStubRetBuffR1, _TEXT, NoHandler
     alloc_stack 12
     add r0, sp, #__PWTB_TransitionBlock + 16
     mov r1, r4
-    ldr r2, [sp, #__PWTB_ArgumentRegisters + 16]
+    ldr r2, [sp, #__PWTB_ArgumentRegisters + 20]
     CHECK_STACK_ALIGNMENT
     bl C_FUNC(ExecuteInterpretedMethod)
     ldr r1, [r0]
@@ -1179,7 +1179,7 @@ LEAF_ENTRY Store_Stack
     add r9, r9, #__PWTB_TransitionBlock + SIZEOF__TransitionBlock
 LOCAL_LABEL(StoreCopyLoop):
     ldr r5, [r9], #4
-    str r5, [r7], #8
+    str r5, [r11], #8
     subs r8, r8, #4
     bne LOCAL_LABEL(StoreCopyLoop)
     ldr r5, [r6], #4
@@ -1193,7 +1193,7 @@ LEAF_ENTRY Store_Stack_4B
     add r9, r9, #__PWTB_TransitionBlock + SIZEOF__TransitionBlock
 LOCAL_LABEL(StoreCopyLoop_4B):
     ldr r5, [r9], #4
-    str r5, [r7], #4
+    str r5, [r11], #4
     subs r8, r8, #4
     bne LOCAL_LABEL(StoreCopyLoop_4B)
     ldr r5, [r6], #4

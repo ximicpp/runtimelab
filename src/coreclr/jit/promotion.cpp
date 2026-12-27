@@ -1274,6 +1274,9 @@ public:
             jitstd::vector<Replacement>& reps = agg->Replacements;
 
             assert(reps.size() > 0);
+#ifdef TARGET_INTERP
+            m_compiler->lvaGetDesc(agg->LclNum)->lvPhysicallyPromoted = true;
+#endif
             // Create locals
             for (Replacement& rep : reps)
             {

@@ -1013,6 +1013,8 @@ public:
         } CONTRACTL_END;
     }
 
+    ~CInterpreterJitInfo();
+
     void allocMem(AllocMemArgs *pArgs) CORINFO_OVERRIDE;
     void * allocGCInfo(size_t  size) CORINFO_OVERRIDE;
     void setEHcount (unsigned cEH) CORINFO_OVERRIDE;
@@ -1036,11 +1038,25 @@ public:
 
     CORINFO_VIRTUAL uint32_t getMethodAttribs(CORINFO_METHOD_HANDLE ftn) CORINFO_OVERRIDE_FINAL;
 
+    CORINFO_VIRTUAL void getFunctionEntryPoint(CORINFO_METHOD_HANDLE ftn, CORINFO_CONST_LOOKUP* pResult, CORINFO_ACCESS_FLAGS accessFlags) CORINFO_OVERRIDE_FINAL;
+
     CORINFO_VIRTUAL unsigned getClassSize(CORINFO_CLASS_HANDLE clsHnd) CORINFO_OVERRIDE_FINAL;
 
     CORINFO_VIRTUAL void getFieldInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CORINFO_METHOD_HANDLE callerHandle, CORINFO_ACCESS_FLAGS flags, CORINFO_FIELD_INFO* pResult) CORINFO_OVERRIDE_FINAL;
 
     void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
+
+    HRESULT getPgoInstrumentationResults(
+            CORINFO_METHOD_HANDLE ftnHnd,
+            PgoInstrumentationSchema** pSchema,
+            uint32_t* pCountSchemaItems,
+            uint8_t** pInstrumentationData,
+            PgoSource* pPgoSource,
+            bool* pDynamicPgo) CORINFO_OVERRIDE_FINAL;
+
+    void getFunctionFixedEntryPoint(CORINFO_METHOD_HANDLE ftn, bool isUnsafeFunctionPointer, CORINFO_CONST_LOOKUP* pResult) CORINFO_OVERRIDE_FINAL;
+
+    CORINFO_VIRTUAL PatchpointInfo* getOSRInfo(unsigned* ilOffset) CORINFO_OVERRIDE_FINAL;
 
     CORINFO_VIRTUAL bool convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert) CORINFO_OVERRIDE_FINAL;
 
@@ -1050,6 +1066,13 @@ public:
     {
         LIMITED_METHOD_CONTRACT;
         m_pCallees = pCallees;
+    }
+
+    void SetOSRInfo(PatchpointInfo* patchpointInfo, unsigned ilOffset)
+    {
+        LIMITED_METHOD_CONTRACT;
+        m_pPatchpointInfo = patchpointInfo;
+        m_osrILOffset = ilOffset;
     }
 
     bool IsOutsideInterpreterSelection() const
@@ -1069,6 +1092,20 @@ private:
     uint32_t GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn);
 
     InterpreterLookahead::CalleeList* m_pCallees = NULL;
+    PatchpointInfo* m_pPatchpointInfo = NULL;
+    unsigned m_osrILOffset = 0;
+
+    // The guesses for each method that the optimizer has asked for, see InterpGetGuesses
+    struct Guesses
+    {
+        Guesses* m_pNext = NULL;
+        MethodDesc* m_pMD = NULL;
+        uint32_t m_count = 0;
+        NewArrayHolder<PgoInstrumentationSchema> m_schema;
+        NewArrayHolder<void*> m_targets;
+    };
+    Guesses* m_pGuesses = NULL;
+
     bool m_outsideInterpreterSelection = false;
     char m_skipReason[256] = "skipped a selected method";
 #endif // !DACCESS_COMPILE

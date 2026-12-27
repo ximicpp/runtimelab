@@ -7227,7 +7227,7 @@ GenTree* Compiler::fgMorphSmpOp(GenTree* tree, bool* optAssertionPropDone)
         case GT_MUL:
             noway_assert(op2 != nullptr);
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
             if (typ == TYP_LONG)
             {
                 // For (long)int1 * (long)int2, we dont actually do the
@@ -7253,7 +7253,7 @@ GenTree* Compiler::fgMorphSmpOp(GenTree* tree, bool* optAssertionPropDone)
 
                 goto USE_HELPER_FOR_ARITH;
             }
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
 
 #if defined(TARGET_WASMARCH)
             if (tree->gtOverflow())
@@ -7328,7 +7328,7 @@ GenTree* Compiler::fgMorphSmpOp(GenTree* tree, bool* optAssertionPropDone)
                 return fgMorphSmpOp(tree);
             }
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
             if (typ == TYP_LONG)
             {
                 helper = CORINFO_HELP_LDIV;
@@ -7342,12 +7342,12 @@ GenTree* Compiler::fgMorphSmpOp(GenTree* tree, bool* optAssertionPropDone)
                 goto USE_HELPER_FOR_ARITH;
             }
 #endif
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
             break;
 
         case GT_UDIV:
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
             if (typ == TYP_LONG)
             {
                 helper = CORINFO_HELP_ULDIV;
@@ -7360,7 +7360,7 @@ GenTree* Compiler::fgMorphSmpOp(GenTree* tree, bool* optAssertionPropDone)
                 goto USE_HELPER_FOR_ARITH;
             }
 #endif
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
             break;
 
         case GT_MOD:
@@ -7476,7 +7476,7 @@ GenTree* Compiler::fgMorphSmpOp(GenTree* tree, bool* optAssertionPropDone)
                 }
             }
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
             if (typ == TYP_LONG)
             {
                 helper = (oper == GT_UMOD) ? CORINFO_HELP_ULMOD : CORINFO_HELP_LMOD;
@@ -7499,7 +7499,7 @@ GenTree* Compiler::fgMorphSmpOp(GenTree* tree, bool* optAssertionPropDone)
                 }
             }
 #endif // TARGET_ARM
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
 
             if (tree->OperIs(GT_UMOD) && op2->IsIntegralConstUnsignedPow2())
             {
@@ -7788,9 +7788,9 @@ GenTree* Compiler::fgMorphSmpOp(GenTree* tree, bool* optAssertionPropDone)
         }
     }
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
 DONE_MORPHING_CHILDREN:
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
 
     gtUpdateNodeOperSideEffects(tree);
 
@@ -7975,9 +7975,9 @@ DONE_MORPHING_CHILDREN:
 
         case GT_MUL:
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
             assert(typ != TYP_LONG);
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
             goto CM_OVF_OP;
 
         case GT_SUB:
@@ -10843,7 +10843,7 @@ GenTree* Compiler::fgOptimizeMultiply(GenTreeOp* mul)
 {
     assert(mul->OperIs(GT_MUL));
 
-#ifdef TARGET_WASMARCH
+#if defined(TARGET_WASMARCH) || (defined(TARGET_INTERP) && !defined(TARGET_64BIT))
     // TODO-WASM: code below doesn't support a 32 bit target with 64 bit integer ops.
     // For example, for wasm32 op2->IsCnsIntOrI() will return false for long constants,
     // since both "int" and "I" are int32.
@@ -11344,7 +11344,7 @@ GenTree* Compiler::fgMorphRetInd(GenTreeOp* ret)
         // int<-SIMD16` etc. Note this will also require the offset of the field to be zero.
         assert(indSize <= lclVarSize);
 
-#if defined(TARGET_64BIT)
+#if defined(TARGET_64BIT) || defined(TARGET_INTERP)
         bool canFold = (indSize == lclVarSize);
 #elif defined(TARGET_WASMARCH)
         // TODO-WASM: Wasm codegen does not support bitcasts between SIMD and scalar values.
@@ -12421,8 +12421,11 @@ GenTree* Compiler::fgMorphUModToAndSub(GenTreeOp* tree)
 
     const var_types type = tree->TypeGet();
 
-    const size_t   mask    = static_cast<size_t>(tree->gtOp2->AsIntConCommon()->UnsignedIntegralValue() - 1);
-    GenTree* const newTree = gtNewOperNode(GT_AND, type, tree->gtOp1, gtNewIconNodeWithVN(this, mask, type));
+    const uint64_t mask = tree->gtOp2->AsIntConCommon()->UnsignedIntegralValue() - 1;
+    GenTree* const maskNode =
+        type == TYP_LONG ? gtNewLconNode(static_cast<int64_t>(mask)) : gtNewIconNode(static_cast<ssize_t>(mask), type);
+    fgUpdateConstTreeValueNumber(maskNode);
+    GenTree* const newTree = gtNewOperNode(GT_AND, type, tree->gtOp1, maskNode);
 
     DEBUG_DESTROY_NODE(tree->gtOp2);
     DEBUG_DESTROY_NODE(tree);
@@ -12626,7 +12629,7 @@ GenTree* Compiler::fgRecognizeAndMorphBitwiseRotation(GenTree* tree)
                             // where N == bitsize(x), M is const, and
                             // M & (N - 1) == N - 1
 
-#ifndef TARGET_64BIT
+#if !defined(TARGET_64BIT) && !defined(TARGET_INTERP)
                             if (!shiftIndexWithoutAdd->IsCnsIntOrI() && (rotatedValueBitSize == 64))
                             {
                                 // TODO-X86-CQ: we need to handle variable-sized long shifts specially on x86.
@@ -15864,14 +15867,14 @@ GenTree* Compiler::fgMorphReduceAddOps(GenTree* tree)
         return tree;
     }
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
     // Transforming 64-bit ADD to 64-bit MUL on 32-bit system results in replacing
     // ADD ops with a helper function call. Don't apply optimization in that case.
     if (tree->TypeIs(TYP_LONG))
     {
         return tree;
     }
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
 
     GenTree* lclVarTree = tree->AsOp()->gtOp2;
     GenTree* consTree   = tree->AsOp()->gtOp1;

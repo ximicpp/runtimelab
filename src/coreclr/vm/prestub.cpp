@@ -587,6 +587,28 @@ bool MethodDesc::IsExpectedToRunMachineCode()
     return false;
 #endif // FEATURE_READYTORUN
 }
+
+// Like IsExpectedToRunMachineCode, but without a guess: false if the method has not been called yet.
+bool MethodDesc::IsKnownToRunMachineCode()
+{
+    WRAPPER_NO_CONTRACT;
+
+    if (IsInterpreterCodePoisoned() || IsFCall())
+    {
+        return true;
+    }
+
+    // After the prestub, a method has bytecode or machine code. PrepareInterpreterCode relies on this, too.
+    if (ShouldCallPrestub() || (GetInterpreterCode() != NULL))
+    {
+        return false;
+    }
+
+    // The bytecode of a method that InterpreterLookahead has compiled is published when interpreted code calls the
+    // method, so it is still missing if only machine code has done so.
+    PCODE pCode = GetNativeCode();
+    return (pCode == (PCODE)NULL) || (GetInterpreterCodeFromEntryPointIfPresent((TADDR)pCode) == (TADDR)pCode);
+}
 #endif // FEATURE_INTERPRETER
 
 #ifdef FEATURE_PORTABLE_ENTRYPOINTS
@@ -1018,7 +1040,13 @@ PCODE MethodDesc::JitCompileCodeLockedEventWrapper(PrepareCodeConfig* pConfig, J
 #endif // PROFILING_SUPPORTED
 
 #if defined(FEATURE_INTERPRETER)
-    if (isInterpreterCode)
+    unsigned osrILOffset;
+    if (pConfig->GetInterpreterOSRMethod(&osrILOffset) != NULL)
+    {
+        // Such bytecode has no entry point, this is its own address
+        PerfMap::LogInterpreterMethod(this, pCode, sizeOfCode);
+    }
+    else if (isInterpreterCode)
     {
 #ifdef FEATURE_PORTABLE_ENTRYPOINTS
         InterpByteCodeStart* interpreterCode = (InterpByteCodeStart*)PortableEntryPoint::GetInterpreterData(pCode);

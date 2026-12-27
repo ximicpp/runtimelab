@@ -142,37 +142,52 @@ class InterpCodeGen
         }
     };
 
+    // On 32-bit targets, two pointers fit into a slot. A struct can have a different kind of value in each half.
+    static constexpr unsigned PTRS_PER_SLOT = 8 / TARGET_POINTER_SIZE;
+
     struct FrameSlot
     {
-        SlotKind kind;
+        SlotKind kinds[PTRS_PER_SLOT];
         int32_t  last; // the slot is free behind this position
     };
 
-    // A scalar reference is dead strictly between its last use and the next owner of its slot.
+    // A slot is dead strictly between the last use of a local and the first use of the next one in the same slot.
     struct RefGap
     {
-        int32_t last;
-        int32_t next;
-        int32_t offset;
+        int32_t       last;   // -1 before the first local
+        int32_t       next;   // INT32_MAX behind the last one
+        int32_t       offset;
+        const RefGap* behind; // the gap behind the next local, null if that is not known
+    };
+
+    // A local whose slot can be cleared
+    struct RefLocal
+    {
+        unsigned lclNum;
+        int32_t  first;
+        int32_t  last;
     };
 
     // What has been cleared on every path to a position. The default is nothing.
     struct RefCursor
     {
-        int32_t call      = 0; // last call. Temps released from there on still hold their value.
-        size_t  gap       = 0; // the gaps before this one are cleared,
-        int32_t loopEnd   = 0; // except for those of slots that a loop fills again up to this position.
-        int32_t loopTemps = 0; // number of TK_Ref temps that a loop fills again
+        int32_t call      = 0;         // last call. Temps released from there on still hold their value.
+        size_t  gap       = 0;         // the gaps before this one are cleared,
+        int32_t loopEnd   = 0;         // except if a loop uses the slot again up to this position,
+        int32_t loopFrom  = INT32_MAX; // and does so at or behind this one.
+        int32_t loopTemps = 0;         // number of TK_Ref temps that a loop fills again
     };
 
     // The blocks that a path from a block back to itself can go through are all between that block and loopEnd.
     struct RefLoop
     {
-        int32_t blockTemps = 0;     // number of TK_Ref temps in this block
-        bool    hasCall    = false; // this block has a call that dead references are cleared at
-        bool    entersLoop = false; // a successor is in a loop with such a call, and this block is before that loop
-        int32_t loopEnd    = 0;     // end of the loop that starts with this block, 0 if there is none
-        int32_t loopTemps  = 0;     // number of TK_Ref temps in the loop
+        int32_t blockTemps = 0;         // number of TK_Ref temps in this block
+        int32_t lastCall   = 0;         // last call in this block that clears dead references, 0 if there is none
+        int32_t cleared    = INT32_MAX; // the last such call before the end of this block, the first one of all paths
+        bool    entersLoop = false;     // a successor is in a loop with such a call, and this block is before that loop
+        int32_t loopEnd    = 0;         // end of the loop that starts with this block, 0 if there is none
+        int32_t loopFrom   = INT32_MAX; // the last call on the way back to this block, the first one of all paths
+        int32_t loopTemps  = 0;         // number of TK_Ref temps that hold a value on the way back
     };
 
     struct PlacedLocal
@@ -188,6 +203,9 @@ class InterpCodeGen
     bool      m_final                   = false; // the last pass, or the only one
     bool      m_tempsFixed              = false; // the number of temps is known
     bool      m_hasCombinedInstructions = false;
+#ifdef FEATURE_READYTORUN_AUXILIARY_MODULES
+    int32_t m_auxiliaryEntry = -1; // offset of INTOP_SAFEPOINT_AND_SKIP
+#endif
 
     // Frame layout
     int32_t*     m_lclOffset = nullptr;
@@ -213,12 +231,16 @@ class InterpCodeGen
     jitstd::vector<StructTemp>  m_structTemps;
     jitstd::vector<ConstSlot>   m_consts;
     jitstd::vector<FrameSlot>   m_zeroedSlots; // of the locals, from m_zeroStart on
-    jitstd::vector<RefGap>      m_refGaps;
+    jitstd::vector<RefGap*>     m_refGaps;
+    size_t                      m_firstRefGaps = 0; // those before the first local of a slot
+    jitstd::vector<RefLocal>    m_refLocals;
+    jitstd::vector<int32_t>     m_deadSlots;        // those that ClearDeadRefs clears before one call
     RefCursor*                  m_refCursors  = nullptr; // per block, only in the final pass
     RefLoop*                    m_refLoops    = nullptr; // per block
     int32_t*                    m_refReleased = nullptr; // last release of each TK_Ref
     jitstd::vector<int32_t>     m_code;
     jitstd::vector<void*>       m_dataItems;
+    jitstd::vector<int32_t>     m_callTargets; // the InterpCallTargets in m_dataItems
     jitstd::vector<NodeInfo>    m_nodes;
     jitstd::vector<BranchReloc> m_relocs;
     jitstd::vector<ArgRange>    m_argRanges;
@@ -246,7 +268,32 @@ class InterpCodeGen
         int32_t  frameOffset;
     };
     jitstd::vector<CallReturn> m_callReturns;
-    int32_t                    m_callEnd = -1; // the return address of the last call with a result
+    int32_t                    m_callEnd       = -1;    // the return address of the last call with a result
+    bool                       m_hasPatchpoint = false; // whether a loop starts with INTOP_PATCHPOINT
+
+    // Where a debugger finds a local of optimized code
+    struct VarLocation
+    {
+        unsigned lclNum;
+        int32_t  start;
+        int32_t  end; // -1 as long as the local is live
+    };
+    struct LocalAccess
+    {
+        unsigned varIndex;
+        int32_t  treeEnd; // the access is over behind this node
+        bool     isDef;
+    };
+    jitstd::vector<VarLocation> m_varLocations;
+    jitstd::vector<int32_t>     m_endedLocations;         // the elements of m_varLocations with an end, in this order
+    int32_t                     m_finallyReturn = -1;     // the return address of the last call of a finally
+    jitstd::vector<LocalAccess> m_localAccesses;          // of the current block, that change what is live
+    int32_t*                    m_lastLocation = nullptr; // for each tracked local, its last element of m_varLocations
+    bool*                       m_coalesced    = nullptr; // for each local, does its slot hold other locals too?
+    bool                        m_trackLocations = false;
+    VARSET_TP                   m_locatable;
+    VARSET_TP                   m_locatableInTry; // no other local uses their slots
+    VARSET_TP                   m_liveLocatable;
 
     struct AsyncResumeInfo
     {
@@ -282,7 +329,11 @@ class InterpCodeGen
     void    EmitTierCount(int32_t weight);
     int32_t DataItem(void* value);
     int32_t NewDataItem(void* value);
-    int32_t HelperData(CorInfoHelpFunc helper);
+    int32_t NewDataItems(void* first, size_t size);
+    int32_t NewCallSite(GenTreeCall* call, void* first, size_t size);
+    size_t  GuessILOffset(GenTreeCall* call);
+    int32_t CallTarget(CORINFO_METHOD_HANDLE method);
+    int32_t HelperData(const CORINFO_CONST_LOOKUP& lookup);
 
     // Combined instructions
     bool IsInstr(int32_t instr, int32_t end, InterpOpcode op, int32_t length);
@@ -319,6 +370,13 @@ class InterpCodeGen
     int32_t   LocalOffset(GenTreeLclVarCommon* node);
     bool      IsSmallInPlace(LclVarDsc* varDsc);
     bool      IsInParent(LclVarDsc* varDsc);
+    int32_t   OsrSlot(unsigned lclNum);
+    bool      StaysInOsrSlot(unsigned lclNum);
+    bool      IsLiveAtOsrEntry(unsigned lclNum);
+    bool      HasPatchpoint(BasicBlock* block);
+    int32_t   PatchpointFrameSize();
+    void      BuildPatchpointInfo(PatchpointInfo* patchpointInfo);
+    bool      HasLocallocMemory();
     bool      IsImm(GenTree* node, int32_t* value);
     AddrMode  GetAddr(GenTree* addr);
     bool      MatchAddr(GenTree* addr, AddrMode* am, bool mark, int32_t root);
@@ -336,7 +394,9 @@ class InterpCodeGen
     // Nodes
     void    FindLoops();
     void    JoinRefCursors(BasicBlock* block, RefCursor* cursor);
-    int32_t ClearDeadRefs(RefCursor& cursor, int32_t position);
+    bool    IsUsedInLoop(const RefGap* gap, const RefCursor& cursor);
+    void    FindDeadRefsInRange(const RefCursor& cursor, int32_t index, int32_t position);
+    int32_t ClearDeadRefs(RefCursor& cursor, int32_t position, int32_t callIndex = -1);
     void    EmitBlock(BasicBlock* block);
     void    EmitNode(int32_t index, int32_t pendingRef);
     int32_t DestFor(int32_t index);
@@ -377,6 +437,8 @@ class InterpCodeGen
     bool    IsNativeStructCall(GenTreeCall* call);
     void    EmitCall(GenTreeCall* call, int32_t dst);
     bool    TryEmitHelper(GenTreeCall* call, int32_t dst);
+    bool    TryEmitDirectCall(GenTreeCall* call, int32_t dst);
+    void    EmitHelperCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const int32_t* args, int count);
     void    EmitArg(int32_t dst, CallArg& arg);
     void    CheckFrameSize(int32_t size);
     void    CheckFrameGrowth();
@@ -390,23 +452,37 @@ class InterpCodeGen
     void     GuessOperands(GenTree* node, int32_t* live, int32_t* shortLived);
     void     RecordAccess(const NodeInfo& info, int32_t index);
     void     ComputeLiveRanges();
-    SlotKind SlotKindOf(LclVarDsc* varDsc, unsigned slot);
+    SlotKind SlotKindOf(LclVarDsc* varDsc, unsigned index);
+    bool     HasSlotKinds(const FrameSlot& slot, LclVarDsc* varDsc, unsigned index);
     unsigned PlaceLocal(const PlacedLocal& local, jitstd::vector<FrameSlot>& slots, bool canGrow);
     void     Layout();
+    void     EmitOsrEntry();
+#ifdef DEBUG
+    void PoisonOsrSlots();
+#endif
     void     EmitAll();
     void     PatchBranches();
     void     CombineInstructions();
     void     BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize);
     void     BuildEHInfo();
+    InterpOpcode SelectRegisterForm(int32_t previous, int32_t start);
     void BuildAsyncInfo(InterpByteCodeStart* start, InterpAsyncSuspendData* data, uint8_t* dataExec, void** dataItems);
     void AddILMapping(IPmappingDscKind kind, const DebugInfo& di);
     void EnsureStatementHasCode();
     void RecordCallReturn(GenTreeCall* call, int32_t dst);
     void BuildVarInfo();
+    bool HasFixedLocation(unsigned lclNum);
+    void InitVarLocations();
+    void StartVarLocation(unsigned varIndex);
+    void EndVarLocation(unsigned varIndex);
+    void UpdateVarLocations(BasicBlock* block, BasicBlock* calledFinally);
+    void UpdateVarLocations(int32_t index);
     void BuildILMappings();
     void BuildGCInfo(uint32_t codeSizeBytes);
 
 public:
+    static const int MaxHelperArgs = 5; // see INTOP_J_HELPER_5
+
     InterpCodeGen(Compiler* compiler);
     void CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize);
 };

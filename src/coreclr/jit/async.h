@@ -565,6 +565,7 @@ class AsyncTransformation
     GenTreeLclVarCommon*      FindAndRemoveCommonAsyncResumedDef();
     const ContinuationLayout* CreateResumptionsAndSuspensions(ArrayStack<GenTree*>& continuationMemberOffsets);
     BasicBlock*               CreateOSRJumpBB(GenTree* osrAddress);
+    bool                      ResumesOSRVersion();
     void                      CreateResumptionSwitch(GenTreeLclVarCommon* commonAsyncResumedDef);
 
     BasicBlock* CreateInlinedFrameSuspensionTail(BasicBlock*               callBlock,

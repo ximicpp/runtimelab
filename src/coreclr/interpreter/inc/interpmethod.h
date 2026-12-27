@@ -24,8 +24,9 @@ class MethodTable;
 
 struct CallStubHeader;
 struct InterpByteCodeStart;
+struct PatchpointInfo;
 
-// What INTOP_TIER_COUNT subtracts from InterpMethod::tierCounter
+// What INTOP_TIER_COUNT and INTOP_PATCHPOINT (a loop iteration) subtract from InterpMethod::tierCounter
 #define INTERP_TIER_COUNT_CALL 32
 #define INTERP_TIER_COUNT_LOOP 1
 
@@ -44,7 +45,7 @@ struct InterpMethod
     bool unmanagedCallersOnly;
     bool publishSecretStubParam;
     bool isOptimized; // Made by the JIT, not by the interpreter's own compiler
-    bool hasCombinedInstructions; // See interpcombinations.def. Breakpoints need separate instructions.
+    bool hasCombinedInstructions; // See interpcombinations.def and interpregisterforms.def. Breakpoints need separate instructions.
     int32_t codeSize; // size in int32_t slots
     // Counts down with calls and loop iterations; at zero the runtime is told that the method runs often. Several
     // threads update it without synchronization, so that some counts can get lost.
@@ -52,6 +53,13 @@ struct InterpMethod
     int32_t isTierCountReported;
     // The bytecode that this one has replaced, or NULL. Frames from before that still run it.
     InterpByteCodeStart* pReplacedCode;
+    // On-stack replacement. pPatchpointInfo tells where the IL locals are in the frame, or is NULL if a frame of this
+    // bytecode can't switch to another one. pOsrCode is a list of optimized versions that such a frame can continue with.
+    // Each of them starts at one loop head (osrILOffset), and its pOsrCode is the next one of the list.
+    PatchpointInfo* pPatchpointInfo;
+    InterpByteCodeStart* pOsrCode;
+    int32_t osrILOffset;
+    int32_t isOsrRequested;
 #ifdef FEATURE_READYTORUN_AUXILIARY_MODULES
     int32_t auxiliaryEntryOpcodeIndex;
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES
@@ -84,6 +92,10 @@ struct InterpMethod
         this->tierCounter = tierCounter;
         this->isTierCountReported = 0;
         this->pReplacedCode = NULL;
+        this->pPatchpointInfo = NULL;
+        this->pOsrCode = NULL;
+        this->osrILOffset = -1;
+        this->isOsrRequested = 0;
 #ifdef FEATURE_READYTORUN_AUXILIARY_MODULES
         this->auxiliaryEntryOpcodeIndex = -1;
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES
@@ -103,6 +115,9 @@ struct InterpMethod
     }
 };
 
+// InterpByteCodeStart::callFrameSize if call sites must not remember the bytecode. No frame of this size fits on the stack.
+#define INTERP_ASK_METHOD_FOR_CODE INT32_MAX
+
 struct InterpByteCodeStart
 {
 #ifndef DPTR
@@ -110,6 +125,10 @@ struct InterpByteCodeStart
 #else
     DPTR(InterpMethod) const Method; // Pointer to the InterpMethod structure
 #endif
+    // For call sites that remember this bytecode: Method->allocaSize, or INTERP_ASK_METHOD_FOR_CODE once it is not the
+    // current bytecode of its method any more. A call has to compare the size with the rest of the stack anyway, so it doesn't
+    // need another check to find out that it must get the bytecode from the MethodDesc. Set by InterpEncodeOpcodes.
+    int32_t callFrameSize;
     const int32_t* GetByteCodes() const
     {
         return reinterpret_cast<const int32_t*>(this + 1);
@@ -129,6 +148,48 @@ struct InterpByteCodeStart
     }
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES
 };
+
+// The data items of calls. A call site remembers the bytecode of its target, so that the next call reads neither the
+// MethodDesc nor the InterpMethod of the callee. What it remembers is freed together with the bytecode of the caller.
+// pCode is NULL or belongs to the target that the fields before it name, and these don't change once they are set. So a
+// thread can read the fields in any order.
+struct InterpCallTarget // INTOP_CALL, INTOP_CALL_NULLCHECK. The call sites of a method share it if they call the same method.
+{
+    COMPILER_SHARED_TYPE(CORINFO_METHOD_HANDLE, DPTR(MethodDesc), methodHnd);
+    InterpByteCodeStart* pCode;
+};
+
+struct InterpVirtualCallSite // INTOP_CALLVIRT, INTOP_CALLVIRT_TAIL
+{
+    size_t dispatchToken;
+    size_t dispatchTokenHash;
+    // The type of the object in the first call. It stays NULL if the type could be unloaded before the caller.
+    COMPILER_SHARED_TYPE(CORINFO_CLASS_HANDLE, DPTR(MethodTable), firstType);
+    InterpByteCodeStart* pCode;
+    size_t guessILOffset;
+};
+
+struct InterpDelegateCallSite // INTOP_CALLDELEGATE, INTOP_CALLDELEGATE_TAIL
+{
+    COMPILER_SHARED_TYPE(CORINFO_METHOD_HANDLE, DPTR(MethodDesc), invokeMethodHnd);
+    // The entry point in the first delegate with a target object, or INTERP_UNKNOWN_ENTRY_POINT if it could be freed before
+    // the caller. NULL if there was no such delegate yet.
+    size_t firstEntryPoint;
+    InterpByteCodeStart* pCode;
+    size_t guessILOffset;
+};
+#define INTERP_UNKNOWN_ENTRY_POINT ((size_t)1)
+
+struct InterpVirtualCalliSite // INTOP_CALLI with CalliFlags::Virtual, for example a call of IEnumerable<T>.GetEnumerator in shared code
+{
+    void* cookie;
+    COMPILER_SHARED_TYPE(CORINFO_CLASS_HANDLE, DPTR(MethodTable), firstType);
+    size_t guessILOffset;
+};
+
+// guessILOffset is the IL offset of the call in the first version of a method, as long as all calls have had the first target.
+// The optimizer inlines such a target behind a check, see InterpGetGuesses. Otherwise it is INTERP_NO_GUESS.
+#define INTERP_NO_GUESS SIZE_MAX
 
 struct InterpIntervalMapEntry
 {

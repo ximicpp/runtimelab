@@ -1,6 +1,7 @@
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-if (NOT CLR_CMAKE_HOST_ARCH_WASMARCH)
+# WebAssembly has no JIT, but the optimizing compiler for interpreted code can be linked into the runtime.
+if (NOT CLR_CMAKE_HOST_ARCH_WASMARCH OR FEATURE_STATIC_INTERPRETER_OPTIMIZER)
 
 include_directories("./jitstd")
 include_directories("../inc")
@@ -730,6 +731,10 @@ set(JIT_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 # Creates a static library "clrjit_static" to link into the VM.
 add_subdirectory(static)
 
+if (CLR_CMAKE_HOST_ARCH_WASMARCH)
+  return()
+endif()
+
 if (CLR_CMAKE_TARGET_APPLE)
   set(TARGET_OS_NAME unix_osx)
 elseif (CLR_CMAKE_TARGET_UNIX)
@@ -767,8 +772,9 @@ if (CLR_CMAKE_TARGET_ARCH_WASMARCH)
   create_standalone_jit(TARGET clrjit_universal_${ARCH_TARGET_NAME}_${ARCH_HOST_NAME} OS universal ARCH ${ARCH_TARGET_NAME})
 endif (CLR_CMAKE_TARGET_ARCH_WASMARCH)
 
-# The optimizing compiler for interpreted code supports only x64 and arm64. Other architectures use the interpreter without it.
-if (NOT CLR_CMAKE_TARGET_ANDROID AND (CLR_CMAKE_TARGET_ARCH_AMD64 OR CLR_CMAKE_TARGET_ARCH_ARM64))
+# The optimizing compiler for interpreted code. Other architectures use the interpreter without it.
+if (NOT CLR_CMAKE_TARGET_ANDROID AND (CLR_CMAKE_TARGET_ARCH_AMD64 OR CLR_CMAKE_TARGET_ARCH_ARM64 OR CLR_CMAKE_TARGET_ARCH_ARM OR
+    CLR_CMAKE_TARGET_ARCH_LOONGARCH64 OR CLR_CMAKE_TARGET_ARCH_RISCV64))
   create_standalone_jit(TARGET clrjit_universal_interp_${ARCH_HOST_NAME} OS universal ARCH interp)
 endif()
 

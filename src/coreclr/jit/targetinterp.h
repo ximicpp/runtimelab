@@ -19,6 +19,8 @@
 #define CORINFO_ARCH_TARGET      CORINFO_ARCH_RISCV64
 #elif defined(HOST_LOONGARCH64)
 #define CORINFO_ARCH_TARGET      CORINFO_ARCH_LOONGARCH64
+#elif defined(HOST_WASM)
+#define CORINFO_ARCH_TARGET      CORINFO_ARCH_WASM32
 #else
 #error Unsupported host architecture for the interpreter target
 #endif

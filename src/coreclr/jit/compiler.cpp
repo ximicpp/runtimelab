@@ -2499,11 +2499,11 @@ void Compiler::compInitOptions(JitFlags* jitFlags)
         return;
     }
 
-#if defined(TARGET_64BIT) || defined(TARGET_WASM)
+#if defined(TARGET_64BIT) || defined(TARGET_WASM) || defined(TARGET_INTERP)
     opts.compCollect64BitCounts = JitConfig.JitCollect64BitCounts() != 0;
 #else
     opts.compCollect64BitCounts = false;
-#endif // TARGET_64BIT || TARGET_WASM
+#endif // TARGET_64BIT || TARGET_WASM || TARGET_INTERP
 
 #if defined(TARGET_64BIT) && defined(DEBUG)
     if (JitConfig.JitRandomlyCollect64BitCounts() != 0)
@@ -4422,9 +4422,11 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
         DoPhase(this, PHASE_IBCINSTR, &Compiler::fgInstrumentMethod);
     }
 
+#ifndef TARGET_INTERP // the interpreter has an instruction for them
     // Expand any patchpoints
     //
     DoPhase(this, PHASE_PATCHPOINTS, &Compiler::fgTransformPatchpoints);
+#endif
 
     // Transform indirect calls that require control flow expansion.
     //
@@ -4465,9 +4467,12 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
     //
     DoPhase(this, PHASE_MORPH_INIT, &Compiler::fgMorphInit);
 
-    // Inline callee methods into this root method
-    //
-    DoPhase(this, PHASE_MORPH_INLINE, &Compiler::fgInline);
+    if (opts.OptimizationEnabled())
+    {
+        // Inline callee methods into this root method
+        //
+        DoPhase(this, PHASE_MORPH_INLINE, &Compiler::fgInline);
+    }
 
     // Record "start" values for post-inlining cycles and elapsed time.
     RecordStateAtEndOfInlining();
@@ -4509,30 +4514,30 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
     DoPhase(this, PHASE_SWIFT_ERROR_RET, &Compiler::fgAddSwiftErrorReturns);
 #endif // SWIFT_SUPPORT
 
-    // Remove empty try regions (try/finally)
-    //
-    DoPhase(this, PHASE_EMPTY_TRY, &Compiler::fgRemoveEmptyTry);
-
-    // Remove empty try regions (try/catch/fault)
-    //
-    DoPhase(this, PHASE_EMPTY_TRY_CATCH_FAULT, &Compiler::fgRemoveEmptyTryCatchOrTryFault);
-
-    // Remove empty finally regions
-    //
-    DoPhase(this, PHASE_EMPTY_FINALLY, &Compiler::fgRemoveEmptyFinally);
-
-    // Streamline chains of finally invocations
-    //
-    DoPhase(this, PHASE_MERGE_FINALLY_CHAINS, &Compiler::fgMergeFinallyChains);
-
-    // Clone code in finallys to reduce overhead for non-exceptional paths
-    //
-    DoPhase(this, PHASE_CLONE_FINALLY, &Compiler::fgCloneFinally);
-
     // Do some flow-related optimizations
     //
     if (opts.OptimizationEnabled())
     {
+        // Remove empty try regions (try/finally)
+        //
+        DoPhase(this, PHASE_EMPTY_TRY, &Compiler::fgRemoveEmptyTry);
+
+        // Remove empty try regions (try/catch/fault)
+        //
+        DoPhase(this, PHASE_EMPTY_TRY_CATCH_FAULT, &Compiler::fgRemoveEmptyTryCatchOrTryFault);
+
+        // Remove empty finally regions
+        //
+        DoPhase(this, PHASE_EMPTY_FINALLY, &Compiler::fgRemoveEmptyFinally);
+
+        // Streamline chains of finally invocations
+        //
+        DoPhase(this, PHASE_MERGE_FINALLY_CHAINS, &Compiler::fgMergeFinallyChains);
+
+        // Clone code in finallys to reduce overhead for non-exceptional paths
+        //
+        DoPhase(this, PHASE_CLONE_FINALLY, &Compiler::fgCloneFinally);
+
         // Tail merge
         //
         DoPhase(this, PHASE_HEAD_TAIL_MERGE, [this]() {
@@ -4542,11 +4547,11 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
         // Run an early flow graph simplification pass
         //
         DoPhase(this, PHASE_EARLY_UPDATE_FLOW_GRAPH, &Compiler::fgUpdateFlowGraphPhase);
-    }
 
-    // Promote struct locals
-    //
-    DoPhase(this, PHASE_PROMOTE_STRUCTS, &Compiler::fgPromoteStructs);
+        // Promote struct locals
+        //
+        DoPhase(this, PHASE_PROMOTE_STRUCTS, &Compiler::fgPromoteStructs);
+    }
 
     // Enable early ref counting of locals
     //
@@ -4565,29 +4570,32 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
     //
     DoPhase(this, PHASE_LOCAL_MORPH, &Compiler::fgLocalMorph);
 
-    // Optimize away conversions to/from masks in local variables.
-    //
-    DoPhase(this, PHASE_OPTIMIZE_MASK_CONVERSIONS, &Compiler::fgOptimizeMaskConversions);
+    if (opts.OptimizationEnabled())
+    {
+        // Optimize away conversions to/from masks in local variables.
+        //
+        DoPhase(this, PHASE_OPTIMIZE_MASK_CONVERSIONS, &Compiler::fgOptimizeMaskConversions);
 
-    // Do an early pass of liveness for forward sub and morph. This data is
-    // valid until after morph.
-    //
-    DoPhase(this, PHASE_EARLY_LIVENESS, &Compiler::fgEarlyLiveness);
+        // Do an early pass of liveness for forward sub and morph. This data is
+        // valid until after morph.
+        //
+        DoPhase(this, PHASE_EARLY_LIVENESS, &Compiler::fgEarlyLiveness);
 
-    // Run a simple forward substitution pass.
-    //
-    DoPhase(this, PHASE_FWD_SUB, &Compiler::fgForwardSub);
+        // Run a simple forward substitution pass.
+        //
+        DoPhase(this, PHASE_FWD_SUB, &Compiler::fgForwardSub);
 
-    // Promote struct locals based on primitive access patterns
-    //
-    DoPhase(this, PHASE_PHYSICAL_PROMOTION, &Compiler::PhysicalPromotion);
+        // Promote struct locals based on primitive access patterns
+        //
+        DoPhase(this, PHASE_PHYSICAL_PROMOTION, &Compiler::PhysicalPromotion);
 
-    // Unpin pinned locals whose value is provably non-movable.
-    //
-    DoPhase(this, PHASE_UNPIN_LOCALS, &Compiler::fgUnpinNonMovableLocals);
+        // Unpin pinned locals whose value is provably non-movable.
+        //
+        DoPhase(this, PHASE_UNPIN_LOCALS, &Compiler::fgUnpinNonMovableLocals);
 
-    // Expose candidates for implicit byref last-use copy elision.
-    DoPhase(this, PHASE_IMPBYREF_COPY_OMISSION, &Compiler::fgMarkImplicitByRefCopyOmissionCandidates);
+        // Expose candidates for implicit byref last-use copy elision.
+        DoPhase(this, PHASE_IMPBYREF_COPY_OMISSION, &Compiler::fgMarkImplicitByRefCopyOmissionCandidates);
+    }
 
     // Locals tree list is no longer kept valid.
     fgNodeThreading = NodeThreading::None;
@@ -4982,21 +4990,24 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
     DoPhase(this, PHASE_STRESS_SPLIT_TREE, &Compiler::StressSplitTree);
 #endif
 
-    // Try again to remove empty try finally/fault clauses
-    //
-    DoPhase(this, PHASE_EMPTY_FINALLY_3, &Compiler::fgRemoveEmptyFinally);
+    if (opts.OptimizationEnabled())
+    {
+        // Try again to remove empty try finally/fault clauses
+        //
+        DoPhase(this, PHASE_EMPTY_FINALLY_3, &Compiler::fgRemoveEmptyFinally);
 
-    // Remove empty try regions (try/finally)
-    //
-    DoPhase(this, PHASE_EMPTY_TRY_3, &Compiler::fgRemoveEmptyTry);
+        // Remove empty try regions (try/finally)
+        //
+        DoPhase(this, PHASE_EMPTY_TRY_3, &Compiler::fgRemoveEmptyTry);
 
-    // Remove empty try regions (try/catch/fault)
-    //
-    DoPhase(this, PHASE_EMPTY_TRY_CATCH_FAULT_3, &Compiler::fgRemoveEmptyTryCatchOrTryFault);
+        // Remove empty try regions (try/catch/fault)
+        //
+        DoPhase(this, PHASE_EMPTY_TRY_CATCH_FAULT_3, &Compiler::fgRemoveEmptyTryCatchOrTryFault);
 
-    // Remove unreachable try regions
-    //
-    DoPhase(this, PHASE_REMOVE_UNREACHABLE_TRY, &Compiler::fgRemoveUnreachableTry);
+        // Remove unreachable try regions
+        //
+        DoPhase(this, PHASE_REMOVE_UNREACHABLE_TRY, &Compiler::fgRemoveUnreachableTry);
+    }
 
     // Create funclets from the EH handlers.
     //
@@ -5242,8 +5253,10 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
     }
 #endif
 
+#ifndef TARGET_INTERP // see InterpCodeGen::BuildPatchpointInfo
     // Generate PatchpointInfo
     generatePatchpointInfo();
+#endif
 
     RecordStateAtEndOfCompilation();
 

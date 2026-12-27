@@ -10653,6 +10653,9 @@ GenTreeLclFld* Compiler::gtNewStoreLclFldNode(
 {
     assert((type == TYP_STRUCT) == (layout != nullptr));
 
+#ifdef TARGET_INTERP
+    compHasLocalAddr = true;
+#endif
     GenTreeLclFld* store = new (this, GT_STORE_LCL_FLD) GenTreeLclFld(type, lclNum, offset, value, layout);
     store->gtFlags |= (GTF_VAR_DEF | GTF_ASG);
     if (store->IsPartialLclFld(this))
@@ -10873,6 +10876,9 @@ GenTreeLclFld* Compiler::gtNewLclVarAddrNode(unsigned lclNum, var_types type)
 
 GenTreeLclFld* Compiler::gtNewLclAddrNode(unsigned lclNum, unsigned lclOffs, var_types type)
 {
+#ifdef TARGET_INTERP
+    compHasLocalAddr = true;
+#endif
     GenTreeLclFld* node = new (this, GT_LCL_ADDR) GenTreeLclFld(GT_LCL_ADDR, type, lclNum, lclOffs);
     return node;
 }
@@ -10895,6 +10901,9 @@ GenTreeFieldList* Compiler::gtNewFieldList()
 
 GenTreeLclFld* Compiler::gtNewLclFldNode(unsigned lnum, var_types type, unsigned offset, ClassLayout* layout)
 {
+#ifdef TARGET_INTERP
+    compHasLocalAddr = true;
+#endif
     GenTreeLclFld* node = new (this, GT_LCL_FLD) GenTreeLclFld(GT_LCL_FLD, type, lnum, offset, layout);
     if (lvaGetDesc(lnum)->RequiresGlobRefFlag())
     {

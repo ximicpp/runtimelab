@@ -1594,7 +1594,7 @@ void Lowering::LowerArg(GenTreeCall* call, CallArg* callArg)
     JITDUMP("Passed in ");
     DBEXEC(m_compiler->verbose, abiInfo.Dump());
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
     if (m_compiler->opts.compUseSoftFP && arg->TypeIs(TYP_DOUBLE))
     {
         // Unlike TYP_LONG we do no decomposition for doubles, yet we maintain
@@ -1628,7 +1628,7 @@ void Lowering::LowerArg(GenTreeCall* call, CallArg* callArg)
 
         JITDUMP("Transformed long arg on 32-bit to FIELD_LIST node\n");
     }
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
 
 #if FEATURE_ARG_SPLIT
     // Structs can be split into register(s) and stack on some targets
@@ -8897,13 +8897,13 @@ bool Lowering::TryLowerConstIntDivOrMod(GenTree* node, GenTree** nextNode)
     assert(!node->OperIs(GT_MOD));
 #endif // TARGET_ARMARCH
 
-#if defined(TARGET_WASMARCH)
+#if defined(TARGET_WASMARCH) || (defined(TARGET_INTERP) && !defined(TARGET_64BIT))
     // TODO-Wasm: evaluate if this is worth doing for Wasm, since some cases will increase
     // code size and the underlying engine may do something similar. If it is worth doing,
     // fix the code below to work properly for a 32 bit target that supports 64 bit math.
     //
     return false;
-#endif // TARGET_WASMARCH
+#endif // TARGET_WASMARCH || (TARGET_INTERP && !TARGET_64BIT)
 
     if (!divisor->IsCnsIntOrI())
     {

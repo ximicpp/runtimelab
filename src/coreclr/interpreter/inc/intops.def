@@ -461,6 +461,7 @@ OPDEF(INTOP_HALT, "halt", 1, 0, 0, InterpOpNoArgs)
 OPDEF(INTOP_THROW, "throw", 4, 0, 1, InterpOpInt)
 OPDEF(INTOP_RETHROW, "rethrow", 1, 0, 0, InterpOpInt)
 OPDEF(INTOP_TIER_COUNT, "tier.count", 2, 0, 0, InterpOpInt)
+OPDEF(INTOP_PATCHPOINT, "patchpoint", 2, 0, 0, InterpOpInt) // the IL offset of a loop head where a frame can switch to optimized bytecode
 OPDEF(INTOP_LEAVE_FILTER, "leavefilter", 2, 0, 1, InterpOpNoArgs)
 OPDEF(INTOP_LEAVE_CATCH, "leavecatch", 2, 0, 0, InterpOpBranch)
 OPDEF(INTOP_LOAD_EXCEPTION, "load.exception", 2, 1, 0, InterpOpNoArgs)
@@ -681,6 +682,12 @@ OPDEF(INTOP_J_THROW_EXACT, "j.throw.exact", 2, 0, 1, InterpOpNoArgs)
     OPDEF(INTOP_C_ ## first ## _ ## link ## _ ## second, #first "+" #second "." #link, length, 0, 0, InterpOpNoArgs)
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
+
+// Instructions that take an operand from a register, see interpregisterforms.def
+#define INTERP_REGISTER_FORM(length, name, operand, type) \
+    OPDEF(INTOP_R_ ## name ## _ ## operand, #name ".r" #operand, length, 0, 0, InterpOpNoArgs)
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM
 
 // All instructions after this point are IROPS, instructions that are not emitted/executed
 OPDEF(INTOP_NOP, "nop", 1, 0, 0, InterpOpNoArgs)

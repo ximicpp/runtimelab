@@ -1156,7 +1156,7 @@ PhaseStatus AsyncTransformation::Run()
     if (awaits.NumNormalAwaits <= 0)
     {
         assert(continuationMemberOffsets.Empty());
-        if ((awaits.NumTailAwaits > 0) && m_compiler->doesMethodHavePatchpoints())
+        if ((awaits.NumTailAwaits > 0) && ResumesOSRVersion())
         {
             // Inlining a tail await can introduce non-tail awaits in the OSR version.
             // Its continuations still resume through this method.
@@ -3076,7 +3076,12 @@ void AsyncTransformation::FillInDataOnSuspension(const ContinuationLayout&      
         }
         else
         {
+#ifdef TARGET_INTERP
+            // The runtime resumes the bytecode that has been suspended, so nobody needs the address
+            osrAddressToStore = m_compiler->gtNewIconNode(1, TYP_I_IMPL);
+#else
             osrAddressToStore = new (m_compiler, GT_FTN_ENTRY) GenTree(GT_FTN_ENTRY, TYP_I_IMPL);
+#endif
         }
 
         // OSR address needs to be at offset 0 because OSR and tier0 methods
@@ -5080,6 +5085,24 @@ BasicBlock* AsyncTransformation::CreateOSRJumpBB(GenTree* osrAddress)
 }
 
 //------------------------------------------------------------------------
+// AsyncTransformation::ResumesOSRVersion:
+//   Check whether this version of the method is also called to resume its OSR
+//   version. The interpreter always resumes the bytecode that has been
+//   suspended.
+//
+// Returns:
+//   True if the entry has to look at the OSR address in the continuation.
+//
+bool AsyncTransformation::ResumesOSRVersion()
+{
+#ifdef TARGET_INTERP
+    return false;
+#else
+    return m_compiler->doesMethodHavePatchpoints();
+#endif
+}
+
+//------------------------------------------------------------------------
 // AsyncTransformation::CreateResumptionSwitch:
 //   Create the IR for the entry of the function that checks the continuation
 //   and dispatches on its state number.
@@ -5099,7 +5122,7 @@ void AsyncTransformation::CreateResumptionSwitch(GenTreeLclVarCommon* commonAsyn
 
     if (m_states.empty())
     {
-        assert(m_compiler->doesMethodHavePatchpoints());
+        assert(ResumesOSRVersion());
 
         // Tier0 cannot create its own continuation, so a non-null continuation
         // must belong to an OSR version that acquired awaits through inlining.
@@ -5200,7 +5223,7 @@ void AsyncTransformation::CreateResumptionSwitch(GenTreeLclVarCommon* commonAsyn
         StoreResumedDef(commonAsyncResumedDef, resumingEdge->getDestinationBlock());
     }
 
-    if (m_compiler->doesMethodHavePatchpoints() && !m_states.empty())
+    if (ResumesOSRVersion() && !m_states.empty())
     {
         JITDUMP("  Method has patch points...\n");
         // If we have patchpoints then first check if we need to resume in the OSR version.

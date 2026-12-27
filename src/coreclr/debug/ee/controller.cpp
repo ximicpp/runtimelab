@@ -18,6 +18,9 @@
 
 #include "../../vm/methoditer.h"
 #include "../../vm/tailcallhelp.h"
+#ifdef FEATURE_INTERPRETER
+#include "../../vm/interpexec.h"
+#endif
 #include <minipal.h>
 
 #include <type_traits>
@@ -3851,38 +3854,15 @@ bool DebuggerController::DispatchUnwind(Thread *thread,
                 LOG((LF_CORDB, LL_INFO10000, "Dispatch Unwind: Found candidate\n"));
 
 
-                //  Assumptions here:
-                //      Function with handlers are -ALWAYS- EBP-frame based (JIT assumption)
+                //  handlerFP is the frame pointer of the frame with the handler, p->m_unwindFP that of the frame with the step.
                 //
-                //      newFrame is the EBP for the handler
-                //      p->m_unwindFP points to the stack slot with the return address of the function.
+                //      a) The handler is in a function that the stepped function called (closer to the leaf). It is
+                //         stepped over, no patch.
                 //
-                //  For the interesting case: stepover, we want to know if the handler is in the same function
-                //  as the stepper, if its above it (caller) o under it (callee) in order to know if we want
-                //  to patch the handler or not.
+                //      b) The handler is in the frame of the step: both are equal. TriggerUnwind patches the handler
+                //         if this isn't a step out.
                 //
-                //  3 cases:
-                //
-                //      a) Handler is in a function under the function where the step happened. It therefore is
-                //         a stepover. We don't want to patch this handler. The handler will have an EBP frame.
-                //         So it will be at least be 2 DWORDs away from the m_unwindFP of the controller (
-                //         1 DWORD from the pushed return address and 1 DWORD for the push EBP).
-                //
-                //      b) Handler is in the same function as the stepper. We want to patch the handler. In this
-                //         case handlerFP will be the same as p->m_unwindFP-sizeof(void*). Why? p->m_unwindFP
-                //         stores a pointer to the return address of the function. As a function with a handler
-                //         is always EBP frame based it will have the following code in the prolog:
-                //
-                //                  push ebp        <- ( sub esp, 4 ; mov [esp], ebp )
-                //                  mov  esp, ebp
-                //
-                //         Therefore EBP will be equal to &CallerReturnAddress-4.
-                //
-                //      c) Handler is above the function where the stepper is. We want to patch the handler. handlerFP
-                //         will be always greater than the pointer to the return address of the function where the
-                //         stepper is.
-                //
-                //
+                //      c) The handler is in a caller of the stepped function (closer to the root). It is patched.
                 //
 
                 if (IsEqualOrCloserToRoot(handlerFP, p->m_unwindFP))
@@ -5361,7 +5341,7 @@ InterpreterStepHelper::InterpreterStepHelper(
     }
 }
 
-void InterpreterStepHelper::AddInterpreterPatch(const int32_t* pIP)
+void InterpreterStepHelper::AddInterpreterPatch(const int32_t* pIP, FramePointer fp)
 {
     CONTRACTL
     {
@@ -5381,7 +5361,7 @@ void InterpreterStepHelper::AddInterpreterPatch(const int32_t* pIP)
         m_pInfo->m_activeFrame.md,
         m_pJitInfo,
         offset,
-        m_pInfo->m_activeFrame.fp,
+        fp,
         NULL);
 
     LOG((LF_CORDB, LL_INFO10000, "ISH::AIP: Added interpreter patch at %p (offset 0x%zx)\n", pIP, offset));
@@ -5415,6 +5395,18 @@ InterpreterStepHelper::StepSetupResult InterpreterStepHelper::SetupStep(
     {
         case WALK_RETURN:
         {
+            if (m_pInfo->m_activeFrame.IsNonFilterFuncletFrame())
+            {
+                // A finally that wasn't called because of an exception returns to the code of its method that called it.
+                // TrapStepOut can't find it if this is a catch handler, because it skips to the frame of the method.
+                PTR_InterpMethodContextFrame pFrame = dac_cast<PTR_InterpMethodContextFrame>(GetRegdisplaySP(&m_pInfo->m_activeFrame.registers));
+                if (pFrame->pParent != NULL)
+                {
+                    LOG((LF_CORDB, LL_INFO10000, "ISH::SS: WALK_RETURN - return from a called finally\n"));
+                    AddInterpreterPatch(pFrame->pParent->ip, LEAF_MOST_FRAME);
+                    return SSR_Success;
+                }
+            }
             LOG((LF_CORDB, LL_INFO10000, "ISH::SS: WALK_RETURN - caller should handle TrapStepOut\n"));
             return SSR_NeedStepOut;
         }
@@ -7264,7 +7256,9 @@ void DebuggerStepper::StepOut(FramePointer fp, StackTraceTicket ticket)
     _ASSERTE((fp == LEAF_MOST_FRAME) || (info.m_activeFrame.md != NULL) || (info.GetReturnFrame().md != NULL));
 
     TrapStepOut(&info);
-    EnableUnwind(m_fp);
+
+    // A step out of a funclet skips its method, see TrapStepOut. So a handler of the method must not end the step either.
+    EnableUnwind(info.m_activeFrame.IsNonFilterFuncletFrame() ? info.GetReturnFrame().fp : m_fp);
 }
 
 #define GROW_RANGES_IF_NECESSARY()                            \

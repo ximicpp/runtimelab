@@ -675,7 +675,7 @@ bool OptIfConversionDsc::optIfConvert(int* pReachabilityBudget)
             JITDUMP("Skipping if-conversion: branchy form fits in ~2 insns; Zicond would need 5+\n");
             return true;
         }
-#elif !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#elif LOWER_DECOMPOSE_LONGS
         // Disallow 64-bit operands on 32-bit targets as the backend currently cannot
         // handle contained relops efficiently after decomposition.
         if (varTypeIsLong(select))

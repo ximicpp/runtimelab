@@ -708,6 +708,7 @@ void InterpreterLookahead::StartWorker()
 {
     STANDARD_VM_CONTRACT;
 
+#ifdef FEATURE_MULTITHREADING
     EX_TRY
     {
         Thread* pThread = SetupUnstartedThread();
@@ -729,8 +730,12 @@ void InterpreterLookahead::StartWorker()
         s_workers--;
     }
     EX_END_CATCH
+#else
+    UNREACHABLE(); // Without threads, there is no lookahead
+#endif // FEATURE_MULTITHREADING
 }
 
+#ifdef FEATURE_MULTITHREADING
 DWORD WINAPI InterpreterLookahead::WorkerStart(LPVOID args)
 {
     STANDARD_VM_CONTRACT;
@@ -751,6 +756,7 @@ DWORD WINAPI InterpreterLookahead::WorkerStart(LPVOID args)
     DestroyThread(pThread);
     return 0;
 }
+#endif // FEATURE_MULTITHREADING
 
 void InterpreterLookahead::WorkerMain(LPVOID)
 {

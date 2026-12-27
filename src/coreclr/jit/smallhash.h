@@ -75,7 +75,8 @@ struct HashTableInfo<unsigned>
     }
 };
 
-#ifdef HOST_64BIT
+// On other 32-bit hosts, ssize_t is int
+#if defined(HOST_64BIT) || defined(HOST_WASM)
 //------------------------------------------------------------------------
 // HashTableInfo<ssize_t>: specialized version of HashTableInfo for ssize_t-
 //                          typed keys.

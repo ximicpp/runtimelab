@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Needed for CLRTestEnvironmentVariable -->
+    <RequiresProcessIsolation>true</RequiresProcessIsolation>
+    <DisableProjectBuild Condition="'$(TargetArchitecture)' != 'x64' and '$(TargetArchitecture)' != 'arm64'">true</DisableProjectBuild>
+    <!-- Precompiled methods are not interpreted -->
+    <CrossGenTest>false</CrossGenTest>
+    <!-- Interpreter is CoreCLR-VM specific -->
+    <NativeAotIncompatible>true</NativeAotIncompatible>
+    <!-- LoadFromAssemblyPath -->
+    <UnloadabilityIncompatible>true</UnloadabilityIncompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Optimize>true</Optimize>
+    <DebugType>Full</DebugType>
+    <Features>$(Features);runtime-async=on</Features>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Loops switch to optimized bytecode when a background thread has compiled it. The numbers are hexadecimal. -->
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpMode" Value="1" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieredCompilation" Value="1" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieringThreshold" Value="100" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpOSRLimit" Value="100" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="InterpreterOsr.cs" />
+    <ProjectReference Include="$(TestLibraryProjectPath)" />
+  </ItemGroup>
+</Project>

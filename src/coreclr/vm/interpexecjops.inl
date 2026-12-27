@@ -49,25 +49,60 @@
                     ip += 6;
                     INTOP_NEXT;
                 }
-                // Calls of JIT helpers with integer arguments
+                // Calls of JIT helpers with arguments of the size of a pointer
+#ifdef TARGET_WASMARCH
+                // WebAssembly checks the signature of a call, so the bytecode tells whether the helper returns a value:
+                // the destination is negative if it doesn't. Some helpers are managed methods.
 #define J_HELPER(n, types, args) \
                 INTOP_CASE(INTOP_J_HELPER_ ## n) \
                 { \
-                    typedef int64_t (*HELPER) types; \
+                    MethodDesc* pILTargetMethod = NULL; \
+                    void* helper = GetPossiblyIndirectHelper<void*>(pMethod, ip[2], &pILTargetMethod); \
+                    const int32_t* operands = ip; \
+                    ip += 3 + (n); \
+                    if (pILTargetMethod != NULL) \
+                    { \
+                        returnOffset = (operands[1] >= 0) ? operands[1] : 0; \
+                        callArgsOffset = pMethod->allocaSize; \
+                        for (int i = 0; i < (n); i++) \
+                        { \
+                            LOCAL_VAR(callArgsOffset + i * INTERP_STACK_SLOT_SIZE, intptr_t) = J_ARG(i); \
+                        } \
+                        targetMethod = pILTargetMethod; \
+                        INTOP_GOTO(CALL_INTERP_METHOD); \
+                    } \
+                    pFrame->ip = ip; \
+                    if (operands[1] >= 0) \
+                    { \
+                        intptr_t result = JitHelperCall<intptr_t>{helper} args; \
+                        LOCAL_VAR(operands[1], intptr_t) = result; \
+                    } \
+                    else \
+                    { \
+                        JitHelperCall<void>{helper} args; \
+                    } \
+                    INTOP_NEXT; \
+                }
+#else // TARGET_WASMARCH
+#define J_HELPER(n, types, args) \
+                INTOP_CASE(INTOP_J_HELPER_ ## n) \
+                { \
+                    typedef intptr_t (*HELPER) types; \
                     HELPER helper = GetPossiblyIndirectHelper<HELPER>(pMethod, ip[2]); \
                     const int32_t* operands = ip; \
                     ip += 3 + (n); \
                     pFrame->ip = ip; \
-                    int64_t result = helper args; \
-                    LOCAL_VAR(operands[1], int64_t) = result; \
+                    intptr_t result = helper args; \
+                    LOCAL_VAR(operands[1], intptr_t) = result; \
                     INTOP_NEXT; \
                 }
-#define J_ARG(n) LOCAL_VAR(operands[3 + (n)], int64_t)
+#endif // TARGET_WASMARCH
+#define J_ARG(n) LOCAL_VAR(operands[3 + (n)], intptr_t)
                 J_HELPER(0, (), ())
-                J_HELPER(1, (int64_t), (J_ARG(0)))
-                J_HELPER(2, (int64_t, int64_t), (J_ARG(0), J_ARG(1)))
-                J_HELPER(3, (int64_t, int64_t, int64_t), (J_ARG(0), J_ARG(1), J_ARG(2)))
-                J_HELPER(4, (int64_t, int64_t, int64_t, int64_t), (J_ARG(0), J_ARG(1), J_ARG(2), J_ARG(3)))
-                J_HELPER(5, (int64_t, int64_t, int64_t, int64_t, int64_t), (J_ARG(0), J_ARG(1), J_ARG(2), J_ARG(3), J_ARG(4)))
+                J_HELPER(1, (intptr_t), (J_ARG(0)))
+                J_HELPER(2, (intptr_t, intptr_t), (J_ARG(0), J_ARG(1)))
+                J_HELPER(3, (intptr_t, intptr_t, intptr_t), (J_ARG(0), J_ARG(1), J_ARG(2)))
+                J_HELPER(4, (intptr_t, intptr_t, intptr_t, intptr_t), (J_ARG(0), J_ARG(1), J_ARG(2), J_ARG(3)))
+                J_HELPER(5, (intptr_t, intptr_t, intptr_t, intptr_t, intptr_t), (J_ARG(0), J_ARG(1), J_ARG(2), J_ARG(3), J_ARG(4)))
 #undef J_HELPER
 #undef J_ARG

@@ -2398,6 +2398,26 @@ PhaseStatus Compiler::fgLocalMorph()
 {
     bool madeChanges = false;
 
+#ifdef TARGET_INTERP
+    // Without optimization this phase only looks at the addresses and the fields of locals. Most methods have none, and
+    // the first version of an interpreted method has to be cheap.
+    if (opts.OptimizationDisabled() && !compHasLocalAddr)
+    {
+#ifdef DEBUG
+        for (BasicBlock* const block : Blocks())
+        {
+            for (Statement* const stmt : block->Statements())
+            {
+                GenTree* root = stmt->GetRootNode();
+                assert(!gtTreeContainsOper(root, GT_LCL_ADDR) && !gtTreeContainsOper(root, GT_LCL_FLD) &&
+                       !gtTreeContainsOper(root, GT_STORE_LCL_FLD));
+            }
+        }
+#endif // DEBUG
+        return PhaseStatus::MODIFIED_NOTHING;
+    }
+#endif // TARGET_INTERP
+
     if (opts.OptimizationDisabled())
     {
         LocalAddressVisitor visitor(this, nullptr, nullptr);

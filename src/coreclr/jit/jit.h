@@ -125,6 +125,11 @@
 #if defined(HOST_LOONGARCH64)
 #error Cannot define both HOST_RISCV64 and HOST_LOONGARCH64
 #endif
+#elif defined(HOST_WASMARCH)
+// The only JIT that runs on WebAssembly is the optimizing compiler for interpreted code
+#if !defined(TARGET_INTERP)
+#error The JIT cannot run on WebAssembly
+#endif
 #else
 #error Unsupported or unset host architecture
 #endif

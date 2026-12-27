@@ -515,6 +515,8 @@ MethodDesc* GetTargetPInvokeMethodDesc(PCODE target)
     return pResult;
 }
 
+#endif // !TARGET_WASMARCH
+
 // The object that keeps a dynamic method or a method of a collectible assembly alive, or NULL if the method is never freed.
 // A caller has to protect it while it prepares the call: the delegate that is called may be gone already, and the method is
 // not on the stack yet.
@@ -528,6 +530,7 @@ static OBJECTREF GetKeepAliveObject(MethodDesc *pMD)
     return (OBJECTREF)pMD->GetLoaderAllocator()->GetExposedObject();
 }
 
+#ifndef TARGET_WASMARCH
 static CallStubHeader *CreateCallStubForMethod(MethodDesc *pMD, PCODE target)
 {
     CONTRACTL
@@ -779,6 +782,12 @@ CallStubHeader *CreateNativeToInterpreterCallStub(InterpMethod* pInterpMethod)
 
     return pHeader;
 }
+#else // !TARGET_WASMARCH
+static FORCEINLINE void InvokeCompiledMethod(MethodDesc *pMD, int8_t *pArgs, int8_t *pRet, InterpreterFrame* pInterpreterFrame, InterpThreadContext* pThreadContext)
+{
+    WRAPPER_NO_CONTRACT;
+    InvokeManagedMethod(pMD, pArgs, pRet, (PCODE)NULL, pInterpreterFrame->GetContinuationPtr());
+}
 #endif // !TARGET_WASMARCH
 
 #ifdef _DEBUG
@@ -876,6 +885,20 @@ __attribute__((noinline)) void Call_HELPER_FTN_V_PP(HELPER_FTN_V_PP helper, void
     helper(&framePointer, arg1, arg2, 0);
 }
 
+// Calls a helper from bytecode of the JIT. All arguments have the size of a pointer.
+template <typename TResult>
+struct JitHelperCall
+{
+    void* helper;
+
+    template <typename... TArgs>
+    __attribute__((noinline)) TResult operator()(TArgs... args)
+    {
+        alignas(16) int framePointer = TERMINATE_R2R_STACK_WALK;
+        return ((TResult (*)(int*, TArgs..., PCODE))helper)(&framePointer, args..., 0);
+    }
+};
+
 #else // TARGET_WASMARCH
 typedef void* (*HELPER_FTN_P_P)(void*, int32_t);
 typedef void* (*HELPER_FTN_BOX_UNBOX)(MethodTable*, void*, int32_t);
@@ -930,9 +953,9 @@ InterpThreadContext::InterpThreadContext(Thread *pThread)
     pStackMaxEnd = pStack + INTERP_STACK_SIZE - INTERP_STACK_SLACK_SIZE;
 
     // Enough for the runtime's own calls and for printing the stack trace of a stack overflow, but less than what
-    // RuntimeHelpers.EnsureSufficientExecutionStack guarantees
+    // RuntimeHelpers.EnsureSufficientExecutionStack guarantees: 128 KB, or 64 KB on 32-bit
     nativeStackLimit = dac_cast<TADDR>(pThread->GetCachedStackLimit());
-    nativeStackReserve = min((size_t)(64 * 1024), (size_t)(dac_cast<TADDR>(pThread->GetCachedStackBase()) - nativeStackLimit) / 4);
+    nativeStackReserve = min((size_t)(8 * 1024 * sizeof(void*)), (size_t)(dac_cast<TADDR>(pThread->GetCachedStackBase()) - nativeStackLimit) / 4);
     this->pThread = pThread;
     unusedContinuation = NULL;
     interruptedHandler = {};
@@ -1000,7 +1023,7 @@ static void InterpHalt()
 
 #ifdef DEBUGGING_SUPPORTED
 // Not inlined, because it has a CONTEXT, which would make the frame of InterpExecMethod a lot larger.
-static NOINLINE void InterpBreakpoint(const int32_t *ip, const InterpMethodContextFrame *pFrame, const int8_t *stack, InterpreterFrame *pInterpreterFrame)
+static NOINLINE void InterpBreakpoint(const int32_t *ip, InterpMethodContextFrame *pFrame, InterpreterFrame *pInterpreterFrame)
 {
     Thread *pThread = GetThread();
     if (pThread != NULL && g_pDebugInterface != NULL)
@@ -1015,7 +1038,7 @@ static NOINLINE void InterpBreakpoint(const int32_t *ip, const InterpMethodConte
 
         ctx.ContextFlags = CONTEXT_FULL;
         SetSP(&ctx, (DWORD64)pFrame);
-        SetFP(&ctx, (DWORD64)stack);
+        SetFP(&ctx, InterpreterFrame::GetFramePointer(dac_cast<TADDR>(pInterpreterFrame), pFrame));
         SetIP(&ctx, (DWORD64)ip);
         SetFirstArgReg(&ctx, dac_cast<TADDR>(pInterpreterFrame)); // Enable debugger to iterate over interpreter frames
 
@@ -1202,6 +1225,7 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
 #define INTOP_DISPATCH(op) opcode = (uint32_t)(op); goto SWITCH_OPCODE
 #endif // USE_COMPUTED_GOTO
 #define INTOP_NEXT INTOP_DISPATCH(ip[0])
+#define INTOP_NEXT_WITH_RESULT(result) INTOP_NEXT
 #define INTOP_RETURN goto EXIT_FRAME
 #define INTOP_JUMP(offset) do { ip += (offset); INTOP_NEXT; } while (0)
 #define INTOP_LOOP(offset) INTOP_JUMP(offset)
@@ -1233,6 +1257,31 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
             pFrame = pChildFrame; \
             pMethod = pTargetMethod; \
             _ASSERTE(pMethod->CheckIntegrity()); \
+            stack = (pArgs); \
+            assert(((size_t)stack % INTERP_STACK_ALIGNMENT) == 0); \
+            ip = (pTargetIp)->GetByteCodes(); \
+            INTOP_NEXT; \
+        } \
+    } while (0)
+
+// The same for bytecode that the call site remembers. The size of the frame comes from the bytecode, so the call doesn't wait for
+// the InterpMethod of the callee. pParent and ip of the child frame are set already. pNextIp is the address of the next instruction.
+#define INTOP_ENTER_REMEMBERED_CODE(pTargetIp, pArgs, pRet, pNextIp) \
+    do \
+    { \
+        InterpMethodContextFrame* pChildFrame = pFrame->pNext; \
+        int32_t callFrameSize = VolatileLoadWithoutBarrier(&(pTargetIp)->callFrameSize); \
+        if (LIKELY((TADDR)pFrame > frameListEnd && pChildFrame != NULL && callFrameSize <= pThreadContext->pStackEnd - (pArgs))) \
+        { \
+            _ASSERTE(pChildFrame->pParent == pFrame && pChildFrame->ip == NULL); \
+            pFrame->ip = (pNextIp); \
+            pChildFrame->startIp = (pTargetIp); \
+            pChildFrame->pStack = (pArgs); \
+            pChildFrame->pRetVal = (pRet); \
+            pThreadContext->pStackPointer = (pArgs) + callFrameSize; \
+            pFrame = pChildFrame; \
+            pMethod = (pTargetIp)->Method; \
+            _ASSERTE(pMethod->CheckIntegrity() && pMethod->allocaSize == callFrameSize); \
             stack = (pArgs); \
             assert(((size_t)stack % INTERP_STACK_ALIGNMENT) == 0); \
             ip = (pTargetIp)->GetByteCodes(); \
@@ -1983,9 +2032,15 @@ static int32_t s_opcodeSlots[INTOP_LAST];
 static void InitializeOpcodeSlots();
 #endif // USE_HANDLER_FUNCTIONS
 
+static bool s_rememberTargets;
+static bool s_guessTargets;
+
 void InterpInitialize()
 {
     WRAPPER_NO_CONTRACT;
+
+    s_rememberTargets = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpRememberTargets) != 0;
+    s_guessTargets = s_rememberTargets && (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpGuessTargets) != 0);
 
 #if USE_HANDLER_FUNCTIONS
     InitializeOpcodeSlots();
@@ -2010,6 +2065,10 @@ void InterpEncodeOpcodes(InterpByteCodeStart* pCode)
 {
     LIMITED_METHOD_CONTRACT;
 
+    // The bytecode of a DynamicMethod can be freed before that of its callers
+    bool canBeRemembered = s_rememberTargets && !pCode->Method->methodHnd->IsLCGMethod();
+    pCode->callFrameSize = canBeRemembered ? pCode->Method->allocaSize : INTERP_ASK_METHOD_FOR_CODE;
+
 #if USE_HANDLER_FUNCTIONS || defined(_DEBUG)
     int32_t* ip = const_cast<int32_t*>(pCode->GetByteCodes());
     const int32_t* end = ip + pCode->Method->codeSize;
@@ -2024,6 +2083,149 @@ void InterpEncodeOpcodes(InterpByteCodeStart* pCode)
 #endif // USE_HANDLER_FUNCTIONS || _DEBUG
 }
 
+// Whether a call site can remember a type or method of pLoaderAllocator. If that is unloaded first, something else can get the
+// same address.
+static bool CanRememberTarget(LoaderAllocator* pLoaderAllocator, InterpMethod* pCaller)
+{
+    WRAPPER_NO_CONTRACT;
+
+    return s_rememberTargets && (!pLoaderAllocator->IsCollectible() || (pLoaderAllocator == pCaller->methodHnd->GetLoaderAllocator()));
+}
+
+// The call site has another target than the first one
+static FORCEINLINE void DontGuess(size_t* pGuessILOffset)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    if (VolatileLoadWithoutBarrier(pGuessILOffset) != INTERP_NO_GUESS)
+    {
+        VolatileStoreWithoutBarrier(pGuessILOffset, INTERP_NO_GUESS);
+    }
+}
+
+// The first call of a call site stores its target. pTarget is NULL if it can't be remembered, see CanRememberTarget.
+static void SetFirstTarget(void** ppFirstTarget, void* pTarget, size_t* pGuessILOffset)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    void* pFirstTarget = (pTarget != NULL) ? InterlockedCompareExchangeT(ppFirstTarget, pTarget, (void*)NULL) : NULL;
+    if ((pTarget == NULL) || ((pFirstTarget != NULL) && (pFirstTarget != pTarget)))
+    {
+        DontGuess(pGuessILOffset);
+    }
+}
+
+// The first version of a method, or NULL if there is none or its calls tell nothing about the IL that the optimizer compiles
+InterpByteCodeStart* InterpGetCodeForGuesses(MethodDesc* pMD)
+{
+    STANDARD_VM_CONTRACT;
+
+    if (!s_guessTargets)
+    {
+        return NULL;
+    }
+#ifdef FEATURE_CODE_VERSIONING
+    if (pMD->GetCodeVersionManager()->HasNonDefaultILVersions())
+    {
+        return NULL;
+    }
+#endif // FEATURE_CODE_VERSIONING
+#ifdef FEATURE_METADATA_UPDATER
+    if (pMD->InEnCEnabledModule())
+    {
+        return NULL;
+    }
+#endif // FEATURE_METADATA_UPDATER
+
+    InterpByteCodeStart* pCode = pMD->GetInterpreterCode();
+    if ((pCode != NULL) && pCode->Method->isOptimized)
+    {
+        pCode = pCode->Method->pReplacedCode;
+    }
+    return pCode;
+}
+
+// Finds the calls in the first version of a method that have had only one target. pTargets gets the type of the object for a
+// virtual call and the method for a delegate call. Returns their number. Without pSchema it is the largest possible number.
+uint32_t InterpGetGuesses(InterpByteCodeStart* pCode, ICorJitInfo::PgoInstrumentationSchema* pSchema, void** pTargets, uint32_t maxCount)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    uint32_t count = 0;
+    const int32_t* ip = pCode->GetByteCodes();
+    const int32_t* end = ip + pCode->Method->codeSize;
+    while (ip < end)
+    {
+        InterpOpcode opcode = InterpGetOpcode(*ip);
+        if (opcode == INTOP_BREAKPOINT)
+        {
+            break; // The length of the original instruction isn't known here
+        }
+
+        void** pDataItems = pCode->Method->pDataItems;
+        void* target = NULL;
+        size_t ilOffset = INTERP_NO_GUESS;
+        if (opcode == INTOP_CALLVIRT)
+        {
+            const InterpVirtualCallSite* pSite = (const InterpVirtualCallSite*)&pDataItems[ip[4]];
+            target = VolatileLoadWithoutBarrier(&pSite->firstType);
+            ilOffset = VolatileLoadWithoutBarrier(&pSite->guessILOffset);
+        }
+        else if ((opcode == INTOP_CALLI) && ((ip[5] & (int32_t)CalliFlags::Virtual) != 0))
+        {
+            const InterpVirtualCalliSite* pSite = (const InterpVirtualCalliSite*)&pDataItems[ip[4]];
+            target = VolatileLoadWithoutBarrier(&pSite->firstType);
+            ilOffset = VolatileLoadWithoutBarrier(&pSite->guessILOffset);
+        }
+        else if (opcode == INTOP_CALLDELEGATE)
+        {
+            const InterpDelegateCallSite* pSite = (const InterpDelegateCallSite*)&pDataItems[ip[3]];
+            size_t entryPoint = VolatileLoadWithoutBarrier(&pSite->firstEntryPoint);
+            ilOffset = VolatileLoadWithoutBarrier(&pSite->guessILOffset);
+            if ((pSchema != NULL) && (ilOffset != INTERP_NO_GUESS) && (entryPoint != 0) && (entryPoint != INTERP_UNKNOWN_ENTRY_POINT))
+            {
+                // The optimizer can't inline IL stubs, and it passes the target object of the delegate as `this`
+                MethodDesc* pMD = NonVirtualEntry2MethodDesc((PCODE)entryPoint);
+                target = ((pMD != NULL) && !pMD->IsDynamicMethod() && !pMD->IsStatic()) ? pMD : NULL;
+            }
+        }
+
+        if (pSchema == NULL)
+        {
+            count += (ilOffset != INTERP_NO_GUESS) ? 1 : 0;
+        }
+        else if ((ilOffset != INTERP_NO_GUESS) && (target != NULL) && (count < maxCount))
+        {
+            pSchema[count].Offset = count * sizeof(void*);
+            pSchema[count].InstrumentationKind = (opcode == INTOP_CALLDELEGATE) ? ICorJitInfo::PgoInstrumentationKind::GetLikelyMethod : ICorJitInfo::PgoInstrumentationKind::GetLikelyClass;
+            pSchema[count].ILOffset = (int32_t)ilOffset;
+            pSchema[count].Count = 1;
+            pSchema[count].Other = (1 << 8) | 100; // One target, in 100 % of the calls
+            pTargets[count] = target;
+            count++;
+        }
+        ip += (opcode == INTOP_SWITCH) ? 3 + ip[2] : s_instructionLengths[opcode];
+    }
+    return count;
+}
+
+// Lets a call site remember the bytecode of its target, unless there is none yet, or the call has to ask the MethodDesc each time
+static FORCEINLINE_NONDEBUG void RememberInterpreterCode(InterpByteCodeStart** ppCode, InterpByteCodeStart* pTargetIp)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    if (((TADDR)pTargetIp > INTERPRETER_CODE_POISON) && (VolatileLoadWithoutBarrier(&pTargetIp->callFrameSize) != INTERP_ASK_METHOD_FOR_CODE))
+    {
+        VolatileStore(ppCode, pTargetIp);
+    }
+}
+
 #if USE_HANDLER_FUNCTIONS
 static InterpOpcode GetFirstInstruction(InterpOpcode opcode)
 {
@@ -2036,6 +2238,11 @@ static InterpOpcode GetFirstInstruction(InterpOpcode opcode)
             return INTOP_ ## first;
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
+#define INTERP_REGISTER_FORM(length, name, operand, type) \
+        case INTOP_R_ ## name ## _ ## operand: \
+            return INTOP_ ## name;
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM
         default:
             return opcode;
     }
@@ -2053,7 +2260,7 @@ void InterpSeparateInstructions(InterpByteCodeStart* pCode)
     }
 
     // Only the first opcode of a combination differs from the separate instructions, and both ways do the same. So it
-    // doesn't matter which of them a thread sees.
+    // doesn't matter which of them a thread sees. The same is true for an instruction that takes an operand from a register.
     int32_t* ip = const_cast<int32_t*>(pCode->GetByteCodes());
     const int32_t* end = ip + pCode->Method->codeSize;
     while (ip < end)
@@ -2150,14 +2357,10 @@ static NOINLINE const int32_t* OnMethodHot(InterpreterFrame* pInterpreterFrame, 
     WRAPPER_NO_CONTRACT;
 
     pFrame->ip = ip;
-    InterpMethod* pMethod = pFrame->startIp->Method;
-    if (!InterpreterTieringManager::OnMethodHot(pMethod) || (weight != INTERP_TIER_COUNT_CALL))
-    {
-        return ip;
-    }
-
     // Only the bytecode that has suspended an async method knows the layout of its continuation
-    if ((pFrame->pParent == NULL) && pInterpreterFrame->IsResumingAsyncMethod())
+    bool isResumed = (pFrame->pParent == NULL) && pInterpreterFrame->IsResumingAsyncMethod();
+    InterpMethod* pMethod = pFrame->startIp->Method;
+    if (!InterpreterTieringManager::OnMethodHot(pMethod, isResumed) || isResumed || (weight != INTERP_TIER_COUNT_CALL))
     {
         return ip;
     }
@@ -2178,6 +2381,34 @@ static NOINLINE const int32_t* OnMethodHot(InterpreterFrame* pInterpreterFrame, 
         HandleInterpreterStackOverflow(pInterpreterFrame);
         UNREACHABLE();
     }
+    pThreadContext->pStackPointer = pFrameEnd;
+    return ip;
+}
+
+// Called when a patchpoint finds that the method runs its loops often. If there is optimized bytecode for an entry at this
+// loop, the frame continues with it (on-stack replacement). Returns the address of the instruction that follows.
+static NOINLINE const int32_t* OnLoopHot(InterpMethodContextFrame* pFrame, InterpThreadContext* pThreadContext, const int32_t* ip)
+{
+    WRAPPER_NO_CONTRACT;
+
+    pFrame->ip = ip;
+    InterpByteCodeStart* pNewCode = InterpreterTieringManager::OnLoopHot(pFrame->startIp->Method, ip[1]);
+    if (pNewCode == NULL)
+    {
+        return ip + 2;
+    }
+
+    // The new bytecode has its locals behind the ones of the old one, so the frame can be larger
+    int8_t* pFrameEnd = pFrame->pStack + pNewCode->Method->allocaSize;
+    if (UNLIKELY(!pThreadContext->EnsureStack(pFrameEnd)))
+    {
+        return ip + 2;
+    }
+
+    // From here on, no GC can happen until the new bytecode has taken over the arguments and IL locals
+    pFrame->startIp = pNewCode;
+    ip = pNewCode->GetByteCodes();
+    pFrame->ip = ip;
     pThreadContext->pStackPointer = pFrameEnd;
     return ip;
 }
@@ -2296,7 +2527,13 @@ void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFr
     // Calls from a frame at or below this address start another InterpExecMethod. It depends on the calling frame only, not on
     // whether that already has a next one: INTOP_CALL_FINALLY can add a frame here too. A P/Invoke method is the exception,
     // because its call stub can call the native function directly, without the IL stub.
+#if defined(TARGET_WASMARCH) || defined(TARGET_ARM)
+    // Such a call needs a thunk or a call stub for the signature of the method, and not every signature has one here. So all
+    // calls between interpreted methods stay in the same InterpExecMethod.
+    const TADDR frameListEnd = 0;
+#else
     const TADDR frameListEnd = (TADDR)pInterpreterFrame - INTERP_FRAME_LIST_SIZE;
+#endif // TARGET_WASMARCH || TARGET_ARM
 
     // These are set and used by the same handler, or by the code that it jumps to. No value may be in use when the next
     // handler starts, opcode included: it would take a register away from ip, stack or pFrame in all handlers.
@@ -2339,7 +2576,7 @@ SWITCH_OPCODE:
                 {
                     pFrame->ip = ip;
                     LOG((LF_CORDB, LL_INFO10000, "InterpExecMethod: Hit breakpoint at IP %p\n", (const int32_t*)ip));
-                    InterpBreakpoint(ip, pFrame, stack, pInterpreterFrame);
+                    InterpBreakpoint(ip, pFrame, pInterpreterFrame);
 
                     int32_t bypassOpcode = 0;
 
@@ -2396,6 +2633,19 @@ SWITCH_OPCODE:
                         ip = OnMethodHot(pInterpreterFrame, pFrame, pThreadContext, ip, weight);
                         pMethod = pFrame->startIp->Method;
                     }
+                    INTOP_NEXT;
+                }
+                INTOP_CASE(INTOP_PATCHPOINT)
+                {
+                    int32_t left = pMethod->tierCounter - INTERP_TIER_COUNT_LOOP;
+                    pMethod->tierCounter = left;
+                    if (UNLIKELY(left <= 0))
+                    {
+                        ip = OnLoopHot(pFrame, pThreadContext, ip);
+                        pMethod = pFrame->startIp->Method;
+                        INTOP_NEXT;
+                    }
+                    ip += 2;
                     INTOP_NEXT;
                 }
                 INTOP_CASE(INTOP_MEMBAR)
@@ -3501,20 +3751,42 @@ SWITCH_OPCODE:
                     INTOP_GOTO(CALLVIRT_OR_TAIL);
                 INTOP_CASE(INTOP_CALLVIRT)
                 {
-                    // The common case, without a function call: the target is in the cache
+                    // The common cases, without a function call: the call site remembers the target, or it is in the cache
                     returnOffset = ip[1];
                     callArgsOffset = ip[2];
                     Object* pThisObj = LOCAL_VAR(callArgsOffset, Object*);
-                    size_t dispatchToken = (size_t)VolatileLoadWithoutBarrier(&pMethod->pDataItems[ip[4]]);
-                    if (LIKELY(pThisObj != NULL && dispatchToken != 0))
+                    if (LIKELY(pThisObj != NULL))
                     {
-                        size_t dispatchTokenHash = (size_t)VolatileLoadWithoutBarrier(&pMethod->pDataItems[ip[4] + 1]);
-                        InterpDispatchCacheEntry* pCacheEntry = g_InterpDispatchCache.Find(dispatchToken, pThisObj->GetMethodTable(), (uint16_t)dispatchTokenHash);
-                        if (LIKELY(pCacheEntry != NULL && pCacheEntry->unboxedThis == UnboxedThis::No))
+                        MethodTable* pObjMT = pThisObj->GetMethodTable();
+                        InterpVirtualCallSite* pSite = (InterpVirtualCallSite*)&pMethod->pDataItems[ip[4]];
+                        bool isFirstType = VolatileLoadWithoutBarrier(&pSite->firstType) == pObjMT;
+                        if (LIKELY(isFirstType))
                         {
-                            targetMethod = pCacheEntry->pTargetMD;
-                            ip += 5;
-                            INTOP_GOTO(CALL_INTERP_METHOD);
+                            InterpByteCodeStart* pTargetIp = VolatileLoadWithoutBarrier(&pSite->pCode);
+                            if (LIKELY(pTargetIp != NULL))
+                            {
+                                INTOP_ENTER_REMEMBERED_CODE(pTargetIp, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t), ip + 5);
+                            }
+                        }
+                        size_t dispatchToken = VolatileLoadWithoutBarrier(&pSite->dispatchToken);
+                        if (LIKELY(dispatchToken != 0))
+                        {
+                            if (!isFirstType)
+                            {
+                                DontGuess(&pSite->guessILOffset);
+                            }
+                            size_t dispatchTokenHash = VolatileLoadWithoutBarrier(&pSite->dispatchTokenHash);
+                            InterpDispatchCacheEntry* pCacheEntry = g_InterpDispatchCache.Find(dispatchToken, pObjMT, (uint16_t)dispatchTokenHash);
+                            if (LIKELY(pCacheEntry != NULL && pCacheEntry->unboxedThis == UnboxedThis::No))
+                            {
+                                targetMethod = pCacheEntry->pTargetMD;
+                                if (isFirstType)
+                                {
+                                    RememberInterpreterCode(&pSite->pCode, targetMethod->GetInterpreterCodeOrPoison());
+                                }
+                                ip += 5;
+                                INTOP_GOTO(CALL_INTERP_METHOD);
+                            }
                         }
                     }
                     frameNeedsTailcallUpdate = false;
@@ -3536,18 +3808,21 @@ INTOP_LABEL(CALLVIRT_OR_TAIL)
 
                     // Interpreter-FIXME: It would be nice to have these caches initialized at compile time instead
                     // Obtain the cached dispatch token or initialize it
-                    size_t dispatchToken = (size_t)VolatileLoadWithoutBarrier(&pMethod->pDataItems[ip[4]]);
+                    InterpVirtualCallSite* pSite = (InterpVirtualCallSite*)&pMethod->pDataItems[ip[4]];
+                    size_t dispatchToken = VolatileLoadWithoutBarrier(&pSite->dispatchToken);
                     if (dispatchToken == 0)
                     {
                         dispatchToken = CreateDispatchTokenForMethod(pMD);
-                        VolatileStoreWithoutBarrier(&pMethod->pDataItems[ip[4]], (void*)dispatchToken);
+                        // This is the first call
+                        bool canRemember = CanRememberTarget(pObjMT->GetLoaderAllocator(), pMethod);
+                        SetFirstTarget((void**)&pSite->firstType, canRemember ? pObjMT : NULL, &pSite->guessILOffset);
+                        VolatileStore(&pSite->dispatchToken, dispatchToken);
                     }
-                    // The token hash is cached in the data item immediately following the dispatchToken
-                    size_t dispatchTokenHash = (size_t)VolatileLoadWithoutBarrier(&pMethod->pDataItems[ip[4] + 1]);
+                    size_t dispatchTokenHash = VolatileLoadWithoutBarrier(&pSite->dispatchTokenHash);
                     if (dispatchTokenHash == 0)
                     {
                         dispatchTokenHash = DispatchToken::From_SIZE_T(dispatchToken).GetHash();
-                        VolatileStoreWithoutBarrier(&pMethod->pDataItems[ip[4] + 1], (void*)dispatchTokenHash);
+                        VolatileStoreWithoutBarrier(&pSite->dispatchTokenHash, dispatchTokenHash);
                     }
 
                     // Try cache lookup first
@@ -3605,6 +3880,17 @@ INTOP_LABEL(CALLI_OR_TAIL)
 
                     PCODE calliFunctionPointer = LOCAL_VAR(calliFunctionPointerVar, PCODE);
                     _ASSERTE(calliFunctionPointer);
+
+                    if (flags & (int32_t)CalliFlags::Virtual)
+                    {
+                        MethodTable* pObjMT = (*(Object**)callArgsAddress)->GetMethodTable();
+                        InterpVirtualCalliSite* pSite = (InterpVirtualCalliSite*)&pMethod->pDataItems[calliCookie];
+                        if (VolatileLoadWithoutBarrier(&pSite->firstType) != pObjMT)
+                        {
+                            bool canRemember = CanRememberTarget(pObjMT->GetLoaderAllocator(), pMethod);
+                            SetFirstTarget((void**)&pSite->firstType, canRemember ? pObjMT : NULL, &pSite->guessILOffset);
+                        }
+                    }
 
                     if (flags & (int32_t)CalliFlags::PInvoke)
                     {
@@ -3724,18 +4010,39 @@ INTOP_LABEL(CALLI_OR_TAIL)
                 INTOP_CASE(INTOP_CALLDELEGATE)
                 {
 #ifndef FEATURE_PORTABLE_ENTRYPOINTS
-                    // The common case, without a function call: a delegate with a target object, whose method is in the cache.
+                    // The common cases, without a function call: a delegate with a target object, whose method the call site remembers
+                    // or that is in the cache.
                     returnOffset = ip[1];
                     callArgsOffset = ip[2];
                     DelegateObject* pDelegate = LOCAL_VAR(callArgsOffset, DelegateObject*);
-                    if (LIKELY(pDelegate != NULL))
+                    InterpDelegateCallSite* pSite = (InterpDelegateCallSite*)&pMethod->pDataItems[ip[3]];
+                    size_t firstEntryPoint = VolatileLoadWithoutBarrier(&pSite->firstEntryPoint);
+                    if (LIKELY(pDelegate != NULL && firstEntryPoint != 0))
                     {
                         PCODE targetAddress = pDelegate->GetMethodPtr();
+                        if (LIKELY(firstEntryPoint == targetAddress))
+                        {
+                            InterpByteCodeStart* pTargetIp = VolatileLoadWithoutBarrier(&pSite->pCode);
+                            if (LIKELY(pTargetIp != NULL))
+                            {
+                                LOCAL_VAR(callArgsOffset, Object*) = OBJECTREFToObject(pDelegate->GetTarget());
+                                INTOP_ENTER_REMEMBERED_CODE(pTargetIp, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t), ip + 5);
+                                LOCAL_VAR(callArgsOffset, DelegateObject*) = pDelegate;
+                            }
+                        }
+                        else
+                        {
+                            DontGuess(&pSite->guessILOffset);
+                        }
                         DelegateEEClass* pClass = (DelegateEEClass*)pDelegate->GetMethodTable()->GetClass();
                         InterpDispatchCacheEntry* pCacheEntry = FindEntryPointInCache(targetAddress);
                         if (LIKELY(pCacheEntry != NULL && pCacheEntry->pTargetMD != NULL && pClass->m_pStaticCallStub != targetAddress && pClass->m_pInstRetBuffCallStub != targetAddress))
                         {
                             targetMethod = pCacheEntry->pTargetMD;
+                            if (firstEntryPoint == targetAddress)
+                            {
+                                RememberInterpreterCode(&pSite->pCode, targetMethod->GetInterpreterCodeOrPoison());
+                            }
                             LOCAL_VAR(callArgsOffset, Object*) = OBJECTREFToObject(pDelegate->GetTarget());
                             ip += 5;
                             INTOP_GOTO(CALL_INTERP_METHOD);
@@ -3763,9 +4070,12 @@ INTOP_LABEL(CALLDELEGATE_OR_TAIL)
                     NULL_CHECK(delegateObj);
                     PCODE targetAddress = delegateObj->GetMethodPtr();
                     DelegateEEClass *pDelClass = (DelegateEEClass*)delegateObj->GetMethodTable()->GetClass();
-                    if (pDelClass->m_pInstRetBuffCallStub == targetAddress ||
-                        pDelClass->m_pStaticCallStub == targetAddress)
+                    const bool isShuffleThunk = (pDelClass->m_pInstRetBuffCallStub == targetAddress) || (pDelClass->m_pStaticCallStub == targetAddress);
+                    if (isShuffleThunk)
                     {
+                        // The optimizer can only guess a method that gets the target object of the delegate
+                        DontGuess(&((InterpDelegateCallSite*)&pMethod->pDataItems[methodSlot])->guessILOffset);
+
                         // This implies that we're using a delegate shuffle thunk to strip off the first parameter to the method
                         // and call the actual underlying method. We allow for tail-calls to work and for greater efficiency in the
                         // interpreter by skipping the shuffle thunk and calling the actual target method directly.
@@ -3833,6 +4143,13 @@ INTOP_LABEL(CALLDELEGATE_OR_TAIL)
                         // In this case targetMethod holds a pointer to the MethodDesc that will be called by using targetMethodObj as
                         // the this pointer. This may be the final method (in the case of instance method delegates), or it may be a
                         // shuffle thunk, or multicast invoke method.
+                        InterpDelegateCallSite* pSite = (InterpDelegateCallSite*)&pMethod->pDataItems[methodSlot];
+                        if (!isShuffleThunk && (VolatileLoadWithoutBarrier(&pSite->firstEntryPoint) == 0))
+                        {
+                            // A DynamicMethod is freed on its own, and its entry point can't be used afterwards
+                            bool canRemember = !targetMethod->IsLCGMethod() && CanRememberTarget(targetMethod->GetLoaderAllocator(), pMethod);
+                            SetFirstTarget((void**)&pSite->firstEntryPoint, (void*)(canRemember ? targetAddress : INTERP_UNKNOWN_ENTRY_POINT), &pSite->guessILOffset);
+                        }
                         INTOP_GOTO(CALL_OR_TAILCALL_INTERP_METHOD);
                     }
 
@@ -3851,15 +4168,22 @@ INTOP_LABEL(CALLDELEGATE_OR_TAIL)
                 {
                     returnOffset = ip[1];
                     callArgsOffset = ip[2];
-                    targetMethod = (MethodDesc*)pMethod->pDataItems[ip[3]];
+                    InterpCallTarget* pTarget = (InterpCallTarget*)&pMethod->pDataItems[ip[3]];
                     ip += 4;
-                    InterpByteCodeStart* pTargetIp = targetMethod->GetInterpreterCodeOrPoison();
+                    InterpByteCodeStart* pTargetIp = VolatileLoadWithoutBarrier(&pTarget->pCode);
+                    if (LIKELY(pTargetIp != NULL))
+                    {
+                        INTOP_ENTER_REMEMBERED_CODE(pTargetIp, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t), ip);
+                    }
+                    targetMethod = pTarget->methodHnd;
+                    pTargetIp = targetMethod->GetInterpreterCodeOrPoison();
                     if ((TADDR)pTargetIp == INTERPRETER_CODE_POISON)
                     {
                         INTOP_GOTO(CALL_COMPILED_METHOD);
                     }
                     if (LIKELY(pTargetIp != NULL))
                     {
+                        RememberInterpreterCode(&pTarget->pCode, pTargetIp);
                         INTOP_ENTER_METHOD(pTargetIp, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t));
                     }
                     INTOP_GOTO(PREPARE_AND_CALL_METHOD);
@@ -3878,6 +4202,15 @@ INTOP_LABEL(CALLDELEGATE_OR_TAIL)
                     callArgsOffset = ip[2];
                     methodSlot = ip[3];
                     ip += 4;
+                    {
+                        InterpCallTarget* pTarget = (InterpCallTarget*)&pMethod->pDataItems[methodSlot];
+                        InterpByteCodeStart* pTargetIp = VolatileLoadWithoutBarrier(&pTarget->pCode);
+                        if (LIKELY(pTargetIp != NULL))
+                        {
+                            INTOP_ENTER_REMEMBERED_CODE(pTargetIp, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t), ip);
+                        }
+                        RememberInterpreterCode(&pTarget->pCode, pTarget->methodHnd->GetInterpreterCodeOrPoison());
+                    }
 #if !USE_HANDLER_FUNCTIONS
 CALL_INTERP_SLOT:
 #endif
@@ -5174,11 +5507,12 @@ INTOP_LABEL(HANDLE_CONTINUATION)
                 { \
                     typedef __VA_ARGS__ Instructions; \
                     static_assert(s_instructionLengths[opcode] == Instructions::First::Length, "The length of a combination is the one of its first instruction"); \
+                    static_assert((Instructions::Last::Kind != InstructionKind::Loop) || !Instructions::UsesLastResult, "The poll loses the registers"); \
                     if constexpr (Instructions::Last::Kind == InstructionKind::Loop) \
                     { \
                         INTOP_POLL(); \
                     } \
-                    InstructionEnd end = Instructions::Run(ip, stack, pFrame); \
+                    InstructionEnd end = Instructions::Run(ip, stack, pFrame, LAST_RESULT); \
                     if (UNLIKELY(end.exception != kNoException)) \
                     { \
                         ip += end.next; \
@@ -5201,7 +5535,7 @@ INTOP_LABEL(HANDLE_CONTINUATION)
                         INTOP_EXIT_FRAME_NO_LOCALLOC; \
                     } \
                     ip += end.next; \
-                    INTOP_NEXT; \
+                    INTOP_NEXT_WITH_RESULT(end.result); \
                 }
 #define INTERP_INSTRUCTION(name) RUN_INSTRUCTIONS(INTOP_ ## name, SingleInstruction<Instruction_ ## name>)
 #include "interpinstructions.def"
@@ -5211,6 +5545,10 @@ INTOP_LABEL(HANDLE_CONTINUATION)
                     CombinedInstructions<Instruction_ ## first, INTERP_LINK_ ## link, Instruction_ ## second>)
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
+#define INTERP_REGISTER_FORM(length, name, operand, type) \
+                RUN_INSTRUCTIONS(INTOP_R_ ## name ## _ ## operand, SingleInstruction<Instruction_ ## name, operand, INTERP_RESULT_ ## type>)
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM
 #undef RUN_INSTRUCTIONS
 #else // USE_INSTRUCTION_CLASSES
 #define INSTRUCTION_OF_KIND(kind, name, check, ...) \
@@ -5343,6 +5681,8 @@ static void InterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodCont
     const int32_t* loopStart = NULL;
     uint64_t words1 = ReadBytecodeWords(ip);
     uint64_t words2 = ReadBytecodeWords(ip + 2);
+    uint64_t lastInteger = 0;
+    VectorRegister lastFloat = {};
     Handler* pHandler = (Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS));
     while (true)
     {

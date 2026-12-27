@@ -9,8 +9,6 @@
 namespace jitstd
 {
 
-namespace
-{
 // Sort the elements in range [first, last] using insertion sort, an efficient alternative
 // to quick sort when the range to be sorted is small enough.
 template <typename RandomAccessIterator, typename Less>
@@ -173,7 +171,6 @@ void quick_sort(RandomAccessIterator first, RandomAccessIterator last, Less less
 
         depth++;
     }
-}
 }
 
 // Sort the elements in range [first, last) in ascending order, where the order

@@ -200,7 +200,7 @@ public:
                 return TYP_USHORT;
             case 4:
                 return TYP_INT;
-#if defined(TARGET_64BIT) || defined(TARGET_WASMARCH)
+#if !LOWER_DECOMPOSE_LONGS
             case 8:
                 return TYP_LONG;
 #endif

@@ -49,6 +49,9 @@ executable.
 | `DOTNET_InterpTieredCompilation` | 0, or 1 without the original compiler | 0: off. 1: compile hot methods again on a background thread. 2: compile them on the thread that runs them, for tests and for runtimes without threads. |
 | `DOTNET_InterpTieringThreshold` | 1000 (`3E8`) | How hot a method has to be. A call counts 32, a loop iteration counts 1. |
 | `DOTNET_InterpTieringExcludeAssemblies` | none | Simple names of assemblies, separated by semicolons or white space. Case does not matter. Their methods are not optimized. |
+| `DOTNET_InterpOSR` | 1 | 0: a loop that already runs keeps its bytecode, see [On-stack replacement](#on-stack-replacement). |
+| `DOTNET_InterpGuessTargets` | 1 | 0: the optimizer does not inline the targets of virtual calls and delegate calls that tier 0 has seen, see [Guessed targets](#guessed-targets). |
+| `DOTNET_InterpRememberTargets` | 1 | 0: calls look up the bytecode of their target each time, see [Call sites](#call-sites). Also turns `DOTNET_InterpGuessTargets` off. |
 | `DOTNET_InterpLookahead` | 0 | 0: off. Otherwise the maximum number of background threads that compile methods before their first call, see [Lookahead](#lookahead). It does not depend on the other settings. |
 | `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
 | `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
@@ -78,6 +81,7 @@ are emitted and no thread is created. Some changes to the interpreter apply in a
 - Loads and stores through a pointer with an address below 64 KB throw `NullReferenceException`, see [Null checks](#null-checks).
   Before, only address zero did, and other small addresses ended the process.
 - Indirect calls and delegate calls remember the methods of the entry points that they have called.
+- Calls remember the bytecode of their target, see [Call sites](#call-sites).
 - On 64-bit platforms, the interpreter stack of a thread can grow to 8 MB, see [Frame](#frame).
 - Each instruction has its own function on arm64 if the C++ compiler supports it, see [Execution](#execution).
 
@@ -98,7 +102,8 @@ slow, so `DOTNET_InterpTieredCompilation=1` should be set as well.
 
 1. `UnsafeJitFunction` compiles an interpreted method with the interpreter's compiler. If
    `InterpreterTieringManager::IsEligible` agrees, it passes `CORJIT_FLAG_TIER0`, and the compiler emits `INTOP_TIER_COUNT` at the
-   entry of the method and in its loops. This instruction decrements `InterpMethod::tierCounter`.
+   entry of the method, and `INTOP_PATCHPOINT` or `INTOP_TIER_COUNT` in its loops. These instructions decrement
+   `InterpMethod::tierCounter`.
 2. When the counter reaches zero, the execution loop calls `InterpreterTieringManager::OnMethodHot`, once per method. It appends
    the method to a list and makes sure that a background worker runs.
 3. The worker calls `MethodDesc::JitCompileCode` with a `PrepareCodeConfig` for tier 1. This is the path that all compilations
@@ -135,10 +140,30 @@ If tiering for interpreted methods becomes permanent, the two workers could shar
 - All methods, if a profiler has disabled tiered compilation.
 - Methods that become hot while a debugger is attached. Breakpoints are patched into the bytecode.
 
-### Frames that already run
+### On-stack replacement
 
-A frame keeps the bytecode that it was started with. Only calls that start after the replacement run the optimized version, so a
-method that is called once and then loops for a long time stays in tier 0. See [Open points](#open-points).
+Calls that start after the replacement run the optimized version. A frame that already runs keeps its bytecode, except in a loop:
+
+1. In the first version, `INTOP_PATCHPOINT` is the first instruction of a loop, and counts its iterations. When the method has
+   become hot, the counter starts again with 10,000 (`DOTNET_InterpOSRLimit`).
+2. If it reaches zero again and the method has been optimized, the background worker compiles it once more, with `CORJIT_FLAG_OSR`
+   and the IL offset of this loop. No call uses this bytecode. It is added to the list `InterpMethod::pOsrCode` of the first
+   version, for at most four loops.
+3. The worker sets the counter to 1. The next patchpoint of this loop finds the new bytecode, and the frame continues with it. It
+   starts with instructions that take over the locals.
+
+The frame stays where it is. The arguments and IL locals of the first version have fixed places, which `PatchpointInfo` describes.
+The slots of the new version come after them.
+
+- An IL local that is still needed is copied to a slot of the new version. From then on, it can share its slot or have several, like
+  in any other method.
+- Locals that other code may have the address of, and pinned locals, keep their old places.
+- No GC can happen between the switch and the last copy.
+
+A loop has no patchpoint if the IL stack is not empty at its start, or if it is in a catch, filter or finally handler, which runs in
+a frame of its own. Synchronized and vararg methods have none either. In a method that changes `this` or uses `unbox` with a nullable
+type, whose result is the address of a copy in the frame, patchpoints only count the iterations. Frames don't switch while a debugger
+is attached or a profiler is present. In these cases, the loop runs the first version until the method returns.
 
 ## Publishing
 
@@ -242,14 +267,40 @@ to the optimizer with `CORINFO_FLG_COMPILED` (`MethodDesc::IsExpectedToRunMachin
 has called the method before. Otherwise it looks for the method in the ReadyToRun images. Such code can still be rejected later,
 for example because the processor lacks an instruction set. Then the callee is interpreted and only not inlined as often.
 
+A callee with machine code is only inlined up to 40 bytes of IL (`Compiler::impIsCompiledCalleeTooLarge`). A [direct call](#calls)
+takes about as long as three simple statements, whether the code was used recently or not. Calls that need a call stub are slower,
+so the limit is 64 bytes for them. Instance methods of structs don't have this limit: if they are inlined, the fields of the
+struct can be independent locals. Without this exception, loops over a `List<T>` took 20 % longer. A callee that calls a delegate
+or a virtual method of its own class or base classes doesn't have it either (`Compiler::impMayCallBytecode`): the target is often
+in the interpreted code, for example the override of a precompiled base class, and a call from machine code into bytecode takes
+about 20 ns. A callee with a loop is never inlined, because the call is faster even if the loop runs only once. None of this applies to
+methods with `AggressiveInlining`.
+
 A callee with machine code is not inlined if it calls one of the [hardware-dependent members](#hardware-dependent-members). The
 machine code contains the instructions of the hardware, but the inlined copy would call each of these members. Rotating a vector by
 a quaternion took more than ten times as long with inlining.
 
-Inlining also stops when the method has about 200 locals, instead of about 900. The memory that the largest compilation needs
+Inlining also stops when the method has about 200 locals, instead of about 900. Callees of up to 32 bytes of IL are still inlined
+until it has about 500, because the call is the largest part of their cost. The memory that the largest compilation needs
 often stays with the process, and a few methods needed five times as much as all others. The limit did not make a simulated
 application slower. A very large method with hundreds of small calls can take two to three times as long as without it. That is
 still only a quarter of the time with the interpreter's compiler.
+
+### Guessed targets
+
+Most virtual calls and delegate calls have the same target each time. The optimizer inlines this target behind a check of the
+object's type or the delegate's method. If the check fails, the ordinary call follows. This is the guarded devirtualization of the
+JIT, with different data. Tier 0 does not collect class profiles, because its calls already remember their first target
+([Call sites](#call-sites)). They only have to note when there was another one: `guessILOffset` in the data of the call contains the
+IL offset of the call until then, and `INTERP_NO_GUESS` afterwards. A call with the first target does not write anything.
+
+`InterpGetGuesses` reads the bytecode of tier 0 and collects these offsets with their targets.
+`CInterpreterJitInfo::getPgoInstrumentationResults` passes them to the optimizer in the form of a class or method profile. So this
+also works in builds without `FEATURE_PGO`, such as those for iOS. The optimizer only uses a guess if it can inline the target. A
+check and a call that is not inlined are not faster than a call that remembers its target.
+
+There are no guesses for tail calls, for methods that the optimizer compiles without a run in tier 0, and for all methods once a
+profiler has replaced the IL of one.
 
 ### Frame
 
@@ -269,7 +320,7 @@ Frames can still be larger than in tier 0, because they contain the locals of in
 interpreter stack should not overflow it when the method becomes hot. On 64-bit platforms, a thread therefore reserves 8 MB instead
 of 1 MB. On Windows, it commits 1 MB at first and more when a frame does not fit. Each interpreted call also takes 48 bytes of the
 native stack, which can now be used up first. The interpreter checks both. These 48 bytes are only given back when
-`InterpExecMethod` returns, so when they add up to 64 KB, the next call starts another one.
+`InterpExecMethod` returns, so when they add up to 64 KB, the next call starts another one, except on wasm and arm32.
 
 Inlining a method with large structs could still make a recursion overflow, even if the inlined method is never called. A method
 therefore stays in tier 0 if its frame would be more than eight times as large as its own locals and evaluation stack, or larger
@@ -328,6 +379,18 @@ it is called in the normal way. Other calls before a `ret` stay normal calls.
 Helpers of the runtime are called through a function pointer that takes up to five slots and returns one. Some helpers have a struct
 as a parameter or as the result. These are managed methods, and are called like any other method.
 
+The same instructions call other methods that have machine code (`InterpCodeGen::TryEmitDirectCall`), because this saves the call
+stub and the copy of the arguments. The conditions are:
+
+- At most five arguments, all integers or references. The result is an integer, a reference or nothing.
+- The target is known. Virtual calls, delegate calls, P/Invoke methods and async methods use the ordinary instructions.
+- The method has been called before and has no bytecode (`MethodDesc::IsKnownToRunMachineCode`), so its precompiled code has not
+  been rejected.
+
+The address comes from `getFunctionEntryPoint`, as for calls between native methods. Usually it is a cell that always contains the
+current entry point, so the call follows tiering of the callee. A debugger steps over such a call instead of into it, as with an
+inlined method.
+
 P/Invoke methods without marshalling are called with `INTOP_CALL_PINVOKE`, and all others through their IL stub. The two compilers
 have to make the same choice, because the call stub of a method remembers its target.
 
@@ -377,14 +440,16 @@ This happens before a call of a method, when all live ranges are known:
   protected regions.
 - A temporary is cleared if it is on the free list before the arguments are set up.
 - Where paths join, a slot counts as cleared only if it was cleared on all of them. The blocks of a loop are not emitted yet when its
-  first block is, but the first emission pass has recorded what they use. The first call in the loop clears only what a block of the
-  loop fills again. References that are already dead before the loop are cleared at the end of the block that enters it, so that not
-  every iteration does that.
-- A block that ends with an unconditional jump back to an earlier block, and that contains a call, clears its dead operands before the
-  jump. Blocks in protected regions don't do this.
+  first block is, but the first emission pass has recorded what they use. A call clears what died before it, so the first call in the
+  loop clears only the slots that are used behind the last call on the way back. References that are already dead before the loop are
+  cleared at the end of the block that enters it, so that not every iteration does that.
+- One instruction clears all slots that are next to each other.
+- The live ranges have no holes. In an OSR method, a local can have a value in the copy of the first iteration and another one in the
+  loop, but none at the start of the loop. Therefore, the first call in a loop also clears a local in the middle of its range if it
+  is not live at the start of the block and has not been used in the block.
 
-Pinned and address-exposed locals, byrefs, structs, async methods, filters and handlers are left alone, so some objects still live
-until the method returns. A frame that runs when a method is optimized keeps its old bytecode, which doesn't clear anything. The test
+Pinned and address-exposed locals, byrefs, structs, filters and handlers are left alone, so some objects still live until the method
+returns. The first version of a method doesn't clear anything. The test
 `InterpreterGcLifetime` checks that dead objects are collected and that live ones survive.
 
 The JIT already computes the lifetimes, and reporting them would also save zeroing the slots. The difficulty is that an interpreter
@@ -418,6 +483,12 @@ The resume info of a suspension point is a part of the method's bytecode. It lea
 so a method that is optimized in the meantime is still resumed in the version that knows the layout of the continuation.
 For the same reason, `OnMethodHot` does not move a call that resumes a method to the optimized version.
 
+A resumed frame can still switch in a loop, see [On-stack replacement](#on-stack-replacement). `OnMethodHot` sets its counter to 1,
+because a loop that often suspends would never get to zero at a patchpoint. The new version then has a continuation argument that
+belongs to the first version. The data of a continuation starts with a field that tells the two apart: it is 0 in the first version
+and 1 in a version for on-stack replacement, where compiled code has the address to continue at. The new version ignores a
+continuation with 0. It takes the contexts that it restores at the end from the locals of the first version.
+
 An interpreted method that suspends clears the memory for its result on the interpreter stack, but not the return buffer of a
 compiled caller (`INTOP_J_RET_SUSPEND` in optimized methods). If the call is in a `try` region, its result goes to a temporary
 first. Otherwise the handler would see the cleared local when the call fails after its resumption.
@@ -430,13 +501,18 @@ first. Otherwise the handler would see the cleared local when the call fails aft
   Its lookup of JIT information can throw, so the interpreter step setup and patch helpers propagate that contract.
 - If a debugger attaches later, a method can have two versions, and frames from before the replacement still run the old one.
   `InterpMethod::pReplacedCode` leads to it, so that breakpoints are set in both versions, and addresses in the old one belong to
-  the right debug information.
+  the right debug information. The same applies to the versions for on-stack replacement, `InterpMethod::pOsrCode`.
 - In debuggable code, the return address of a call with a result belongs to the statement of the call. If the next statement begins
   there, `InterpCodeGen::EnsureStatementHasCode` adds an instruction, so that a step out of a method ends in its caller.
 - For unoptimized code with scope information, `InterpCodeGen::BuildVarInfo` reports frame-relative locations for
-  arguments and locals that have a home. It also reports call results at their return offsets. Optimized code has no
-  variable location records. Bytecode for debuggable methods includes sequence points for stepping and breakpoints.
+  arguments and locals that have a home. It also reports call results at their return offsets. Bytecode for debuggable methods
+  includes sequence points for stepping and breakpoints.
   See [Debugger results on Linux x64](#debugger-results-on-linux-x64) for tests with an attached debugger.
+- In optimized code, a debugger shows arguments that the method doesn't change in the whole method, and other locals while they
+  are live (`InterpCodeGen::UpdateVarLocations`). It doesn't show locals that were merged with others or replaced by their value, or
+  structs with fields that have locals of their own. Inside a `try` block and at the return address of a `finally`, it doesn't
+  show locals that share their slot either: the debugger also looks there for the locals while a handler runs, and the handler
+  can use the slot for another local.
 - Crash reports tell for each interpreted method whether the initial or the optimized bytecode ran.
 - Profilers and event listeners get the compilation events for every version of a method, as with the JIT.
 
@@ -456,6 +532,21 @@ table: `InterpEncodeOpcodes` adds it, and `InterpGetOpcode` removes it.
 
 The source of the instructions is the same for both forms. Macros such as `INTOP_CASE` and `INTOP_NEXT` make it a case of the loop
 or a function, see `interpexechandlers.h`. All other platforms use the loop.
+
+### Call sites
+
+`INTOP_CALL`, `INTOP_CALLVIRT` and `INTOP_CALLDELEGATE` remember the bytecode of the first target that is interpreted, together with
+the object's type or the delegate's entry point (see `InterpCallTarget` in `interpmethod.h`). The next call with this target reads
+neither the `MethodDesc` nor the `InterpMethod` of the callee. Without this, a call waits for four loads that depend on each other.
+
+A call site must not start bytecode that has been replaced, for example by the optimizer, a profiler or a debugger. The number of
+call sites that remember it is not known, so the bytecode itself says that it is out of date. The size of its frame is stored in
+front of it, and each call compares the size with the rest of the stack anyway. `StopCallsToInterpreterCode` sets it to a value that
+never fits (`INTERP_ASK_METHOD_FOR_CODE`). The call then takes the long way through the `MethodDesc` and remembers the new bytecode.
+
+What a call site remembers lives as long as the bytecode of the caller. Therefore it never remembers a dynamic method, nor a type or
+method of a collectible assembly, unless the caller belongs to the same `LoaderAllocator`. A thread can see the fields of a call
+site in any order: the bytecode is empty or belongs to the target in the fields before it, and these do not change once they are set.
 
 ### Resuming after a catch
 
@@ -487,6 +578,20 @@ A pair does not poll for a suspension between its instructions. If the second on
 The pairs only exist where each instruction runs in a function of its own (`INTERP_USE_HANDLER_FUNCTIONS`). Otherwise, one function has
 all handlers, and each of them ends with a jump to any other. With 800 more handlers, that function would take far too long to compile,
 for example with clang 18.
+
+### The last result in a register
+
+An instruction often uses the result of the one before. The value has just been written to its slot, and the processor needs a few
+cycles until it can be read again, which is longer than the work of most instructions. So a handler passes its result to the next
+one in a register too: `x1` for integers and pointers, `d0` for floating-point numbers.
+
+`interpregisterforms.def` lists the instructions that leave their result there, and second opcodes for instructions that can take an
+operand from there. `CombineInstructions` uses such an opcode if the instruction before has written the operand and nothing can jump
+in between. As for the pairs, only the opcode changes. The result is always in its slot as well, so the ordinary opcode does the same
+work, and the debugger can put it back at any time.
+
+The registers are undefined after all other handlers, for example calls, and after a poll. A Checked build fills them with a pattern
+then, and compares the register with the slot at each use.
 
 Instructions that only access locals and memory are defined once, in `interpinstructionbodies.inl`. `interpexecinstructions.h` makes a
 class of each of them, and their own handlers and those of the pairs are generated from these classes. The compiler checks that the
@@ -611,7 +716,7 @@ both kinds of builds use the same names. `FEATURE_INTERPRETER_DIRECT_CALLS` stay
 | Collecting a profile (`DOTNET_InterpPGO`) | Done. The profile contains classes and methods of virtual calls as well. |
 | `varargs` methods | Neither compiler supports them. |
 | LIR nodes and intrinsics without an implementation | None is known. All methods of the framework compile, see [Testing](#testing). |
-| 32-bit targets and wasm | Open. Opcodes and immediates have to be chosen by the size of a pointer. Slots keep their eight bytes. |
+| 32-bit targets and wasm | Done for arm32 and browser-wasm. Opcodes and immediates are chosen by the size of a pointer. Slots keep their eight bytes. |
 
 ### Tiers
 
@@ -619,8 +724,15 @@ both kinds of builds use the same names. `FEATURE_INTERPRETER_DIRECT_CALLS` stay
    the native emitter do not run. The size of the frame is guessed, so that most methods need only one pass of the code generator,
    see [Frame](#frame). The rest of the compile time is spread over the importer, morph, the code generator and the GC information.
 2. **Optimized version.** The same as with two compilers.
-3. **On-stack replacement.** Open. It moves long loops in methods that are called once to the optimized version. The JIT supports
-   patchpoints for other targets, and both versions come from one compiler that knows both frame layouts.
+3. **On-stack replacement.** The first version starts its loops with `INTOP_PATCHPOINT` and has a `PatchpointInfo`, like the
+   first version of the existing compiler, see [On-stack replacement](#on-stack-replacement). Methods that change `this` have no
+   patchpoint. This first version stops reporting a reference to the GC after its last use, so the slot of a dead reference can
+   hold an old address. The optimized version copies only references that are live. If it doesn't track one, it gives up, and the
+   loop stays in the first version.
+   Two rare kinds of methods have no patchpoint, because the optimized version couldn't continue their frames: a method that takes
+   the address of an unboxed nullable, which is in a temporary that only the first version knows, and a method with
+   `RuntimeHelpers.IsKnownConstant`, which can become true in the optimized version and then use references that are dead in the
+   first one.
 
 Without tiering (`DOTNET_InterpTieredCompilation=0`), every method is compiled with full optimizations when it is first called. This
 takes about 15 times as long as the first version.
@@ -630,7 +742,6 @@ if startup is still slower after the others.
 
 ### Next steps
 
-- On-stack replacement and 32-bit targets, see above.
 - A CI leg that builds with the flag, so that new gaps are noticed.
 - Measure on devices, and decide.
 
@@ -779,9 +890,6 @@ This does not cover Arm64 and Windows.
 
 These apply to the prototype. [What is missing](#what-is-missing) lists what a build with one compiler needs in addition.
 
-- **On-stack replacement.** The mechanism of the JIT fits: the optimized version can use the same frame base, find the locals of
-  tier 0 at their old offsets and place its own slots behind them. `INTOP_TIER_COUNT` in loops would be the patchpoint.
-- **Profile data.** Tier 0 could collect block counts and class profiles for the optimizer.
-- **32-bit targets.** The code generator assumes that a pointer fills a slot.
+- **Profile data.** Tier 0 could collect block counts for the optimizer. Of the targets of a call, it only knows the first one.
 - **Debugger behavior.** Stepping into and over calls works on Linux x64 now. It has to be checked again on
   Windows x64, see [Results on Windows x64](#results-on-windows-x64).

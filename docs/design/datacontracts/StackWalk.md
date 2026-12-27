@@ -192,6 +192,7 @@ On ARM64, the `pac` unwind opcode strips pointer authentication bits from `Lr` u
 | `InterpMethodContextFrame` | `ParentPtr` | `pointer` | Pointer to the parent InterpMethodContextFrame in the call chain (null for outermost frame) |
 | `InterpMethodContextFrame` | `Stack` | `pointer` | Pointer to the stack base for this interpreted method, used as the frame pointer when interpreter GC info uses a stack-base register |
 | `InterpreterFrame` | `Continuation` | `pointer` | Optional runtime-async continuation object held by the frame; its address is reported as a GC root. Not present on all runtimes that support StackWalk version 1 |
+| `InterpreterFrame` | `FilterVariables` | `pointer` | Address of the variables of the method if the first interpreted frame runs an exception filter, otherwise null. It is the frame pointer of that frame instead of the `Stack` of its `InterpMethodContextFrame`, which holds only the values of the filter. GC slots are relative to `Stack` in both cases. Not present on all runtimes that support StackWalk version 1 |
 | `InterpreterFrame` | `IsFaulting` | `uint8` | Boolean indicating whether the topmost interpreted frame has thrown an exception. When set, the context for the top interpreted frame must include CONTEXT_EXCEPTION_ACTIVE so exception unwinders treat the IP as a faulting instruction rather than a return-from-call |
 | `InterpreterFrame` | `TopInterpMethodContextFrame` | `pointer` | Pointer to the InterpreterFrame's top InterpMethodContextFrame |
 | `MethodDesc` | `CodeData` | `pointer` | Pointer to per-method code data containing entry-point and code-versioning state |
@@ -783,14 +784,14 @@ If no Frame in the chain produces a usable context (thread is not running manage
    * `Register`: read the register identified by `RegisterName` or `RegisterNumber` and use its value directly.
    * `StackPointerRelative`: read memory at SP plus the signed offset.
    * `RegisterRelative`: read the base register identified by `RegisterName` or `RegisterNumber` and then memory at that value plus the signed offset.
-   * `InterpreterArgumentRelative`: read memory at `InterpMethodContextFrame.Stack` plus the signed offset. The stack walker exposes that argument-block base as the synthetic context frame pointer.
+   * `InterpreterArgumentRelative`: read memory at the synthetic context frame pointer plus the signed offset. The stack walker sets it to `InterpMethodContextFrame.Stack`, or to `InterpreterFrame.FilterVariables` for the first interpreted frame of an exception filter.
 3. For a `ThisPtr` context, treats the recovered value as the object reference and returns its `MethodTable`. For `InstArgMethodDesc` and `InstArgMethodTable`, the recovered value is already the exact token.
 
 The architecture-specific storage lookup preserves the native paths:
 
 * Non-x86 JIT code uses the generic-context stack slot decoded from GC info, relative to the decoded numeric stack-base register or SP.
 * x86 rejects prolog and epilog offsets. Explicit instantiation arguments use the named EBP-relative native `GetParamTypeArgOffset` calculation. Context-from-`this` replays the fully or partially interruptible transition stream to recover `thisPtrResult`; if a register currently describes `this`, its numeric x86 register identifier is returned. Otherwise, it uses the first untracked slot and the same EBP/ESP plus pushed-depth address calculation as `EECodeManager::GetInstance`.
-* Interpreted explicit contexts use the GC-info offset relative to the interpreter argument block. Context-from-`this` uses offset zero, matching `InterpreterCodeManager::GetInstance`'s `*(OBJECTREF*)frame->pStack`.
+* Interpreted explicit contexts use the GC-info offset relative to the interpreter argument block. Context-from-`this` uses offset zero, matching `InterpreterCodeManager::GetInstance`.
 
 Explicit runtime `FramedMethodFrame` recovery remains outside this API. Native uses `FramedMethodFrame::GetThis` / `GetParamTypeArg`, whose signature-dependent `ArgIterator` placement is not currently represented by the cDAC contracts.
 

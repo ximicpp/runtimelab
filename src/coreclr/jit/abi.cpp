@@ -145,7 +145,7 @@ var_types ABIPassingSegment::GetRegisterType() const
             case 3:
             case 4:
                 return TYP_INT;
-#if defined(TARGET_64BIT) || defined(TARGET_WASMARCH)
+#if !LOWER_DECOMPOSE_LONGS
             case 5:
             case 6:
             case 7:

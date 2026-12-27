@@ -2042,23 +2042,16 @@ public:
     }
 
     // Replaces the bytecode by a better version. Does nothing if other code became active in the meantime.
-    void ReplaceInterpreterCode(PTR_InterpByteCodeStart oldCode, PTR_InterpByteCodeStart newCode)
-    {
-        LIMITED_METHOD_CONTRACT;
-        InterlockedCompareExchangeT(&m_interpreterCode, newCode, oldCode);
-    }
+    void ReplaceInterpreterCode(PTR_InterpByteCodeStart oldCode, PTR_InterpByteCodeStart newCode);
 
     // Uses the bytecode of the entry point that the interpreter's compiler has created
     bool SetInterpreterCodeFromEntryPoint(PCODE entryPoint);
 
     // Call this if the m_interpreterCode will never be set to a valid value
-    void PoisonInterpreterCode()
-    {
-        LIMITED_METHOD_CONTRACT;
-        VolatileStore(&m_interpreterCode, dac_cast<PTR_InterpByteCodeStart>((TADDR)INTERPRETER_CODE_POISON));
-    }
+    void PoisonInterpreterCode();
 
     bool IsExpectedToRunMachineCode();
+    bool IsKnownToRunMachineCode();
 
     bool IsInterpreterCodePoisoned() const
     {
@@ -2066,11 +2059,7 @@ public:
         return dac_cast<TADDR>(VolatileLoadWithoutBarrier(&m_interpreterCode)) == INTERPRETER_CODE_POISON;
     }
 
-    void ClearInterpreterCodePointer()
-    {
-        LIMITED_METHOD_CONTRACT;
-        VolatileStore(&m_interpreterCode, dac_cast<PTR_InterpByteCodeStart>((TADDR)NULL));
-    }
+    void ClearInterpreterCodePointer();
 #endif // FEATURE_INTERPRETER
 
 #ifdef _DEBUG
@@ -2523,6 +2512,8 @@ public:
 #ifdef FEATURE_INTERPRETER
     // Whether this is the second compilation of an interpreted method, see InterpreterTieringManager
     virtual bool IsForInterpreterTier1() const { return false; }
+    // The bytecode whose frames switch to the new bytecode at a loop head (on-stack replacement), or NULL
+    virtual struct InterpMethod* GetInterpreterOSRMethod(unsigned* pILOffset) const { return NULL; }
 #endif
     BOOL ProfilerRejectedPrecompiledCode();
     BOOL ReadyToRunRejectedPrecompiledCode();

@@ -5749,6 +5749,12 @@ LPCWSTR ExecutionManager::GetInterpreterOptimizerName()
     return MAKEDLLNAME_W(W("clrjit_universal_interp_x64"));
 #elif defined(HOST_ARM64)
     return MAKEDLLNAME_W(W("clrjit_universal_interp_arm64"));
+#elif defined(HOST_ARM)
+    return MAKEDLLNAME_W(W("clrjit_universal_interp_arm"));
+#elif defined(HOST_LOONGARCH64)
+    return MAKEDLLNAME_W(W("clrjit_universal_interp_loongarch64"));
+#elif defined(HOST_RISCV64)
+    return MAKEDLLNAME_W(W("clrjit_universal_interp_riscv64"));
 #else
     return NULL; // there is no optimizer for this platform
 #endif

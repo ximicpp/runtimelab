@@ -3951,6 +3951,10 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                     // It doesn't make sense to carry it as GT_INTRINSIC till Morph in Tier0
                     retNode = gtNewFalse();
                     JITDUMP("\nExpanding RuntimeHelpers.IsKnownConstant to false early\n");
+#ifdef TARGET_INTERP
+                    // It can be true in the optimized version, which then uses references that are dead in this one
+                    compNoInterpPatchpoints = true;
+#endif
                 }
                 else
                 {
@@ -7016,7 +7020,7 @@ GenTree* Compiler::impPrimitiveNamedIntrinsic(NamedIntrinsic        intrinsic,
                 break;
             }
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
             if (varTypeIsLong(baseType))
             {
                 // TODO-CQ: Adding long decomposition support is more complex
@@ -7025,7 +7029,7 @@ GenTree* Compiler::impPrimitiveNamedIntrinsic(NamedIntrinsic        intrinsic,
 
                 break;
             }
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
 
 #if defined(TARGET_RISCV64)
             if (compOpportunisticallyDependsOn(InstructionSet_Zbb))
@@ -7275,7 +7279,7 @@ GenTree* Compiler::impPrimitiveNamedIntrinsic(NamedIntrinsic        intrinsic,
                 break;
             }
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
             if (varTypeIsLong(baseType))
             {
                 // TODO-CQ: Adding long decomposition support is more complex
@@ -7366,7 +7370,7 @@ GenTree* Compiler::impPrimitiveNamedIntrinsic(NamedIntrinsic        intrinsic,
                 break;
             }
 
-#if !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#if LOWER_DECOMPOSE_LONGS
             if (varTypeIsLong(baseType))
             {
                 // TODO-CQ: Adding long decomposition support is more complex
@@ -7375,7 +7379,7 @@ GenTree* Compiler::impPrimitiveNamedIntrinsic(NamedIntrinsic        intrinsic,
 
                 break;
             }
-#endif // !defined(TARGET_64BIT) && !defined(TARGET_WASMARCH)
+#endif // LOWER_DECOMPOSE_LONGS
 
 #if defined(TARGET_RISCV64)
             if (compOpportunisticallyDependsOn(InstructionSet_Zbb))
@@ -9357,6 +9361,10 @@ bool Compiler::canKeepNonInlineableGdvCandidate(GenTreeCall* call)
 {
     assert(call->IsGuardedDevirtualizationCandidate());
 
+#ifdef TARGET_INTERP
+    // A virtual call remembers its first target, so a check and a direct call aren't faster
+    return false;
+#else
     if (JitConfig.JitGuardedDevirtualizationRequireInlining() != 0)
     {
         return false;
@@ -9384,6 +9392,7 @@ bool Compiler::canKeepNonInlineableGdvCandidate(GenTreeCall* call)
     }
 
     return true;
+#endif // !TARGET_INTERP
 }
 
 //------------------------------------------------------------------------
@@ -10877,6 +10886,18 @@ void Compiler::impConsiderCallProbe(GenTreeCall* call, IL_OFFSET ilOffset)
     //
     if (!opts.jitFlags->IsSet(JitFlags::JIT_FLAG_PGO_INSTR))
     {
+#ifdef TARGET_INTERP
+        // The first version of an interpreted method has no probes. Its virtual and delegate calls remember their first
+        // target, and the optimizer finds them by the IL offset. See InterpCodeGen::GuessILOffset.
+        if (opts.jitFlags->IsSet(JitFlags::JIT_FLAG_TIER0) &&
+            (call->IsVirtual() || call->IsDelegateInvoke() || call->IsGenericVirtual(this)))
+        {
+            HandleHistogramProfileCandidateInfo* pInfo  = new (this, CMK_Inlining) HandleHistogramProfileCandidateInfo;
+            pInfo->ilOffset                             = ilOffset;
+            pInfo->probeIndex                           = 0;
+            call->gtHandleHistogramProfileCandidateInfo = pInfo;
+        }
+#endif // TARGET_INTERP
         return;
     }
 

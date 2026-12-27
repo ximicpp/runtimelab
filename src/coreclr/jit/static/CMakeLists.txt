@@ -2,20 +2,22 @@ project(ClrJit)
 
 set_source_files_properties(${JIT_EXPORTS_FILE} PROPERTIES GENERATED TRUE)
 
-add_library_clr(clrjit_static
-    OBJECT
-    ${JIT_SOURCES}
-    ${JIT_ARCH_SOURCES}
-    ${JITSHARED_SOURCES}
-)
-set_target_properties(clrjit_static PROPERTIES IGNORE_FEATURE_INTERPRETER_DIRECT_CALLS TRUE)
+if (NOT CLR_CMAKE_HOST_ARCH_WASMARCH)
+    add_library_clr(clrjit_static
+        OBJECT
+        ${JIT_SOURCES}
+        ${JIT_ARCH_SOURCES}
+        ${JITSHARED_SOURCES}
+    )
+    set_target_properties(clrjit_static PROPERTIES IGNORE_FEATURE_INTERPRETER_DIRECT_CALLS TRUE)
 
-if(CLR_CMAKE_HOST_UNIX)
-    add_dependencies(clrjit_static gcinfo)
-endif(CLR_CMAKE_HOST_UNIX)
+    if(CLR_CMAKE_HOST_UNIX)
+        add_dependencies(clrjit_static gcinfo)
+    endif(CLR_CMAKE_HOST_UNIX)
 
-target_include_directories(clrjit_static PRIVATE ${JIT_SOURCE_DIR})
-target_precompile_headers(clrjit_static PRIVATE [["jitpch.h"]])
+    target_include_directories(clrjit_static PRIVATE ${JIT_SOURCE_DIR})
+    target_precompile_headers(clrjit_static PRIVATE [["jitpch.h"]])
+endif()
 
 if (FEATURE_STATIC_INTERPRETER_OPTIMIZER)
     # The optimizing compiler for interpreted code. It is linked together with the interpreter's own compiler and its
@@ -48,6 +50,10 @@ if (FEATURE_STATIC_INTERPRETER_OPTIMIZER)
         g_NumFatHeaders=g_interpOptimizerNumFatHeaders
         MethodSet=InterpOptimizerMethodSet
     )
+    if (FEATURE_PERFTRACING AND FEATURE_PERFTRACING_DISABLE_THREADS)
+        # This adds instructions to intops.def, on browsers more than elsewhere
+        target_compile_definitions(clrjit_interp_static PRIVATE PERFTRACING_DISABLE_THREADS $<$<BOOL:${CLR_CMAKE_TARGET_BROWSER}>:TARGET_BROWSER>)
+    endif()
     if (FEATURE_JIT_AS_INTERP_BACKEND AND NOT FEATURE_DYNAMIC_CODE_COMPILED)
         # There is no other compiler. The GC info library calls the optimizer's assertAbort.
         target_sources(clrjit_interp_static PRIVATE ${JITSHARED_SOURCES})

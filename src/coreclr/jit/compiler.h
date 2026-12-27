@@ -674,6 +674,10 @@ public:
     // the resumption path) or dead (the contexts are only read when not resumed).
     unsigned char lvOnlyUsedOnSynchronousPath : 1;
 
+#ifdef TARGET_INTERP
+    unsigned char lvPhysicallyPromoted : 1; // Some fields of the struct have locals of their own, see Promotion
+#endif
+
 private:
     unsigned char lvIsNeverNegative : 1; // The local is known to be never negative
 
@@ -3487,7 +3491,7 @@ public:
     GenTreeCall* gtNewHelperCallNode(
         unsigned helper, var_types type, GenTree* arg1 = nullptr, GenTree* arg2 = nullptr, GenTree* arg3 = nullptr, GenTree* arg4 = nullptr);
 
-#ifdef TARGET_WASMARCH
+#if defined(TARGET_WASMARCH) || defined(HOST_WASMARCH)
     // On wasm these helpers return void* (InitHelpers.InitClass/InitInstantiatedClass). Model them as
     // value-returning so the call_indirect signature matches the compiled managed helper; the value is unused.
     static constexpr var_types HelperInitClassRetType = TYP_I_IMPL;
@@ -3497,7 +3501,7 @@ public:
 #else
     static constexpr var_types HelperInitClassRetType      = TYP_VOID;
     static constexpr var_types HelperUnboxDiscardedRetType = TYP_VOID;
-#endif // TARGET_WASMARCH
+#endif // TARGET_WASMARCH || HOST_WASMARCH
 
     GenTreeCall* gtNewVirtualFunctionLookupHelperCallNode(
         unsigned helper, var_types type, GenTree* thisPtr, GenTree* methHnd, GenTree* clsHnd = nullptr);
@@ -5676,6 +5680,9 @@ public:
     void impAppendStmt(Statement* stmt);
     void impInsertStmtBefore(Statement* stmt, Statement* stmtBefore);
     Statement* impAppendTree(GenTree* tree, unsigned chkLevel, const DebugInfo& di, bool checkConsumedDebugInfo = true);
+#ifdef TARGET_INTERP
+    void impAppendInterpPatchpoint(BasicBlock* block);
+#endif
     void impStoreToTemp(unsigned         lclNum,
                         GenTree*         val,
                         unsigned         curLevel,
@@ -5997,6 +6004,11 @@ private:
                         CORINFO_METHOD_INFO*  methInfo,
                         bool                  forceInline,
                         InlineResult*         inlineResult);
+
+#ifdef TARGET_INTERP
+    bool impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method, unsigned methAttr, CORINFO_METHOD_INFO* methInfo);
+    bool impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken);
+#endif // TARGET_INTERP
 
     void impCheckCanInline(GenTreeCall*           call,
                            uint8_t                candidateIndex,
@@ -11348,6 +11360,10 @@ public:
     bool compLocallocOptimized        = false; // Does the method have an optimized localloc
     bool compQmarkUsed                = false; // Does the method use GT_QMARK/GT_COLON
     bool compQmarkRationalized        = false; // Is it allowed to use a GT_QMARK/GT_COLON node.
+#ifdef TARGET_INTERP
+    bool compHasLocalAddr             = false; // Was a GT_LCL_ADDR, GT_LCL_FLD or GT_STORE_LCL_FLD created?
+    bool compNoInterpPatchpoints      = false; // Can't the optimized version continue the frames of this version?
+#endif
     bool compHasBackwardJump          = false; // Does the method (or some inlinee) have a lexically backwards jump?
     bool compHasBackwardJumpInHandler = false; // Does the method have a lexically backwards jump in a handler?
     bool compSwitchedToOptimized      = false; // Codegen initially was Tier0 but jit switched to FullOpts
@@ -11587,7 +11603,7 @@ public:
 #endif
         }
 
-#ifdef FEATURE_ON_STACK_REPLACEMENT
+#if defined(FEATURE_ON_STACK_REPLACEMENT) || defined(TARGET_INTERP)
         bool IsOSR() const
         {
             return jitFlags->IsSet(JitFlags::JIT_FLAG_OSR);
