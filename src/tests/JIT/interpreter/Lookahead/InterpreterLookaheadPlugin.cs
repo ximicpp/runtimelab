@@ -10,8 +10,19 @@ public static class InterpreterLookaheadPlugin
     public static int Run(Action prepare)
     {
         prepare();
-        return UseLib(41);
+        return ImplementsInterface() ? UseLib(41) : 0;
     }
+
+    private class Box<T> { }
+    private interface IBase<T> { }
+    private interface IDerived<T> : IBase<Box<T>> { }
+    private interface IOther<T> { }
+
+    // The type loader needs a second attempt for the first interface, and the library for the second one
+    private struct StructWithInterfaces : IDerived<StructWithInterfaces>, IOther<LibStruct> { }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ImplementsInterface() => (object)default(StructWithInterfaces) is IDerived<StructWithInterfaces>;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int UseLib(int value)
