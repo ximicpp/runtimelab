@@ -18,8 +18,33 @@ internal static unsafe class ReversePInvokeChild
         }
     }
 
+    // Calls in the regions of a method with exception handling
+    private static int CallInHandlers(int n)
+    {
+        int result = 0;
+        try
+        {
+            try
+            {
+                result = ((delegate* unmanaged<int, int, int>)&Add)(0, n);
+                throw new InvalidOperationException();
+            }
+            catch (InvalidOperationException) when (((delegate* unmanaged<int, int, int>)&Add)(0, n) == n)
+            {
+                result += ((delegate* unmanaged<int, int, int>)&Add)(0, n);
+            }
+        }
+        finally
+        {
+            result += ((delegate* unmanaged<int, int, int>)&Add)(0, n);
+        }
+        return result;
+    }
+
     private static void Main()
     {
+        Console.WriteLine($"handlers {CallInHandlers(3)}");
+
         int sum = 0;
         for (int i = 0; i < 5; i++)
         {
