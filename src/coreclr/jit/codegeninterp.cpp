@@ -3176,6 +3176,11 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
 //
 void InterpCodeGen::RecordCallReturn(GenTreeCall* call, int32_t dst)
 {
+    if ((call->gtReturnType != TYP_VOID) && !call->gtArgs.HasRetBuffer())
+    {
+        m_callEnd = (int32_t)m_code.size();
+    }
+
     DebugInfo di;
     if (m_final && !m_compiler->opts.OptimizationEnabled() && !call->IsTailCall() && (call->gtReturnType != TYP_VOID) &&
         (m_compiler->genCallSite2DebugInfoMap != nullptr) && m_compiler->genCallSite2DebugInfoMap->Lookup(call, &di))
@@ -5937,6 +5942,7 @@ void InterpCodeGen::EmitAll()
     m_argRanges.clear();
     m_ilMappings.clear();
     m_callReturns.clear();
+    m_callEnd = -1;
     InitRefEnds();
     for (int kind = 0; kind < TK_Count; kind++)
     {
@@ -6454,12 +6460,15 @@ void InterpCodeGen::AddILMapping(IPmappingDscKind kind, const DebugInfo& di)
 
 //------------------------------------------------------------------------
 // EnsureStatementHasCode: In debuggable code, every IL offset needs an instruction for breakpoints. See
-// CodeGen::genEnsureCodeEmitted.
+// CodeGen::genEnsureCodeEmitted. The return address of a call with a result has to belong to the IL offset of the call,
+// like the instruction that stores the result on other targets. A step out of the called method ends there.
 //
 void InterpCodeGen::EnsureStatementHasCode()
 {
+    const int32_t end = (int32_t)m_code.size();
     if (m_compiler->opts.compDbgCode && !m_ilMappings.empty() &&
-        (m_ilMappings.back().kind == IPmappingDscKind::Normal) && (m_ilMappings.back().slot == (int32_t)m_code.size()))
+        (m_ilMappings.back().kind == IPmappingDscKind::Normal) &&
+        ((m_ilMappings.back().slot == end) || (m_callEnd == end)))
     {
         Op(INTOP_DEBUG_SEQ_POINT);
     }

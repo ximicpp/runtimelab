@@ -245,6 +245,7 @@ class InterpCodeGen
         int32_t  frameOffset;
     };
     jitstd::vector<CallReturn> m_callReturns;
+    int32_t                    m_callEnd = -1; // the return address of the last call with a result
 
     struct AsyncResumeInfo
     {
