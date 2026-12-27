@@ -74,7 +74,7 @@ private:
     {
         WorkItem* pNext;
         MethodDesc* pMD;
-        OBJECTHANDLE hLoaderAllocator; // weak handle for collectible assemblies, otherwise NULL
+        OBJECTHANDLE hOwner; // weak handle for dynamic methods and collectible assemblies, otherwise NULL
     };
 
     static void Enqueue(MethodDesc* pMD);
