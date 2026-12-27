@@ -117,7 +117,9 @@ If tiering for interpreted methods becomes permanent, the two workers could shar
 
 ### Methods that are not compiled again
 
-- Dynamic methods and IL stubs. They are often short-lived, and their resolvers keep track of one block of code only.
+- IL stubs. Their IL is freed when they are compiled. Only the stub of a multicast delegate is compiled by the optimizer, right
+  away, because it contains a loop. The marshalling code of a P/Invoke method is not such a stub: its IL is generated again for the
+  second compilation.
 - Code versions other than the default one, that is, methods that a profiler has rewritten (ReJIT).
 - Methods of modules with Edit and Continue enabled, and methods with optimizations disabled.
 - Methods of the assemblies that `DOTNET_InterpTieringExcludeAssemblies` lists, for example because the optimizer has a problem
@@ -200,6 +202,9 @@ Waiting for the second compilation does not keep a collectible assembly alive. T
 object of the `LoaderAllocator`. The worker turns it into a strong reference while it compiles, and drops the method if the object
 is gone. A compilation that is already running can therefore delay the unloading for a moment. Tests that expect an assembly to be
 gone after a fixed number of collections can fail for this reason with `interpmode1_tiering`.
+
+Dynamic methods work in the same way: the list refers to their managed resolver, and their two versions are freed when the resolver
+is gone.
 
 The worker thread exits when it has had nothing to do for four seconds. If the thread cannot be created or if memory runs out,
 the affected method keeps its bytecode, and the program does not notice.
@@ -597,5 +602,4 @@ These apply to the prototype. [What is missing](#what-is-missing) lists what a b
   tier 0 at their old offsets and place its own slots behind them. `INTOP_TIER_COUNT` in loops would be the patchpoint.
 - **Profile data.** Tier 0 could collect block counts and class profiles for the optimizer.
 - **32-bit targets.** The code generator assumes that a pointer fills a slot.
-- **Dynamic methods.** Freeing two versions needs a change in their resolvers.
 - **Variable locations** for debuggers.

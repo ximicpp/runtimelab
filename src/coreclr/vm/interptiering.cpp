@@ -105,12 +105,11 @@ const char* InterpreterTieringManager::GetIneligibleReason(NativeCodeVersion cod
     STANDARD_VM_CONTRACT;
 
     MethodDesc* pMD = codeVersion.GetMethodDesc();
-    if (pMD->IsNoMetadata())
+    if (pMD->IsILStub())
     {
-        // They are often short-lived, and their resolvers keep track of one code block only
-        return pMD->IsILStub() ? "IL stub" : "dynamic method";
+        return "IL stub"; // the IL is freed when the stub is compiled
     }
-    if (!pMD->IsIL())
+    if (!pMD->IsIL() && !pMD->IsLCGMethod() && !pMD->IsPInvoke())
     {
         return "no IL";
     }
@@ -205,13 +204,20 @@ void InterpreterTieringManager::Enqueue(MethodDesc* pMD)
     NewHolder<WorkItem> pItem(new WorkItem());
     pItem->pNext = NULL;
     pItem->pMD = pMD;
-    pItem->hLoaderAllocator = NULL;
+    pItem->hOwner = NULL;
 
-    // Waiting for its optimization does not keep a collectible assembly alive
+    // Waiting for its optimization does not keep a dynamic method or a collectible assembly alive. The resolver of a dynamic
+    // method keeps the assembly alive.
     LoaderAllocator* pLoaderAllocator = pMD->GetLoaderAllocator();
-    if (pLoaderAllocator->IsCollectible())
+    if (pMD->IsLCGMethod())
     {
-        pItem->hLoaderAllocator = CreateShortWeakHandle(GetAppDomain()->GetHandleStore(), pLoaderAllocator->GetExposedObject());
+        OBJECTREF resolver = pMD->AsDynamicMethodDesc()->GetLCGMethodResolver()->GetManagedResolver();
+        _ASSERTE(resolver != NULL); // the caller runs the method
+        pItem->hOwner = CreateShortWeakHandle(GetAppDomain()->GetHandleStore(), resolver);
+    }
+    else if (pLoaderAllocator->IsCollectible())
+    {
+        pItem->hOwner = CreateShortWeakHandle(GetAppDomain()->GetHandleStore(), pLoaderAllocator->GetExposedObject());
     }
 
     GCX_PREEMP();
@@ -349,19 +355,19 @@ void InterpreterTieringManager::ProcessWorkItem(WorkItem* pItem)
 {
     STANDARD_VM_CONTRACT;
 
-    if (pItem->hLoaderAllocator == NULL)
+    if (pItem->hOwner == NULL)
     {
         Optimize(pItem->pMD);
         return;
     }
 
-    // The MethodDesc is valid while the managed object of its LoaderAllocator is alive
+    // The MethodDesc is valid while this object is alive
     GCX_COOP();
-    OBJECTREF loaderAllocator = ObjectFromHandle(pItem->hLoaderAllocator);
-    DestroyShortWeakHandle(pItem->hLoaderAllocator);
-    if (loaderAllocator != NULL)
+    OBJECTREF owner = ObjectFromHandle(pItem->hOwner);
+    DestroyShortWeakHandle(pItem->hOwner);
+    if (owner != NULL)
     {
-        GCPROTECT_BEGIN(loaderAllocator);
+        GCPROTECT_BEGIN(owner);
         {
             GCX_PREEMP();
             Optimize(pItem->pMD);
