@@ -940,6 +940,8 @@ RELEASE_CONFIG_METHODSET(Interpreter, "Interpreter")
 // The interpreter's own compiler reads these as well
 RELEASE_CONFIG_INTEGER(InterpMode, "InterpMode", 0)
 RELEASE_CONFIG_INTEGER(InterpTieringThreshold, "InterpTieringThreshold", 1000)
+// Methods that collect a profile with DOTNET_InterpPGO=1. If empty, all of them do.
+RELEASE_CONFIG_METHODSET(InterpPGOMethods, "InterpPGOMethods")
 // Use the instructions in interpcombinations.def
 CONFIG_INTEGER(JitInterpCombine, "JitInterpCombine", 1)
 // Methods whose optimized version is treated as not supported

@@ -2642,6 +2642,14 @@ PhaseStatus Compiler::fgPrepareToInstrumentMethod()
     opts.compPgoMinimal =
         prejit ? (JitConfig.JitMinimalPrejitProfiling() > 0) : (JitConfig.JitMinimalJitProfiling() > 0);
 
+#ifdef TARGET_INTERP
+    // These profiles are only for tools, see DOTNET_InterpPGO. They need the exact number of calls of every method.
+    opts.compPgoInterlocked  = true;
+    opts.compPgoScalable     = false;
+    opts.compPgoCounterSlots = 1;
+    opts.compPgoMinimal      = false;
+#endif
+
     // Choose instrumentation technology.
     //
     // We enable edge profiling by default, except when:

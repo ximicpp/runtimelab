@@ -13,6 +13,20 @@ public static class StrictInterpreterTarget
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int Supported() => 42;
 
+    public interface IAdder<T>
+    {
+        int Add(T left);
+    }
+
+    public class Adder<T> : IAdder<T>
+    {
+        public int Add(T left) => 42;
+    }
+
+    // Shared generic code looks up the target of this call at run time, like the target of a generic virtual method.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int SharedInterfaceCall<T>(IAdder<T> adder, T value) => adder.Add(value);
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int Loop(int count)
     {
@@ -34,7 +48,12 @@ public class StrictInterpreter
 
     private static int RunChild(string scenario)
     {
-        if (scenario == "supported" || scenario == "excluded")
+        if (scenario == "profile" && StrictInterpreterTarget.SharedInterfaceCall(new StrictInterpreterTarget.Adder<string>(), "") != 42)
+        {
+            return 103;
+        }
+
+        if (scenario == "supported" || scenario == "excluded" || scenario == "profile")
         {
             Console.WriteLine($"result {StrictInterpreterTarget.Supported()}");
             return 100;
@@ -110,6 +129,14 @@ public class StrictInterpreter
             start.Environment.Remove("DOTNET_JitStdOutFile");
             start.Environment.Remove("COMPlus_JitStdOutFile");
         }
+        string profile = null;
+        if (scenario == "profile")
+        {
+            profile = Path.GetTempFileName();
+            start.Environment["DOTNET_InterpPGO"] = "1";
+            start.Environment["DOTNET_WritePGOData"] = "1";
+            start.Environment["DOTNET_PGODataPath"] = profile;
+        }
         if (scenario == "filtered")
         {
             start.Environment["DOTNET_JitExclude"] = "StrictInterpreterTarget:Supported";
@@ -132,13 +159,20 @@ public class StrictInterpreter
         Assert.DoesNotContain("Assert failure", output);
         Assert.DoesNotContain("Assertion failed", output);
         Assert.Contains(expected, output);
-        if (scenario == "supported" || scenario == "excluded" || scenario == "tier1" || scenario == "once")
+        if (scenario is "supported" or "excluded" or "tier1" or "once" or "profile")
         {
             Assert.Equal(100, process.ExitCode);
             Assert.DoesNotContain("Interpreter error", output);
             if (scenario == "excluded")
             {
                 CheckExcludedMethod(output);
+            }
+            else if (scenario == "profile")
+            {
+                // The method has a single block and runs once
+                string text = File.ReadAllText(profile);
+                File.Delete(profile);
+                Assert.Matches(@"MethodName: StrictInterpreterTarget\.Supported\s+Signature: int32 +\(\)\s+Schema InstrumentationKind \d+ ILOffset 0 Count 1 Other 0\s+1\s", text);
             }
             else if (scenario == "tier1" || scenario == "once")
             {
@@ -179,6 +213,7 @@ public class StrictInterpreter
 
         Check(root, "supported", "1", "result 42");
         Check(root, "excluded", "1", "result 42");
+        Check(root, "profile", "1", "result 42");
         if (TestLibrary.CoreClrConfigurationDetection.IsCheckedRuntime || TestLibrary.CoreClrConfigurationDetection.IsDebugRuntime)
         {
             // Failing to optimize a method is no error if it has bytecode or can be compiled with MinOpts

@@ -6827,6 +6827,14 @@ int Compiler::compCompileHelper(CORINFO_MODULE_HANDLE classPtr,
         compInlineContext = m_inlineStrategy->GetRootContext();
     }
 
+#ifdef TARGET_INTERP
+    if (!JitConfig.InterpPGOMethods().isEmpty() &&
+        !JitConfig.InterpPGOMethods().contains(info.compMethodHnd, info.compClassHnd, &methodInfo->args))
+    {
+        compileFlags->Clear(JitFlags::JIT_FLAG_PGO_INSTR);
+    }
+#endif
+
     // compInitOptions will set the correct verbose flag.
 
     compInitOptions(compileFlags);

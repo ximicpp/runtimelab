@@ -520,6 +520,10 @@ time is compiled again with MinOpts. `DOTNET_InterpReportFallbacks=1` reports bo
 When RyuJIT does the first compilation, it uses MinOpts for methods in assemblies listed in
 `DOTNET_InterpTieringExcludeAssemblies`, even when interpreter tiering is off. These methods are never inlined.
 
+`DOTNET_InterpPGO=1` collects a profile for tools such as `dotnet-pgo` with either compiler. RyuJIT adds edge counts and the
+classes and methods that virtual calls reach. The counts of a method stop when it gets optimized bytecode, so exact counts need
+`DOTNET_InterpTieredCompilation=0`.
+
 On a runtime with native JIT compilation, a method outside the interpreter selection may still use the native JIT.
 The optimizer explicitly reports this case to the VM. A runtime without native JIT compilation interprets all methods
 that need compilation. The interpreter settings only govern methods for which the runtime requests code.

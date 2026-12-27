@@ -13811,6 +13811,19 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         {
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_MIN_OPT);
         }
+#ifdef FEATURE_PGO
+        if (InterpreterTieringManager::IsOneCompiler() && !isForInterpreterTier1 && InterpreterPgoInstrumentationEnabled())
+        {
+            // Collect a profile for tools, like the original compiler. Without inlining, it contains every method.
+            CORJIT_FLAGS* pFlags = interpreterJitInfo.getJitFlagsInternal();
+            pFlags->Set(CORJIT_FLAGS::CORJIT_FLAG_PGO_INSTR);
+            if (!isForInterpreterTier0)
+            {
+                pFlags->Clear(CORJIT_FLAGS::CORJIT_FLAG_TIER1);
+                pFlags->Set(CORJIT_FLAGS::CORJIT_FLAG_MIN_OPT);
+            }
+        }
+#endif // FEATURE_PGO
         if (InterpreterLookahead::IsEnabled() && !isForInterpreterTier1 && !isMulticastStub)
         {
             InterpreterLookahead::CalleeList callees;

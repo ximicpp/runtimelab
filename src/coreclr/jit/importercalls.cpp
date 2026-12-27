@@ -10948,9 +10948,16 @@ Compiler::GDVProbeType Compiler::compClassifyGDVProbeType(GenTreeCall* call)
                                        : (createTypeHistogram ? GDVProbeType::ClassProfile : GDVProbeType::None);
     }
 
+    bool isGenericVirtual = call->IsGenericVirtual(this);
+#ifdef TARGET_INTERP
+    // Shared generic code calls all virtual methods like this, but only generic methods have a method histogram. The
+    // importer asks before it sets the signature. It only needs to know whether there is any probe.
+    isGenericVirtual &= (call->callSig == nullptr) || (call->callSig->sigInst.methInstCount != 0);
+#endif
+
     bool createMethodHistogram =
         createDelegateHistogram || ((JitConfig.JitVTableProfiling() > 0) && call->IsVirtualVtable()) ||
-        ((JitConfig.JitGenericVirtualProfiling() > 0) && createTypeHistogram && call->IsGenericVirtual(this));
+        ((JitConfig.JitGenericVirtualProfiling() > 0) && createTypeHistogram && isGenericVirtual);
 
     if (createTypeHistogram && createMethodHistogram)
     {
