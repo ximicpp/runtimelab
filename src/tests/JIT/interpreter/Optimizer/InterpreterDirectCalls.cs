@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -286,6 +287,12 @@ public unsafe class InterpreterDirectCalls
     private sealed class Derived : CompiledBase
     {
         public override int Virtual(int x) => base.Virtual(x) * 2; // a direct call of a virtual method
+        protected override int OnCall(int x) => x * 2;
+    }
+
+    private sealed class DerivedGeneric : CompiledMiddle
+    {
+        protected override int OnCall(int x) => x * 2;
     }
 
     [Fact]
@@ -313,6 +320,111 @@ public unsafe class InterpreterDirectCalls
         Assert.Same(last, counter.Last);
 
         Assert.Equal(nameof(CheckMethods), Compiled.CallerName());
+    }
+
+    // Methods with machine code are only inlined if they are small and have no loop, because the inlined copy is interpreted.
+    // The tests for this need the settings of the project: with InterpMode, the callee can be interpreted, too. If the
+    // caller is optimized on its first call, the optimizer doesn't know about the machine code yet.
+    private static bool KnowsMachineCode =>
+        IsInterpreted() &&
+        string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_InterpMode")) &&
+        Environment.GetEnvironmentVariable("DOTNET_InterpTieringThreshold") is not ("1" or "20");
+
+    [Fact]
+    public static void LargeCallees()
+    {
+        if (KnowsMachineCode)
+        {
+            Repeat(i => Assert.Equal("Large", CallLarge(i)));
+        }
+    }
+
+    [Fact]
+    public static void CalleesWithLoops()
+    {
+        if (KnowsMachineCode)
+        {
+            Repeat(i => Assert.Equal("Loop", CallLoop(i)));
+        }
+    }
+
+    // There is no limit for the size of methods that call bytecode
+    [Fact]
+    public static void CalleesThatCallBack()
+    {
+        var derived = new Derived();
+        var generic = new DerivedGeneric();
+        Repeat(i =>
+        {
+            CallCallsOverride(derived, i);
+            Assert.Equal(i * 2, derived.Field);
+            CallCallsOverrideGeneric(generic, i);
+            Assert.Equal(i * 2, generic.Field);
+            CallCallsInherited(generic, i + 1);
+            Assert.Equal((i + 1) * 2, generic.Field);
+            CallCallsDelegate(x => derived.Field = x, i);
+            Assert.Equal(i, derived.Field);
+        });
+        if (KnowsMachineCode && Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") == "2")
+        {
+            Assert.Equal(nameof(CallCallsOverride), CallCallsOverride(derived, 1));
+            Assert.Equal(nameof(CallCallsOverrideGeneric), CallCallsOverrideGeneric(generic, 1));
+            Assert.Equal(nameof(CallCallsInherited), CallCallsInherited(generic, 1));
+            Assert.Equal(nameof(CallCallsDelegate), CallCallsDelegate(x => x, 1));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallCallsOverride(Derived derived, int i) => derived.CallsOverride(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallCallsOverrideGeneric(DerivedGeneric derived, int i) => derived.CallsOverride(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallCallsInherited(DerivedGeneric derived, int i) => derived.CallsInherited(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallCallsDelegate(Func<int, int> onCall, int i) => Compiled.CallsDelegate(onCall, i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallLarge(int i) => Compiled.Large(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallLoop(int i) => Compiled.Loop(i & 3);
+
+    // The limit for the size is just large enough for this method, which does little more than call another one
+    [Fact]
+    public static void DictionaryLookup()
+    {
+        var comparer = new CallersComparer();
+        var dictionary = new Dictionary<string, object>(comparer) { ["key"] = comparer };
+        Repeat(i => Assert.True(LookUp(dictionary, "key")));
+        if (KnowsMachineCode && Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") == "2")
+        {
+            comparer.Callers = "";
+            LookUp(dictionary, "key");
+            Assert.Contains(nameof(LookUp), comparer.Callers);
+            Assert.DoesNotContain("TryGetValue", comparer.Callers);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool LookUp(Dictionary<string, object> dictionary, string key) => dictionary.TryGetValue(key, out _);
+
+    private sealed class CallersComparer : IEqualityComparer<string>
+    {
+        public string Callers;
+
+        public bool Equals(string x, string y) => x == y;
+
+        public int GetHashCode(string key)
+        {
+            if (Callers != null)
+            {
+                Callers = new StackTrace().ToString();
+            }
+            return key.Length;
+        }
     }
 
     [Fact]

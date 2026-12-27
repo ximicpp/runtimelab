@@ -2818,6 +2818,107 @@ bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
 }
 
 //------------------------------------------------------------------------
+// impIsCompiledCalleeTooLarge: Check if a call of a method that has machine code is faster than interpreting the method
+// as a part of the caller.
+//
+// Arguments:
+//   method   - the callee, it has machine code
+//   methAttr - its attributes
+//   methInfo - its method info
+//
+// Notes:
+//   The call takes about as long as three simple statements. With a call stub it takes twice as long. The limit is a
+//   bit higher, because many small methods consist of a call, such as Dictionary<K, V>.TryGetValue.
+//
+//   fgFindJumpTargets makes an exception for methods that can call bytecode, see impMayCallBytecode. It also rejects
+//   methods with loops.
+//
+//   Instance methods of structs have no limit. If they are inlined, the struct no longer needs an address, and its
+//   fields can be independent locals. An example is List<T>.Enumerator.
+//
+bool Compiler::impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method,
+                                           unsigned              methAttr,
+                                           CORINFO_METHOD_INFO*  methInfo)
+{
+    if (methInfo->ILCodeSize <= (unsigned)JitConfig.JitInterpInlineCompiledMax())
+    {
+        return false;
+    }
+    if (((methAttr & CORINFO_FLG_STATIC) == 0) &&
+        ((info.compCompHnd->getClassAttribs(info.compCompHnd->getMethodClass(method)) & CORINFO_FLG_VALUECLASS) != 0))
+    {
+        return false;
+    }
+    if (methInfo->ILCodeSize > (unsigned)JitConfig.JitInterpInlineCompiledMaxStub())
+    {
+        return true;
+    }
+
+    // Does the call need a stub? See InterpCodeGen::TryEmitDirectCall.
+    CORINFO_SIG_INFO* sig  = &methInfo->args;
+    auto              fits = [](CorInfoType type) {
+        return !varTypeIsStruct(JITtype2varType(type)) && !varTypeIsFloating(JITtype2varType(type));
+    };
+    if (INDEBUG((JitConfig.JitInterpDirectCalls() == 0) ||) !fits(sig->retType) ||
+        ((sig->totalILArgs() + (sig->hasTypeArg() ? 1 : 0)) > InterpCodeGen::MaxHelperArgs))
+    {
+        return false;
+    }
+    CORINFO_ARG_LIST_HANDLE arg = sig->args;
+    for (unsigned i = 0; i < sig->numArgs; i++, arg = info.compCompHnd->getArgNext(arg))
+    {
+        CORINFO_CLASS_HANDLE argClass;
+        if (!fits(strip(info.compCompHnd->getArgType(sig, arg, &argClass))))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+//------------------------------------------------------------------------
+// impMayCallBytecode: Check if a virtual call in a method that has machine code is likely to call bytecode.
+//
+// Arguments:
+//   resolvedToken - the target of the callvirt instruction
+//
+// Return Value:
+//   true for calls of delegates, which often come from the caller, and for virtual methods that the class of the method
+//   declares or inherits. A base class with machine code calls the overrides of interpreted classes like this. The
+//   methods of Object don't count, because most of their overrides have machine code.
+//
+// Notes:
+//   A call from machine code into bytecode takes several times as long as a call between interpreted methods, and the
+//   optimizer can't inline its target.
+//
+bool Compiler::impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken)
+{
+    const unsigned attribs = info.compCompHnd->getMethodAttribs(resolvedToken->hMethod);
+    if ((attribs & CORINFO_FLG_DELEGATE_INVOKE) != 0)
+    {
+        return true;
+    }
+    if ((attribs & (CORINFO_FLG_VIRTUAL | CORINFO_FLG_FINAL)) != CORINFO_FLG_VIRTUAL)
+    {
+        return false;
+    }
+
+    // In shared generic code, compClassHnd is the shared class. The token has the class of the caller, for example
+    // Base<string>, but its method belongs to the shared class.
+    CORINFO_CLASS_HANDLE declaringClass = info.compCompHnd->getMethodClass(resolvedToken->hMethod);
+    if (declaringClass == impGetObjectClass())
+    {
+        return false;
+    }
+    CORINFO_CLASS_HANDLE cls = info.compClassHnd;
+    while ((cls != NO_CLASS_HANDLE) && (cls != resolvedToken->hClass) && (cls != declaringClass))
+    {
+        cls = info.compCompHnd->getParentType(cls);
+    }
+    return cls != NO_CLASS_HANDLE;
+}
+
+//------------------------------------------------------------------------
 // IsMarshaledPInvoke: Whether a P/Invoke method is called through its IL stub. Otherwise, INTOP_CALL_PINVOKE calls
 // the native function directly.
 //

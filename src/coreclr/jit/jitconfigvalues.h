@@ -945,6 +945,10 @@ RELEASE_CONFIG_INTEGER(JitInterpLastResult, "JitInterpLastResult", 1)
 CONFIG_INTEGER(JitInterpOsrPoison, "JitInterpOsrPoison", 0)
 // Call methods that have machine code without a call stub, if their arguments fit
 CONFIG_INTEGER(JitInterpDirectCalls, "JitInterpDirectCalls", 1)
+// Inline a method that has machine code only up to this size (bytes of IL) and without loops, -1: no limit. The second
+// limit is for methods whose calls need a call stub.
+RELEASE_CONFIG_INTEGER(JitInterpInlineCompiledMax, "JitInterpInlineCompiledMax", 40)
+RELEASE_CONFIG_INTEGER(JitInterpInlineCompiledMaxStub, "JitInterpInlineCompiledMaxStub", 64)
 #endif // defined(TARGET_INTERP)
 
 // Allow to enregister locals with struct type.

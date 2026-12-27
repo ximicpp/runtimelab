@@ -274,6 +274,15 @@ to the optimizer with `CORINFO_FLG_COMPILED` (`MethodDesc::IsExpectedToRunMachin
 has called the method before. Otherwise it looks for the method in the ReadyToRun images. Such code can still be rejected later,
 for example because the processor lacks an instruction set. Then the callee is interpreted and only not inlined as often.
 
+A callee with machine code is only inlined up to 40 bytes of IL (`Compiler::impIsCompiledCalleeTooLarge`). A [direct call](#calls)
+takes about as long as three simple statements, whether the code was used recently or not. Calls that need a call stub are slower,
+so the limit is 64 bytes for them. Instance methods of structs don't have this limit: if they are inlined, the fields of the
+struct can be independent locals. Without this exception, loops over a `List<T>` took 20 % longer. A callee that calls a delegate
+or a virtual method of its own class or base classes doesn't have it either (`Compiler::impMayCallBytecode`): the target is often
+in the interpreted code, for example the override of a precompiled base class, and a call from machine code into bytecode takes
+about 20 ns. A callee with a loop is never inlined, because the call is faster even if the loop runs only once. None of this applies to
+methods with `AggressiveInlining`.
+
 A callee with machine code is not inlined if it calls one of the [hardware-dependent members](#hardware-dependent-members). The
 machine code contains the instructions of the hardware, but the inlined copy would call each of these members. Rotating a vector by
 a quaternion took more than ten times as long with inlining.
