@@ -208,11 +208,19 @@ struct InstructionOperands
 #define INDIRECT_ADDRESS o.address
 #include "interpinstructionbodies.inl"
 
+// For x64, clang packs the members of a small struct into one register since version 23. Then the handler functions test bits of it,
+// although the members are constants there. The alignment prevents that.
+#if USE_HANDLER_FUNCTIONS && defined(TARGET_AMD64)
+#define IN_OWN_REGISTER alignas(8)
+#else
+#define IN_OWN_REGISTER
+#endif
+
 struct InstructionEnd
 {
     int32_t next; // the position of the next instruction, or of the one that throws
-    bool taken;   // a branch whose last operand is the distance to the next instruction
-    RuntimeExceptionKind exception;
+    IN_OWN_REGISTER bool taken; // a branch whose last operand is the distance to the next instruction
+    IN_OWN_REGISTER RuntimeExceptionKind exception;
 };
 
 // Runs the last or only instruction, except for the change of ip and of the frame

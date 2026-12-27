@@ -79,7 +79,8 @@ The optimizer is not loaded, no counters are emitted and no thread is created. S
   structs are called without the unboxing stub.
 - The interpreter's own compiler is faster.
 - On 64-bit platforms, the interpreter stack of a thread can grow to 8 MB, see [Frame](#frame).
-- Each instruction has its own function on arm64 if the C++ compiler supports it, see [Execution](#execution).
+- Each instruction has its own function on arm64 and linux-x64 if the C++ compiler supports it (on linux-x64, clang 22 or newer), see
+  [Execution](#execution).
 
 On osx-arm64, these changes make most interpreted code faster. The main loop of an application took 2 to 14 % less time, with up to
 4 MB more memory. Of the 17 micro benchmarks in `src/tests/JIT/interpreter/Benchmarks`, 15 took less time than before and two took
@@ -89,6 +90,10 @@ The effect depends on the form of the loop. On windows-x64, where MSVC compiles 
 1 % more time than before with MSVC 19.44 and 9 % less with MSVC 19.52 (geometric means, on virtual machines with an EPYC 9V74 and
 an EPYC 9V45). On linux-x64, where clang 18 compiles a loop with computed goto, they took 6 % less time, and `FixedPoint` took 2 %
 more (on a virtual machine with a Xeon).
+
+With clang 22 or newer, linux-x64 uses functions instead of that loop. They take less time, also when the optimizer is off: about 6 %
+less than the loop in the 17 micro benchmarks and in 25 small programs (clang 23, on a virtual machine with a Xeon). With optimized
+bytecode, it is about 23 % and 22 % less, mostly because of the pairs of instructions.
 
 ## Two-step compilation
 
@@ -335,24 +340,31 @@ of its method. Values are not contained there, because the instructions with loc
 - Locations of variables are not reported.
 - Crash reports tell for each interpreted method whether the initial or the optimized bytecode ran.
 - Profilers and event listeners get the compilation events for every version of a method, as with the JIT.
+- Where each instruction has its own function, most of these functions save no frame pointer. Tools that follow the frame pointers
+  don't see `InterpExecMethod` then, but the rest of the stack is right.
 
 ## Execution
 
 ### One function per instruction
 
 A compiler sees the execution loop as one function with hundreds of cases. It has to keep `ip`, the stack and the frame in the same
-registers in all of them, and saves registers that only a few cases need. On arm64, if the C++ compiler supports the attributes
-`preserve_none` and `musttail`, each instruction is a function instead, and ends with a jump to the function of the next one. The
-state of the interpreter is in the argument registers. The next 16 bytes of bytecode are in registers too, so most operands need no
-load. A function that makes a rare call, for example to throw an exception, jumps to another function for it and needs no frame of
-its own.
+registers in all of them, and saves registers that only a few cases need. On arm64 and linux-x64, if the C++ compiler supports the
+attributes `preserve_none` and `musttail`, each instruction is a function instead, and ends with a jump to the function of the next
+one. The state of the interpreter is in the argument registers. On arm64, the next 16 bytes of bytecode are in registers too, so
+most operands need no load. On x64, where instructions can use operands in memory, it is only the opcode. A function that makes a
+rare call, for example to throw an exception, jumps to another function for it and needs no frame of its own.
+
+On x64, the time also depends on the positions of the functions in memory: the same machine code took up to twice as long in some
+small loops when only the order of the functions was different. So each function starts at a multiple of 64 bytes, and with the load
+of its first operand, see `READ_FIRST_OPERAND`.
 
 The opcodes in published bytecode contain the distance of the function from the first one, so that a dispatch does not read a
 table: `InterpEncodeOpcodes` adds it, and `InterpGetOpcode` removes it.
 
 The source of the instructions is the same for both forms. Macros such as `INTOP_CASE` and `INTOP_NEXT` make it a case of the loop
 or a function, see `interpexechandlers.h`. All other platforms use the loop, and so do Debug builds: without optimizations, the
-functions are too large for the distances in the opcodes.
+functions are too large for the distances in the opcodes. The same is true with the undefined behavior sanitizer. On x64, builds with
+the address sanitizer use the loop too, because the functions don't compile there.
 
 ### Two instructions with one dispatch
 
