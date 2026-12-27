@@ -28,20 +28,20 @@ public class InterpreterLookahead
     private static bool HasInterpreter => !RuntimeFeature.IsDynamicCodeCompiled ||
         Directory.GetFiles(Path.GetDirectoryName(typeof(object).Assembly.Location), "*clrinterpreter*").Length != 0;
 
-    // Gives the background threads time to compile what they can
-    private static void WaitForOtherThreads(long count = 1)
+    // Gives the background threads time to compile what they can: until they have been idle for as long as the compilation of
+    // 100 methods takes. That can be seconds on a slow or busy machine.
+    private static void WaitForOtherThreads()
     {
-        long expected = CompiledByOtherThreads + count;
-        for (int i = 0; i < 200 && CompiledByOtherThreads < expected; i++)
+        if (!HasInterpreter)
         {
-            Thread.Sleep(10);
+            return;
         }
-        // If the framework is interpreted too, these threads also compile its methods. Wait until nothing is left.
+        double pause = 100 * JitInfo.GetCompilationTime().TotalMilliseconds / JitInfo.GetCompiledMethodCount();
         long last;
         do
         {
             last = CompiledByOtherThreads;
-            Thread.Sleep(50);
+            Thread.Sleep((int)Math.Clamp(pause, 500, 10_000));
         }
         while (CompiledByOtherThreads != last);
     }
@@ -91,7 +91,7 @@ public class InterpreterLookahead
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallMethods(out int result)
     {
-        WaitForOtherThreads(count: 10);
+        WaitForOtherThreads();
         long before = JitInfo.GetCompiledMethodCount(currentThread: true);
         result = First0(1) + First1(1) + First2(1) + First3(1);
         return JitInfo.GetCompiledMethodCount(currentThread: true) - before;
@@ -126,7 +126,7 @@ public class InterpreterLookahead
     public static void CalleesOfMethodsWithExtendedILAreCompiledInAdvance()
     {
         Assert.Equal(0, SynchronizedMethod(false) + AsyncMethod(false).Result);
-        WaitForOtherThreads(count: 2);
+        WaitForOtherThreads();
         long before = JitInfo.GetCompiledMethodCount(currentThread: true);
         int result = SynchronizedMethod(true) + AsyncMethod(true).Result;
         long compiled = JitInfo.GetCompiledMethodCount(currentThread: true) - before;
