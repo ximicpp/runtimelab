@@ -53,6 +53,7 @@ executable.
 | `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
 | `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
 | `DOTNET_InterpOptimizerName` | `clrjit_universal_interp_<arch>` | File name of the optimizer. It is loaded from the directory of the runtime. |
+| `DOTNET_InterpReportFallbacks` | 0 | 1: print each method that the optimizer does not compile. 2: also stop the process, see [Fallback](#fallback). |
 
 As for all `DOTNET_` settings, numbers are hexadecimal.
 
@@ -428,6 +429,9 @@ The optimizer finds out whether it supports a method before it allocates memory 
 - LIR nodes without an implementation.
 
 The caller then uses the interpreter's compiler. This keeps the optimizer simple: a gap costs performance, not correctness.
+
+With `DOTNET_InterpReportFallbacks=1`, the runtime prints each method that keeps the bytecode of the interpreter's compiler, and the
+reason. This includes the methods that it never gives to the optimizer, such as IL stubs. With 2, it also stops the process.
 
 The JIT does not optimize methods over certain limits, for example 60,000 bytes of IL or 2,000 blocks. Here, methods up to five times
 as large are optimized without the phases that need SSA and the ones for loops, whose time and memory grow faster than the method

@@ -47,7 +47,24 @@ public:
     }
 
     // Whether the first compilation of the code version should count calls and loop iterations
-    static bool IsEligible(NativeCodeVersion codeVersion);
+    static bool IsEligible(NativeCodeVersion codeVersion)
+    {
+        WRAPPER_NO_CONTRACT;
+        return (s_mode != Mode::Disabled) && (GetIneligibleReason(codeVersion) == NULL);
+    }
+
+    // Why the method keeps the bytecode of the interpreter's own compiler, or NULL if it can be optimized
+    static const char* GetIneligibleReason(NativeCodeVersion codeVersion);
+
+    // Prints a method that the optimizing compiler does not compile (DOTNET_InterpReportFallbacks)
+    static void ReportFallback(MethodDesc* pMD, const char* reason)
+    {
+        WRAPPER_NO_CONTRACT;
+        if ((s_reportFallbacks != 0) && (s_mode != Mode::Disabled))
+        {
+            ReportFallbackWorker(pMD, reason);
+        }
+    }
 
     // Called by the bytecode of a method when its count is reached. Returns true if the method has new bytecode already.
     static bool OnMethodHot(InterpMethod* pMethod);
@@ -67,8 +84,10 @@ private:
     static WorkItem* TakeWork();
     static void ProcessWorkItem(WorkItem* pItem);
     static void Optimize(MethodDesc* pMD);
+    static void ReportFallbackWorker(MethodDesc* pMD, const char* reason);
 
     static Mode s_mode;
+    static DWORD s_reportFallbacks;
     static AssemblyNamesList* s_pExcludedAssemblies; // NULL if there are none
     static CrstStatic s_lock; // protects the fields below
     static CLREventStatic s_workAvailableEvent;

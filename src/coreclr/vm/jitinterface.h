@@ -630,7 +630,7 @@ public:
         ICorDebugInfo::AsyncContinuationVarInfo* vars,
         uint32_t                              numVars) CORINFO_OVERRIDE_FINAL;
 
-    void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
+    void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE;
 
     CORINFO_VIRTUAL void WriteCode(EECodeGenManager * jitMgr) CORINFO_PURE;
 
@@ -1037,6 +1037,8 @@ public:
     CORINFO_VIRTUAL unsigned getClassSize(CORINFO_CLASS_HANDLE clsHnd) CORINFO_OVERRIDE_FINAL;
 
     CORINFO_VIRTUAL void getFieldInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CORINFO_METHOD_HANDLE callerHandle, CORINFO_ACCESS_FLAGS flags, CORINFO_FIELD_INFO* pResult) CORINFO_OVERRIDE_FINAL;
+
+    void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
 
 #ifndef DACCESS_COMPILE
     // The methods that the compiled method calls are added to this list if there is one

@@ -13711,7 +13711,7 @@ GenTree* Compiler::impUnsupportedNamedIntrinsic(unsigned              helper,
 
 #ifdef TARGET_INTERP
     // Leave the method to the simple interpreter compiler, which has its own list of intrinsics.
-    fatal(CORJIT_SKIPPED);
+    interpSkipMethod(this, "unsupported intrinsic");
 #endif // TARGET_INTERP
 
     if ((helper == CORINFO_HELP_THROW_TYPE_NOT_SUPPORTED) && IsAot())

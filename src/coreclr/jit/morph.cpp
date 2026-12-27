@@ -4825,7 +4825,7 @@ GenTree* Compiler::fgMorphPotentialTailCall(GenTreeCall* call)
 #ifdef TARGET_INTERP
         // The helpers find the caller by the address of its return address, which an interpreted method doesn't have.
         // Leave the method to the simple interpreter compiler, which has instructions for tail calls.
-        fatal(CORJIT_SKIPPED);
+        interpSkipMethod(this, "tail call with a helper");
 #endif // TARGET_INTERP
 
         // On x86 we have a faster mechanism than the general one which we use

@@ -11553,6 +11553,18 @@ void CInterpreterJitInfo::getFieldInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, C
     }
 }
 
+void CInterpreterJitInfo::reportMetadata(const char* key, const void* value, size_t length)
+{
+    STANDARD_VM_CONTRACT;
+
+    if (strcmp(key, "InterpSkipReason") == 0)
+    {
+        JIT_TO_EE_TRANSITION();
+        InterpreterTieringManager::ReportFallback(m_pMethodBeingCompiled, static_cast<const char*>(value));
+        EE_TO_JIT_TRANSITION();
+    }
+}
+
 LPVOID CInterpreterJitInfo::GetCookieForInterpreterCalliSig(CORINFO_SIG_INFO* szMetaSig)
 {
     InterpreterCalliCookie result = NULL;
@@ -13246,6 +13258,10 @@ static CorJitResult invokeCompileMethod(EECodeGenManager *jitMgr,
 
         if (FAILED(ret))
         {
+            if (ret != CORJIT_SKIPPED) // see CInterpreterJitInfo::reportMetadata
+            {
+                InterpreterTieringManager::ReportFallback(nativeCodeVersion.GetMethodDesc(), (ret == CORJIT_BADCODE) ? "invalid IL" : "error in the JIT");
+            }
             comp->ResetForJitRetry();
             ret = CORJIT_SKIPPED;
         }
@@ -13762,6 +13778,10 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         if (isMulticastStub && (InterpreterTieringManager::GetMode() != InterpreterTieringManager::Mode::Disabled))
         {
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER1);
+        }
+        else if (!isForInterpreterTier0 && !isForInterpreterTier1)
+        {
+            InterpreterTieringManager::ReportFallback(ftn, InterpreterTieringManager::GetIneligibleReason(nativeCodeVersion));
         }
         if (InterpreterLookahead::IsEnabled() && !isForInterpreterTier1 && !isMulticastStub)
         {
