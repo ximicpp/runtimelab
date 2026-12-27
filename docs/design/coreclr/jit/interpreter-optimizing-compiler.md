@@ -402,6 +402,18 @@ RyuJIT folds field offsets into addresses, so an access through a null reference
 load and store opcodes treat every address in the null area as a null reference. The limit is 64 KB (1 KB on wasm), as for access
 violations in compiled code. RyuJIT emits explicit null checks for larger offsets.
 
+### Integers from bytes
+
+Code that decodes messages reads integers in the byte order of the network, with `BinaryPrimitives` or with shifts of single
+bytes. `GT_BSWAP` and `GT_BSWAP16` have opcodes. A phase of this target, `optCombineByteLoads` in `byteloads.cpp`, replaces a tree
+such as `(b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]` by one load of 2, 4 or 8 bytes and a swap if it is needed.
+
+- The range checks of the first and the last byte stay and run before the load, so the exceptions are the same.
+- The bytes have to be neighbors even if the computation of an index overflows. The compiler knows this for elements of arrays, for
+  indices that are checked in the same tree, and for constant offsets of an address.
+- Volatile loads are not combined, and nothing that other code can see may happen between the loads.
+- All loads have to be in one expression. A reader that moves its position after each byte is not improved.
+
 ### Hardware-dependent members
 
 A result must not change when a method is optimized. Tier 0 calls members such as `Vector128.IsHardwareAccelerated`,

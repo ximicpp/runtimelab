@@ -4890,6 +4890,15 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
                 DoPhase(this, PHASE_OPTIMIZE_INDUCTION_VARIABLES, &Compiler::optInductionVariables);
             }
 
+#ifdef TARGET_INTERP
+            if (doValueNum)
+            {
+                // Replace neighboring byte loads by one load, while the value numbers are valid
+                //
+                DoPhase(this, PHASE_COMBINE_BYTE_LOADS, &Compiler::optCombineByteLoads);
+            }
+#endif // TARGET_INTERP
+
             fgInvalidateDfsTree();
 
             if (doVNBasedDeadStoreRemoval)

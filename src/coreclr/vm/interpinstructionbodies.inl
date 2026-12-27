@@ -60,6 +60,7 @@ INSTRUCTION_VALUE(LDLOCA, void*, LOCAL_SLOT(2))
     INSTRUCTION_VALUE(J_LZCNT_ ## suffix, int32_t, LeadingZeroCount(VAR(2, utype))) \
     INSTRUCTION_VALUE(J_TZCNT_ ## suffix, int32_t, TrailingZeroCount(VAR(2, utype))) \
     INSTRUCTION_VALUE(J_POPCNT_ ## suffix, int32_t, PopCount(VAR(2, utype))) \
+    INSTRUCTION_VALUE(J_BSWAP_ ## suffix, utype, ByteSwap(VAR(2, utype))) \
     INSTRUCTION_VALUE(J_MULADD_ ## suffix, utype, VAR(2, utype) * VAR(3, utype) + VAR(4, utype)) \
     INSTRUCTION_VALUE(CEQ_ ## suffix, int32_t, VAR(2, type) == VAR(3, type)) \
     INSTRUCTION_VALUE(CGT_ ## suffix, int32_t, VAR(2, type) > VAR(3, type)) \
@@ -69,6 +70,7 @@ INSTRUCTION_VALUE(LDLOCA, void*, LOCAL_SLOT(2))
 INSTRUCTION_INTEGER_OPS(I4, int32_t, uint32_t, 32)
 INSTRUCTION_INTEGER_OPS(I8, int64_t, uint64_t, 64)
 #undef INSTRUCTION_INTEGER_OPS
+INSTRUCTION_VALUE(J_BSWAP_U2, int32_t, ByteSwap(VAR(2, uint16_t)))
 
 // The product is rounded before the addition, so this is not a fused multiply-add.
 // The comparisons with UN are true for a NaN, the others are false. MAX and MIN are the IEEE maximum and minimum: they propagate NaN, and -0 is smaller than +0.

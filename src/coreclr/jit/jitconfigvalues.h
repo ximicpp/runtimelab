@@ -945,6 +945,8 @@ RELEASE_CONFIG_INTEGER(JitInterpLastResult, "JitInterpLastResult", 1)
 CONFIG_INTEGER(JitInterpOsrPoison, "JitInterpOsrPoison", 0)
 // Call methods that have machine code without a call stub, if their arguments fit
 CONFIG_INTEGER(JitInterpDirectCalls, "JitInterpDirectCalls", 1)
+// Use the instructions that swap bytes, also for integers that shifts and ORs put together from bytes
+CONFIG_INTEGER(JitInterpByteOrder, "JitInterpByteOrder", 1)
 // Inline a method that has machine code only up to this size (bytes of IL) and without loops, -1: no limit. The second
 // limit is for methods whose calls need a call stub.
 RELEASE_CONFIG_INTEGER(JitInterpInlineCompiledMax, "JitInterpInlineCompiledMax", 40)

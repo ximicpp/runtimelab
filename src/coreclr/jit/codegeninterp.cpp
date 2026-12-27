@@ -3572,6 +3572,14 @@ void InterpCodeGen::EmitValue(GenTree* node, int32_t dst)
             Emit((genTypeSize(node) == 8) ? INTOP_NOT_I8 : INTOP_NOT_I4, dst, Use(node->gtGetOp1()));
             break;
 
+        case GT_BSWAP:
+            Emit((genTypeSize(node) == 8) ? INTOP_J_BSWAP_I8 : INTOP_J_BSWAP_I4, dst, Use(node->gtGetOp1()));
+            break;
+
+        case GT_BSWAP16:
+            Emit(INTOP_J_BSWAP_U2, dst, Use(node->gtGetOp1()));
+            break;
+
         case GT_EQ:
         case GT_NE:
         case GT_LT:

@@ -1377,6 +1377,10 @@ template <typename T> static FORCEINLINE int32_t PopCount(T value)
 }
 
 #ifdef _MSC_VER
+static FORCEINLINE uint16_t ByteSwap(uint16_t value) { return _byteswap_ushort(value); }
+static FORCEINLINE uint32_t ByteSwap(uint32_t value) { return _byteswap_ulong(value); }
+static FORCEINLINE uint64_t ByteSwap(uint64_t value) { return _byteswap_uint64(value); }
+
 static FORCEINLINE int32_t LeadingZeroCount(uint32_t value)
 {
     DWORD index;
@@ -1394,6 +1398,9 @@ template <typename T> static FORCEINLINE int32_t TrailingZeroCount(T value)
     return PopCount((T)(~value & (value - 1)));
 }
 #else
+static FORCEINLINE uint16_t ByteSwap(uint16_t value) { return __builtin_bswap16(value); }
+static FORCEINLINE uint32_t ByteSwap(uint32_t value) { return __builtin_bswap32(value); }
+static FORCEINLINE uint64_t ByteSwap(uint64_t value) { return __builtin_bswap64(value); }
 static FORCEINLINE int32_t LeadingZeroCount(uint32_t value) { return (value != 0) ? __builtin_clz(value) : 32; }
 static FORCEINLINE int32_t LeadingZeroCount(uint64_t value) { return (value != 0) ? __builtin_clzll(value) : 64; }
 static FORCEINLINE int32_t TrailingZeroCount(uint32_t value) { return (value != 0) ? __builtin_ctz(value) : 32; }

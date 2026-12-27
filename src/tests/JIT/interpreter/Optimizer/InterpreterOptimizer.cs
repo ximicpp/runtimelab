@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -4910,6 +4911,166 @@ public unsafe class InterpreterOptimizer
                 GC.Collect();
             }
         }
+    }
+
+    private ref struct ByteReader
+    {
+        private readonly ReadOnlySpan<byte> _bytes;
+        private int _position;
+
+        public ByteReader(ReadOnlySpan<byte> bytes, int position)
+        {
+            _bytes = bytes;
+            _position = position;
+        }
+
+        public int ReadInt32()
+        {
+            int value = (_bytes[_position] << 24) | (_bytes[_position + 1] << 16) | (_bytes[_position + 2] << 8) |
+                _bytes[_position + 3];
+            _position += 4;
+            return value;
+        }
+
+        public int Position => _position;
+    }
+
+    private static int s_byteIndex;
+    private static byte[] s_bytes;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BigInt32(byte[] b, int p) => (b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint LittleUInt32(byte[] b, int p) =>
+        b[p] | ((uint)b[p + 1] << 8) | ((uint)b[p + 2] << 16) | ((uint)b[p + 3] << 24);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long BigInt64(byte[] b, int p)
+    {
+        uint high = ((uint)b[p] << 24) | ((uint)b[p + 1] << 16) | ((uint)b[p + 2] << 8) | b[p + 3];
+        uint low = ((uint)b[p + 4] << 24) | ((uint)b[p + 5] << 16) | ((uint)b[p + 6] << 8) | b[p + 7];
+        return (long)(((ulong)high << 32) | low);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BigUInt16(ReadOnlySpan<byte> b, int p) => (b[p] << 8) + b[p + 1];
+
+    // The sign of the 32-bit value is in the upper half of the result.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long BigSigned(byte[] b, int p) => (b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | (long)b[p + 3];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint BigConstantIndex(byte[] b) =>
+        BinaryPrimitives.ReadUInt32BigEndian(b) ^ (((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3]);
+
+    // These are not neighbors. The methods are separate, because loads that two expressions share are only done once.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WrongOrder(byte[] b, int p) => (b[p] << 24) | (b[p + 1] << 16) | (b[p + 3] << 8) | b[p + 2];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WrongArray(byte[] b, byte[] other, int p) =>
+        (b[p] << 24) | (b[p + 1] << 16) | (other[p + 2] << 8) | b[p + 3];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WrongIndex(byte[] b, int p, int q) => (b[p] << 24) | (b[p + 1] << 16) | (b[q + 2] << 8) | b[p + 3];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int StoreIndex(byte[] b, int p)
+    {
+        try
+        {
+            return (b[s_byteIndex = p] << 24) | (b[s_byteIndex = p + 1] << 16) | (b[s_byteIndex = p + 2] << 8) |
+                b[s_byteIndex = p + 3];
+        }
+        catch (IndexOutOfRangeException)
+        {
+            return s_byteIndex;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int StoreByte(int p) =>
+        (s_bytes[p] << 24) | (s_bytes[p + 1] << 16) | ((s_bytes[p + 3] = 7) << 8) | s_bytes[p + 3];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe int PointerInt32(byte* b, int p)
+    {
+        try
+        {
+            return (b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3];
+        }
+        catch (NullReferenceException)
+        {
+            return -1;
+        }
+    }
+
+    private static ulong ReadBytes(byte[] b, int p, int count, bool isBigEndian)
+    {
+        ulong value = 0;
+        for (int i = 0; i < count; i++)
+        {
+            value = (value << 8) | b[isBigEndian ? p + i : p + count - 1 - i];
+        }
+        return value;
+    }
+
+    [Fact]
+    public static unsafe void IntegersFromBytes()
+    {
+        byte[] b = new byte[20];
+        byte[] other = new byte[20];
+        for (int i = 0; i < b.Length; i++)
+        {
+            b[i] = (byte)(i * 37 + 129);
+            other[i] = (byte)(i * 11);
+        }
+        s_bytes = (byte[])b.Clone();
+
+        for (int i = 0; i < WarmUp; i++)
+        {
+            int p = i % (b.Length - 8);
+            int expected = (int)ReadBytes(b, p, 4, true);
+            Assert.Equal(expected, BigInt32(b, p));
+            Assert.Equal((uint)ReadBytes(b, p, 4, false), LittleUInt32(b, p));
+            Assert.Equal((long)ReadBytes(b, p, 8, true), BigInt64(b, p));
+            Assert.Equal((int)ReadBytes(b, p, 2, true), BigUInt16(b, p));
+            Assert.Equal((long)(expected & ~0xFF) | b[p + 3], BigSigned(b, p));
+            Assert.Equal(0u, BigConstantIndex(b));
+            Assert.Equal((expected & ~0xFFFF) | (b[p + 3] << 8) | b[p + 2], WrongOrder(b, p));
+            Assert.Equal((expected & ~0xFF00) | (other[p + 2] << 8), WrongArray(b, other, p));
+            Assert.Equal((expected & ~0xFF00) | (b[5] << 8), WrongIndex(b, p, 3));
+            Assert.Equal(expected, StoreIndex(b, p));
+            Assert.Equal((s_bytes[p] << 24) | (s_bytes[p + 1] << 16) | 0x707, StoreByte(p));
+            fixed (byte* pointer = b)
+            {
+                Assert.Equal(expected, PointerInt32(pointer, p));
+                Assert.Equal(expected, PointerInt32(pointer + b.Length, p - b.Length));
+            }
+            Assert.Equal(-1, PointerInt32(null, 5));
+
+            ByteReader reader = new ByteReader(b, p);
+            Assert.Equal(expected, reader.ReadInt32());
+            Assert.Equal((int)ReadBytes(b, p + 4, 4, true), reader.ReadInt32());
+            Assert.Equal(p + 8, reader.Position);
+        }
+
+        // Only a part of the bytes exists, or the index overflows.
+        foreach (int p in new[] { b.Length - 3, b.Length - 1, b.Length, -1, -3, int.MaxValue, int.MaxValue - 2, int.MinValue })
+        {
+            Assert.Throws<IndexOutOfRangeException>(() => BigInt32(b, p));
+            Assert.Throws<IndexOutOfRangeException>(() => LittleUInt32(b, p));
+            Assert.Throws<IndexOutOfRangeException>(() => BigInt64(b, p));
+            Assert.Throws<IndexOutOfRangeException>(() => new ByteReader(b, p).ReadInt32());
+            int first = p;
+            while ((uint)first < (uint)b.Length)
+            {
+                first++;
+            }
+            Assert.Equal(first, StoreIndex(b, p));
+        }
+        Assert.Throws<NullReferenceException>(() => BigInt32(null, 0));
     }
 
     [Fact]

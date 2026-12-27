@@ -12373,17 +12373,21 @@ NamedIntrinsic Compiler::lookupNamedIntrinsic(CORINFO_METHOD_HANDLE method)
         {
             namespaceName += 1;
 
-#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
+#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64) ||        \
+    defined(TARGET_INTERP)
             if (strcmp(namespaceName, "Buffers.Binary") == 0)
             {
                 if (strcmp(className, "BinaryPrimitives") == 0)
                 {
                     if (strcmp(methodName, "ReverseEndianness") == 0)
                     {
-                        RISCV64_ONLY(if (compOpportunisticallyDependsOn(InstructionSet_Zbb)))
-                        {
-                            result = NI_System_Buffers_Binary_BinaryPrimitives_ReverseEndianness;
-                        }
+#if defined(TARGET_INTERP) && defined(DEBUG)
+                        if (JitConfig.JitInterpByteOrder() != 0)
+#endif // TARGET_INTERP && DEBUG
+                            RISCV64_ONLY(if (compOpportunisticallyDependsOn(InstructionSet_Zbb)))
+                            {
+                                result = NI_System_Buffers_Binary_BinaryPrimitives_ReverseEndianness;
+                            }
                     }
                 }
             }
