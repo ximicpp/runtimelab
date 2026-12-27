@@ -155,9 +155,9 @@ The slots of the new version come after them.
 - No GC can happen between the switch and the last copy.
 
 A loop has no patchpoint if the IL stack is not empty at its start, or if it is in a catch, filter or finally handler, which runs in
-a frame of its own. Synchronized, async and vararg methods have none either. In a method that changes `this` or uses `unbox` with a
-nullable type, whose result is the address of a copy in the frame, patchpoints only count the iterations. Frames don't switch while
-a debugger is attached or a profiler is present. In these cases, the loop runs the first version until the method returns.
+a frame of its own. Synchronized and vararg methods have none either. In a method that changes `this` or uses `unbox` with a nullable
+type, whose result is the address of a copy in the frame, patchpoints only count the iterations. Frames don't switch while a debugger
+is attached or a profiler is present. In these cases, the loop runs the first version until the method returns.
 
 ## Publishing
 
@@ -261,12 +261,14 @@ to the optimizer with `CORINFO_FLG_COMPILED` (`MethodDesc::IsExpectedToRunMachin
 has called the method before. Otherwise it looks for the method in the ReadyToRun images. Such code can still be rejected later,
 for example because the processor lacks an instruction set. Then the callee is interpreted and only not inlined as often.
 
-A callee with machine code is only inlined up to 40 bytes of IL (`Compiler::impIsCompiledCalleeTooLarge`). A
-[direct call](#calls) takes about as long as three simple statements, whether the code was used recently or not. Calls that need a
-call stub are slower, so the limit is 64 bytes for them. Instance methods of structs don't have this limit: if they are inlined, the
-fields of the struct can be independent locals. Without this exception, loops over a `List<T>` took 20 % longer. A callee with a
-loop is never inlined, because the call is faster even if the loop runs only once. None of this applies to methods with
-`AggressiveInlining`.
+A callee with machine code is only inlined up to 40 bytes of IL (`Compiler::impIsCompiledCalleeTooLarge`). A [direct call](#calls)
+takes about as long as three simple statements, whether the code was used recently or not. Calls that need a call stub are slower,
+so the limit is 64 bytes for them. Instance methods of structs don't have this limit: if they are inlined, the fields of the
+struct can be independent locals. Without this exception, loops over a `List<T>` took 20 % longer. A callee that calls a delegate
+or a virtual method of its own class or base classes doesn't have it either (`Compiler::impMayCallBytecode`): the target is often
+in the interpreted code, for example the override of a precompiled base class, and a call from machine code into bytecode takes
+about 20 ns. A callee with a loop is never inlined, because the call is faster even if the loop runs only once. None of this applies to
+methods with `AggressiveInlining`.
 
 A callee with machine code is not inlined if it calls one of the [hardware-dependent members](#hardware-dependent-members). The
 machine code contains the instructions of the hardware, but the inlined copy would call each of these members. Rotating a vector by
@@ -463,6 +465,12 @@ them is ordinary LIR, and becomes bytecode like everything else. Only the entry 
 The resume info of a suspension point is a part of the method's bytecode. It leads to the version of the method that has suspended,
 so a method that is optimized in the meantime is still resumed in the version that knows the layout of the continuation.
 For the same reason, `OnMethodHot` does not move a call that resumes a method to the optimized version.
+
+A resumed frame can still switch in a loop, see [On-stack replacement](#on-stack-replacement). `OnMethodHot` sets its counter to 1,
+because a loop that often suspends would never get to zero at a patchpoint. The new version then has a continuation argument that
+belongs to the first version. The data of a continuation starts with a field that tells the two apart: it is 0 in the first version
+and 1 in a version for on-stack replacement, where compiled code has the address to continue at. The new version ignores a
+continuation with 0. It takes the contexts that it restores at the end from the locals of the first version.
 
 An interpreted method that suspends clears the memory for its result on the interpreter stack, but not the return buffer of a
 compiled caller (`INTOP_J_RET_SUSPEND` in optimized methods). If the call is in a `try` region, its result goes to a temporary

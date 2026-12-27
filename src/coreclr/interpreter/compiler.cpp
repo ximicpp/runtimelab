@@ -3098,11 +3098,11 @@ void InterpCompiler::RemoveDoubleCounts()
 // (on-stack replacement). See INTOP_PATCHPOINT.
 bool InterpCompiler::CanHavePatchpoints()
 {
-    // Synchronized and async methods have state of their own in the frame
+    // Synchronized methods have state of their own in the frame
     return m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0) &&
            !m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_DEBUG_CODE) &&
            !m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_REVERSE_PINVOKE) && !m_isSynchronized &&
-           !m_isAsyncMethodWithContextSaveRestore && !m_methodInfo->args.isAsyncCall() && !m_methodInfo->args.isVarArg();
+           !m_methodInfo->args.isVarArg();
 }
 
 // Called at the start of a basic block. At the start of a loop, the only values that are live are in arguments and IL
@@ -3136,6 +3136,12 @@ void InterpCompiler::BuildPatchpointInfo(PatchpointInfo* pInfo)
     {
         // The optimizing compiler finds out itself which locals other code can have the address of
         pInfo->SetOffsetAndExposure(i, m_pVars[i].offset, false);
+    }
+    if (m_isAsyncMethodWithContextSaveRestore)
+    {
+        pInfo->SetAsyncThreadOffset(m_pVars[m_threadObjVarIndex].offset);
+        pInfo->SetAsyncExecutionContextOffset(m_pVars[m_execContextVarIndex].offset);
+        pInfo->SetAsyncSynchronizationContextOffset(m_pVars[m_syncContextVarIndex].offset);
     }
 }
 
@@ -6486,6 +6492,14 @@ void InterpCompiler::EmitSuspend(CorInfoType callRetType, ContinuationContextHan
     // Fill in the GC reference map
     int32_t currentOffset = 0;
     int32_t returnValueDataStartOffset = 0;
+
+    if (CanHavePatchpoints())
+    {
+        // If the frame switches after it has been resumed, the new bytecode gets this continuation, but can't use it. A
+        // continuation of its own has the "OSR address" here (AsyncTransformation::FillInDataOnSuspension), others have 0.
+        INTERP_DUMP("Allocate OSR address at offset %d\n", currentOffset);
+        currentOffset += sizeof(void*);
+    }
 
     uint32_t flags = 0;
     auto encodeIndex = [&flags](unsigned offset, unsigned firstBit, unsigned numBits) {

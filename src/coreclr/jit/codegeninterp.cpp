@@ -492,11 +492,7 @@ int32_t InterpCodeGen::OsrSlot(unsigned lclNum)
     {
         return OsrSlot(varDsc->lvParentLcl) + (int32_t)varDsc->lvFldOffset;
     }
-    if (lclNum >= m_compiler->info.compPatchpointInfo->NumberOfLocals())
-    {
-        Bailout("OSR local that is not in the IL");
-    }
-    return m_compiler->info.compPatchpointInfo->Offset(lclNum);
+    return m_compiler->lvaOSRLocalTier0FrameOffset(lclNum);
 }
 
 bool InterpCodeGen::StaysInOsrSlot(unsigned lclNum)
@@ -2838,7 +2834,8 @@ bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
 //   The call takes about as long as three simple statements. With a call stub it takes twice as long. The limit is a
 //   bit higher, because many small methods consist of a call, such as Dictionary<K, V>.TryGetValue.
 //
-//   Methods with loops are not inlined either, see fgFindJumpTargets.
+//   fgFindJumpTargets makes an exception for methods that can call bytecode, see impMayCallBytecode. It also rejects
+//   methods with loops.
 //
 //   Instance methods of structs have no limit. If they are inlined, the struct no longer needs an address, and its
 //   fields can be independent locals. An example is List<T>.Enumerator.
@@ -2881,6 +2878,48 @@ bool Compiler::impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method,
         }
     }
     return true;
+}
+
+//------------------------------------------------------------------------
+// impMayCallBytecode: Check if a virtual call in a method that has machine code is likely to call bytecode.
+//
+// Arguments:
+//   resolvedToken - the target of the callvirt instruction
+//
+// Return Value:
+//   true for calls of delegates, which often come from the caller, and for virtual methods that the class of the method
+//   declares or inherits. A base class with machine code calls the overrides of interpreted classes like this. The
+//   methods of Object don't count, because most of their overrides have machine code.
+//
+// Notes:
+//   A call from machine code into bytecode takes several times as long as a call between interpreted methods, and the
+//   optimizer can't inline its target.
+//
+bool Compiler::impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken)
+{
+    const unsigned attribs = info.compCompHnd->getMethodAttribs(resolvedToken->hMethod);
+    if ((attribs & CORINFO_FLG_DELEGATE_INVOKE) != 0)
+    {
+        return true;
+    }
+    if ((attribs & (CORINFO_FLG_VIRTUAL | CORINFO_FLG_FINAL)) != CORINFO_FLG_VIRTUAL)
+    {
+        return false;
+    }
+
+    // In shared generic code, compClassHnd is the shared class. The token has the class of the caller, for example
+    // Base<string>, but its method belongs to the shared class.
+    CORINFO_CLASS_HANDLE declaringClass = info.compCompHnd->getMethodClass(resolvedToken->hMethod);
+    if (declaringClass == impGetObjectClass())
+    {
+        return false;
+    }
+    CORINFO_CLASS_HANDLE cls = info.compClassHnd;
+    while ((cls != NO_CLASS_HANDLE) && (cls != resolvedToken->hClass) && (cls != declaringClass))
+    {
+        cls = info.compCompHnd->getParentType(cls);
+    }
+    return cls != NO_CLASS_HANDLE;
 }
 
 //------------------------------------------------------------------------
@@ -5805,6 +5844,14 @@ void InterpCodeGen::EmitOsrEntry()
         }
 
         const int32_t dst = m_lclOffset[lclNum];
+        if (lclNum == comp->lvaResumedIndicator)
+        {
+            // The first version doesn't have this local. A frame has been resumed if it has a continuation.
+            Emit(INTOP_LDC_I8_0, dst);
+            Emit(INTOP_CZERO_I, dst, m_lclOffset[comp->lvaAsyncContinuationArg], 0);
+            continue;
+        }
+
         const int32_t src = OsrSlot(lclNum);
         assert(dst >= comp->info.compPatchpointInfo->TotalFrameSize());
         if (varTypeIsStruct(varDsc))

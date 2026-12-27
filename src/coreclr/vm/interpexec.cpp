@@ -2343,14 +2343,10 @@ static NOINLINE const int32_t* OnMethodHot(InterpreterFrame* pInterpreterFrame, 
     WRAPPER_NO_CONTRACT;
 
     pFrame->ip = ip;
-    InterpMethod* pMethod = pFrame->startIp->Method;
-    if (!InterpreterTieringManager::OnMethodHot(pMethod) || (weight != INTERP_TIER_COUNT_CALL))
-    {
-        return ip;
-    }
-
     // Only the bytecode that has suspended an async method knows the layout of its continuation
-    if ((pFrame->pParent == NULL) && pInterpreterFrame->IsResumingAsyncMethod())
+    bool isResumed = (pFrame->pParent == NULL) && pInterpreterFrame->IsResumingAsyncMethod();
+    InterpMethod* pMethod = pFrame->startIp->Method;
+    if (!InterpreterTieringManager::OnMethodHot(pMethod, isResumed) || isResumed || (weight != INTERP_TIER_COUNT_CALL))
     {
         return ip;
     }

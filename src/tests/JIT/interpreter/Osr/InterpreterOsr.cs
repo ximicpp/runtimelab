@@ -31,8 +31,10 @@ public unsafe class InterpreterOsr
     [MethodImpl(NoInlining)]
     private static bool HasFrame() => new StackFrame(1).GetMethod().Name == nameof(Switched);
 
-    // 2: a switch happens at a certain iteration, 1: when a background thread has compiled the new version
-    private static readonly string s_mode = HasOptimizer() ? Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") : null;
+    // 2: a switch happens at a certain iteration, 1: when a background thread has compiled the new version. The loops are too
+    // short for the default of InterpOSRLimit.
+    private static readonly string s_mode = HasOptimizer() && Environment.GetEnvironmentVariable("DOTNET_InterpOSRLimit") == "100" ?
+        Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") : null;
 
     private static bool HasOptimizer()
     {
@@ -1038,6 +1040,248 @@ public unsafe class InterpreterOsr
     }
 
     // ------------------------------------------------------------------------------------------------------------
+    // Runtime async methods. The frame of the first version can be a resumed one, and the new version suspends and resumes
+    // on its own. Only the first call of a method switches, so the methods are called with different types T.
+
+    private static readonly AsyncLocal<int> s_asyncLocal = new AsyncLocal<int>();
+
+    // Suspends in every `interval`-th iteration
+    private static async Task<string> AwaitInLoop<T>(int count, long start, string text, int interval)
+    {
+        long sum = start;
+        double half = 0.5;
+        short small = -1;
+        (int Number, string Text) pair = (1, "p");
+        for (int i = 0; i < count; i++)
+        {
+            sum += i;
+            half += 0.5;
+            small = (short)(small * 3 + i);
+            pair.Number++;
+            if (i % interval == interval - 1)
+            {
+                await Task.Yield();
+                pair.Text = text;
+                text = "t" + pair.Number;
+                count--;
+            }
+        }
+        AssertSwitched(Switched());
+        return $"{sum} {half} {small} {pair.Number} {pair.Text} {text} {count}";
+    }
+
+    // The first version has been resumed before the loop, the second one suspends after it
+    private static async Task<string> AwaitAroundLoop(int count, string text)
+    {
+        await Task.Yield();
+        object number = Get(count);
+        int sum = 0;
+        for (int i = 0; i < (int)number; i++)
+        {
+            sum += i ^ text.Length;
+            Collect(i);
+        }
+        AssertSwitched(Switched());
+        await Task.Yield();
+        Collect(0);
+        text += sum;
+        AssertSwitched(Switched());
+        for (int i = 0; i < (int)number; i++)
+        {
+            sum += await Later(i);
+        }
+        return text + " " + sum;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static async Task<int> Later(int i)
+    {
+        if (i % 200 == 0)
+        {
+            await Task.Yield();
+        }
+        return i;
+    }
+
+    private static async Task<int> AwaitInHandlers(int count, List<string> messages)
+    {
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            try
+            {
+                sum += i;
+                if (i % 300 == 299)
+                {
+                    await Task.Yield();
+                    throw new InvalidOperationException("e" + i);
+                }
+            }
+            catch (InvalidOperationException e)
+            {
+                await Task.Yield();
+                messages.Add(e.Message);
+            }
+            finally
+            {
+                if (i % 400 == 0)
+                {
+                    await Task.Yield();
+                }
+                sum++;
+            }
+        }
+        AssertSwitched(Switched());
+        return sum;
+    }
+
+    // The new version starts in two protected regions
+    private static async Task<string> AwaitInTry<T>(int count, bool fails)
+    {
+        int sum = 0, finallys = 0;
+        string message = "none";
+        try
+        {
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    sum += i;
+                    if (i % 300 == 0)
+                    {
+                        await Task.Yield();
+                    }
+                }
+                AssertSwitched(Switched());
+                if (fails)
+                {
+                    throw new InvalidOperationException("after the loop");
+                }
+            }
+            finally
+            {
+                await Task.Yield();
+                finallys++;
+            }
+        }
+        catch (InvalidOperationException e) when (sum > 0)
+        {
+            message = e.Message;
+        }
+        return $"{message} {sum} {finallys}";
+    }
+
+    // The caller gets its own value back, but a resumed method has no caller. The method suspends once, at most.
+    private static async Task<int> ChangesContext<T>(int count, int suspendAt, bool fails)
+    {
+        int wrong = 0;
+        for (int i = 0; i < count; i++)
+        {
+            s_asyncLocal.Value = i;
+            if (i == suspendAt)
+            {
+                await Task.Yield();
+            }
+            wrong += s_asyncLocal.Value == i ? 0 : 1;
+        }
+        AssertSwitched(Switched());
+        return fails ? throw new InvalidOperationException("wrong: " + wrong) : wrong;
+    }
+
+    private struct AsyncStruct<T>
+    {
+        public T Value;
+        public int Calls;
+
+        public async Task<T> Swap(T other, int count)
+        {
+            T value = Value;
+            for (int i = 0; i < count; i++)
+            {
+                (value, other) = (other, value);
+                Calls++;
+                if (i % 250 == 0)
+                {
+                    await Task.Yield();
+                }
+            }
+            AssertSwitched(Switched());
+            return Calls == count ? value : default;
+        }
+    }
+
+    private static void CheckAwaitInLoop<T>(int interval)
+    {
+        // The same without a switch
+        long sum = 5;
+        double half = 0.5;
+        short small = -1;
+        int number = 1, count = 2 * Count;
+        string first = "p", second = "s";
+        for (int i = 0; i < count; i++)
+        {
+            (sum, half, small, number) = Next(i, sum, half, small, number);
+            if (i % interval == interval - 1)
+            {
+                (first, second) = (second, "t" + number);
+                count--;
+            }
+        }
+        Assert.Equal($"{sum} {half} {small} {number} {first} {second} {count}", AwaitInLoop<T>(2 * Count, 5, "s", interval).Result);
+    }
+
+    private static void CheckChangesContext<T>(int suspendAt, bool fails)
+    {
+        s_asyncLocal.Value = 42;
+        Task<int> task = ChangesContext<T>(Count, suspendAt, fails);
+        Assert.Equal(42, s_asyncLocal.Value);
+        if (fails)
+        {
+            Assert.Equal("wrong: 0", Assert.Throws<InvalidOperationException>(() => task.GetAwaiter().GetResult()).Message);
+        }
+        else
+        {
+            Assert.Equal(0, task.Result);
+        }
+        Assert.Equal(42, s_asyncLocal.Value);
+    }
+
+    [Fact]
+    public static void AsyncMethods()
+    {
+        CheckAwaitInLoop<sbyte>(1);
+        CheckAwaitInLoop<short>(7);
+        CheckAwaitInLoop<int>(Count / 2);
+        CheckAwaitInLoop<long>(4 * Count);
+
+        Assert.Equal("abc499500 999000", AwaitAroundLoop(Count, "abc").Result);
+
+        List<string> messages = new List<string>();
+        Assert.Equal(499500 + Count, AwaitInHandlers(Count, messages).Result);
+        Assert.Equal(new[] { "e299", "e599", "e899" }, messages);
+
+        Assert.Equal("none 499500 1", AwaitInTry<int>(Count, false).Result);
+        Assert.Equal("after the loop 499500 1", AwaitInTry<long>(Count, true).Result);
+
+        // The first version suspends, the new version suspends, no version does
+        CheckChangesContext<sbyte>(10, false);
+        CheckChangesContext<byte>(10, true);
+        CheckChangesContext<short>(Count - 10, false);
+        CheckChangesContext<ushort>(Count - 10, true);
+        CheckChangesContext<int>(-1, false);
+        CheckChangesContext<uint>(-1, true);
+
+        Assert.Equal("b", new AsyncStruct<string> { Value = "a" }.Swap("b", Count + 1).Result);
+        Assert.Equal((2, 1.5, "a"), new AsyncStruct<(int, double, string)> { Value = (2, 1.5, "a") }.Swap((3, 2.5, "b"), Count).Result);
+    }
+
+    [MethodImpl(NoInlining)]
+    private static (long, double, short, int) Next(int i, long sum, double half, short small, int number)
+    {
+        return (sum + i, half + 0.5, (short)(small * 3 + i), number + 1);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
     // Methods that don't switch, but have loops
 
     [MethodImpl(Synchronized | NoInlining)]
@@ -1047,20 +1291,6 @@ public unsafe class InterpreterOsr
         for (int i = 0; i < Count; i++)
         {
             sum += Monitor.IsEntered(typeof(InterpreterOsr)) ? i : -1;
-        }
-        return sum;
-    }
-
-    private static async Task<int> Async()
-    {
-        int sum = 0;
-        for (int i = 0; i < Count; i++)
-        {
-            sum += i;
-            if (i % 500 == 0)
-            {
-                await Task.Yield();
-            }
         }
         return sum;
     }
@@ -1230,7 +1460,6 @@ public unsafe class InterpreterOsr
     {
         Assert.Equal(499500, Locked());
         Assert.False(Monitor.IsEntered(typeof(InterpreterOsr)));
-        Assert.Equal(499500, Async().Result);
         Assert.Equal(3 * Count, ChangesThis()(new Node { Value = 3 }, Count));
         Assert.Equal(500507, LoopWithStack()(Count));
         Assert.Equal(3, LoopWithKnownConstant()(Count));

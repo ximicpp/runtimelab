@@ -43,6 +43,79 @@ public class CompiledBase
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public int Instance(int x) => x * 2 + Field;
+
+    // Like Compiled.Large, but it calls a method that an interpreted class can override
+    public string CallsOverride(int x, int kind)
+    {
+        if (kind == 0)
+        {
+            x = x * 3 + 1;
+        }
+        else if (kind == 1)
+        {
+            x = x * 5 + 2;
+        }
+        else if (kind == 2)
+        {
+            x = x * 7 + 3;
+        }
+        string name = Compiled.CallerName();
+        Field = OnCall(x);
+        return name;
+    }
+
+    protected virtual int OnCall(int x) => x;
+}
+
+public class CompiledBase<T>
+{
+    public T Item;
+    public int Field;
+
+    // Like CompiledBase.CallsOverride, but in shared generic code
+    public string CallsOverride(int x, int kind)
+    {
+        if (kind == 0)
+        {
+            x = x * 3 + 1;
+        }
+        else if (kind == 1)
+        {
+            x = x * 5 + 2;
+        }
+        else if (kind == 2)
+        {
+            x = x * 7 + 3;
+        }
+        string name = Compiled.CallerName();
+        Field = OnCall(x);
+        return name;
+    }
+
+    protected virtual int OnCall(int x) => x;
+}
+
+public class CompiledMiddle : CompiledBase<string>
+{
+    // The base class declares OnCall
+    public string CallsInherited(int x, int kind)
+    {
+        if (kind == 0)
+        {
+            x = x * 3 + 1;
+        }
+        else if (kind == 1)
+        {
+            x = x * 5 + 2;
+        }
+        else if (kind == 2)
+        {
+            x = x * 7 + 3;
+        }
+        string name = Compiled.CallerName();
+        Field = OnCall(x);
+        return name;
+    }
 }
 
 public static class Compiled
@@ -181,6 +254,26 @@ public static class Compiled
         }
         string name = CallerName();
         s_calls += x; // not a tail call
+        return name;
+    }
+
+    // Like Large, but the delegate can be interpreted
+    public static string CallsDelegate(Func<int, int> onCall, int x, int kind)
+    {
+        if (kind == 0)
+        {
+            x = x * 3 + 1;
+        }
+        else if (kind == 1)
+        {
+            x = x * 5 + 2;
+        }
+        else if (kind == 2)
+        {
+            x = x * 7 + 3;
+        }
+        string name = CallerName();
+        s_calls += onCall(x);
         return name;
     }
 

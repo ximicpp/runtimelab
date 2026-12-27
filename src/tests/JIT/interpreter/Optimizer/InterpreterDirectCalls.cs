@@ -287,6 +287,12 @@ public unsafe class InterpreterDirectCalls
     private sealed class Derived : CompiledBase
     {
         public override int Virtual(int x) => base.Virtual(x) * 2; // a direct call of a virtual method
+        protected override int OnCall(int x) => x * 2;
+    }
+
+    private sealed class DerivedGeneric : CompiledMiddle
+    {
+        protected override int OnCall(int x) => x * 2;
     }
 
     [Fact]
@@ -317,7 +323,7 @@ public unsafe class InterpreterDirectCalls
     }
 
     // Methods with machine code are only inlined if they are small and have no loop, because the inlined copy is interpreted.
-    // The two tests for this need the settings of the project: with InterpMode, the callee can be interpreted, too. If the
+    // The tests for this need the settings of the project: with InterpMode, the callee can be interpreted, too. If the
     // caller is optimized on its first call, the optimizer doesn't know about the machine code yet.
     private static bool KnowsMachineCode =>
         IsInterpreted() &&
@@ -341,6 +347,44 @@ public unsafe class InterpreterDirectCalls
             Repeat(i => Assert.Equal("Loop", CallLoop(i)));
         }
     }
+
+    // There is no limit for the size of methods that call bytecode
+    [Fact]
+    public static void CalleesThatCallBack()
+    {
+        var derived = new Derived();
+        var generic = new DerivedGeneric();
+        Repeat(i =>
+        {
+            CallCallsOverride(derived, i);
+            Assert.Equal(i * 2, derived.Field);
+            CallCallsOverrideGeneric(generic, i);
+            Assert.Equal(i * 2, generic.Field);
+            CallCallsInherited(generic, i + 1);
+            Assert.Equal((i + 1) * 2, generic.Field);
+            CallCallsDelegate(x => derived.Field = x, i);
+            Assert.Equal(i, derived.Field);
+        });
+        if (KnowsMachineCode && Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") == "2")
+        {
+            Assert.Equal(nameof(CallCallsOverride), CallCallsOverride(derived, 1));
+            Assert.Equal(nameof(CallCallsOverrideGeneric), CallCallsOverrideGeneric(generic, 1));
+            Assert.Equal(nameof(CallCallsInherited), CallCallsInherited(generic, 1));
+            Assert.Equal(nameof(CallCallsDelegate), CallCallsDelegate(x => x, 1));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallCallsOverride(Derived derived, int i) => derived.CallsOverride(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallCallsOverrideGeneric(DerivedGeneric derived, int i) => derived.CallsOverride(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallCallsInherited(DerivedGeneric derived, int i) => derived.CallsInherited(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallCallsDelegate(Func<int, int> onCall, int i) => Compiled.CallsDelegate(onCall, i, 5);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static string CallLarge(int i) => Compiled.Large(i, 5);

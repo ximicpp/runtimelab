@@ -315,6 +315,9 @@ void Compiler::lvaInitTypeRef()
         {
             newInfo->SetOffsetAndExposure(compMapILvarNum(ilNum), ilInfo->Offset(ilNum), false);
         }
+        newInfo->SetAsyncThreadOffset(ilInfo->AsyncThreadOffset());
+        newInfo->SetAsyncExecutionContextOffset(ilInfo->AsyncExecutionContextOffset());
+        newInfo->SetAsyncSynchronizationContextOffset(ilInfo->AsyncSynchronizationContextOffset());
         info.compPatchpointInfo = newInfo;
     }
 #endif // TARGET_INTERP

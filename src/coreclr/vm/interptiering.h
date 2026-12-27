@@ -72,7 +72,8 @@ public:
     }
 
     // Called by the bytecode of a method when its count is reached. Returns true if the method has new bytecode already.
-    static bool OnMethodHot(InterpMethod* pMethod);
+    // isResumed: the frame has to keep its bytecode until a patchpoint.
+    static bool OnMethodHot(InterpMethod* pMethod, bool isResumed);
 
     // Called by a patchpoint when the count is reached. Returns the bytecode that the frame continues with, or NULL.
     static InterpByteCodeStart* OnLoopHot(InterpMethod* pMethod, int32_t ilOffset);
