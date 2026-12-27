@@ -3851,38 +3851,15 @@ bool DebuggerController::DispatchUnwind(Thread *thread,
                 LOG((LF_CORDB, LL_INFO10000, "Dispatch Unwind: Found candidate\n"));
 
 
-                //  Assumptions here:
-                //      Function with handlers are -ALWAYS- EBP-frame based (JIT assumption)
+                //  handlerFP is the frame pointer of the frame with the handler, p->m_unwindFP that of the frame with the step.
                 //
-                //      newFrame is the EBP for the handler
-                //      p->m_unwindFP points to the stack slot with the return address of the function.
+                //      a) The handler is in a function that the stepped function called (closer to the leaf). It is
+                //         stepped over, no patch.
                 //
-                //  For the interesting case: stepover, we want to know if the handler is in the same function
-                //  as the stepper, if its above it (caller) o under it (callee) in order to know if we want
-                //  to patch the handler or not.
+                //      b) The handler is in the frame of the step: both are equal. TriggerUnwind patches the handler
+                //         if this isn't a step out.
                 //
-                //  3 cases:
-                //
-                //      a) Handler is in a function under the function where the step happened. It therefore is
-                //         a stepover. We don't want to patch this handler. The handler will have an EBP frame.
-                //         So it will be at least be 2 DWORDs away from the m_unwindFP of the controller (
-                //         1 DWORD from the pushed return address and 1 DWORD for the push EBP).
-                //
-                //      b) Handler is in the same function as the stepper. We want to patch the handler. In this
-                //         case handlerFP will be the same as p->m_unwindFP-sizeof(void*). Why? p->m_unwindFP
-                //         stores a pointer to the return address of the function. As a function with a handler
-                //         is always EBP frame based it will have the following code in the prolog:
-                //
-                //                  push ebp        <- ( sub esp, 4 ; mov [esp], ebp )
-                //                  mov  esp, ebp
-                //
-                //         Therefore EBP will be equal to &CallerReturnAddress-4.
-                //
-                //      c) Handler is above the function where the stepper is. We want to patch the handler. handlerFP
-                //         will be always greater than the pointer to the return address of the function where the
-                //         stepper is.
-                //
-                //
+                //      c) The handler is in a caller of the stepped function (closer to the root). It is patched.
                 //
 
                 if (IsEqualOrCloserToRoot(handlerFP, p->m_unwindFP))
@@ -5719,6 +5696,18 @@ bool DebuggerStepper::IsRangeAppropriate(ControllerStackInfo *info)
     return false;
 }
 
+// On x64, the frame pointer of a method is its stack pointer. The prolog and stackalloc change it, so a step that goes on
+// in the same method has to take the new one. Otherwise DispatchUnwind doesn't recognize the handlers of the method.
+void DebuggerStepper::UpdateFramePointer(ControllerStackInfo *info)
+{
+    if ((m_fpParentMethod != LEAF_MOST_FRAME) &&
+        !info->m_activeFrame.IsNonFilterFuncletFrame() &&
+        (m_fpParentMethod == info->GetReturnFrame(true).fp))
+    {
+        m_fp = info->m_activeFrame.fp;
+    }
+}
+
 // bool DebuggerStepper::IsInRange()   Given the native offset ip,
 // returns true if ip falls within any of the native offset ranges specified
 // by the array of COR_DEBUG_STEP_RANGEs.
@@ -7264,7 +7253,9 @@ void DebuggerStepper::StepOut(FramePointer fp, StackTraceTicket ticket)
     _ASSERTE((fp == LEAF_MOST_FRAME) || (info.m_activeFrame.md != NULL) || (info.GetReturnFrame().md != NULL));
 
     TrapStepOut(&info);
-    EnableUnwind(m_fp);
+
+    // A step out of a funclet skips its method, see TrapStepOut. So a handler of the method must not end the step either.
+    EnableUnwind(info.m_activeFrame.IsNonFilterFuncletFrame() ? info.GetReturnFrame().fp : m_fp);
 }
 
 #define GROW_RANGES_IF_NECESSARY()                            \
@@ -7951,6 +7942,7 @@ TP_RESULT DebuggerStepper::TriggerPatch(DebuggerControllerPatch *patch,
         if (!TrapStep(&info, m_stepIn))
             TrapStepNext(&info);
 
+        UpdateFramePointer(&info);
         EnableUnwind(m_fp);
         return TPR_IGNORE;
     }
@@ -8189,6 +8181,7 @@ bool DebuggerStepper::TriggerSingleStep(Thread *thread, const BYTE *ip)
         if (!TrapStep(&info, m_stepIn))
             TrapStepNext(&info);
 
+        UpdateFramePointer(&info);
         EnableUnwind(m_fp);
 
         LOG((LF_CORDB,LL_INFO10000, "DS::TSS: Returning false Case 1!\n"));

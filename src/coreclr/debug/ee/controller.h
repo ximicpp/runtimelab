@@ -1714,6 +1714,7 @@ protected:
     bool IsInRange(SIZE_T offset, COR_DEBUG_STEP_RANGE *range, SIZE_T rangeCount,
                    ControllerStackInfo *pInfo = NULL);
     bool IsRangeAppropriate(ControllerStackInfo *info);
+    void UpdateFramePointer(ControllerStackInfo *info);
 
 
 
