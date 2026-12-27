@@ -1191,12 +1191,13 @@ NOINLINE static void InterpTryActivateDelayedR2RCode(InterpreterFrame* pInterpre
 #define USE_HANDLER_FUNCTIONS INTERP_USE_HANDLER_FUNCTIONS
 
 // Whether the handlers use the classes in interpexecinstructions.h, which combinations of instructions need. MSVC takes far too long
-// to inline hundreds of them in one function, so the handlers contain the code of the instructions there.
+// to inline hundreds of them in one function, so the handlers contain the code of the instructions there. The same goes for builds
+// without optimizations: with the classes, InterpExecMethod would need more native stack than INTERP_FRAME_LIST_SIZE.
 #ifndef USE_INSTRUCTION_CLASSES
-#if defined(_MSC_VER) && !defined(__clang__)
-#define USE_INSTRUCTION_CLASSES 0
-#else
+#ifdef __OPTIMIZE__ // MSVC never defines this
 #define USE_INSTRUCTION_CLASSES 1
+#else
+#define USE_INSTRUCTION_CLASSES 0
 #endif
 #endif // !USE_INSTRUCTION_CLASSES
 static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations need the classes");
@@ -1959,6 +1960,9 @@ void InterpEncodeOpcodes(InterpByteCodeStart* pCode)
     LIMITED_METHOD_CONTRACT;
 
 #if USE_HANDLER_FUNCTIONS || defined(_DEBUG)
+    // Otherwise, the optimizer comes from a build with other optimization settings, see INTERP_USE_HANDLER_FUNCTIONS
+    _ASSERTE(USE_HANDLER_FUNCTIONS || !pCode->Method->hasCombinedInstructions);
+
     int32_t* ip = const_cast<int32_t*>(pCode->GetByteCodes());
     const int32_t* end = ip + pCode->Method->codeSize;
     while (ip < end)
@@ -5126,7 +5130,8 @@ INTOP_LABEL(HANDLE_CONTINUATION)
 #include "interpexecjops.inl"
 
 #if USE_INSTRUCTION_CLASSES
-                // Runs one or two instructions of interpexecinstructions.h
+                // Runs one or two instructions of interpexecinstructions.h. Only a switch takes the next ip from `end`: Clang 23 keeps `next`
+                // and `taken` in one register, so the next instruction would have to wait for the result of a comparison.
 #define RUN_INSTRUCTIONS(opcode, ...) \
                 INTOP_CASE(opcode) \
                 { \
@@ -5158,7 +5163,7 @@ INTOP_LABEL(HANDLE_CONTINUATION)
                     { \
                         INTOP_EXIT_FRAME_NO_LOCALLOC; \
                     } \
-                    ip += end.next; \
+                    ip += (Instructions::Last::Length != 0) ? Instructions::LastPosition + Instructions::Last::Length : end.next; \
                     INTOP_NEXT; \
                 }
 #define INTERP_INSTRUCTION(name) RUN_INSTRUCTIONS(INTOP_ ## name, SingleInstruction<Instruction_ ## name>)
@@ -5262,7 +5267,7 @@ static void InitializeOpcodeSlots()
     for (int i = 0; i < INTOP_LAST; i++)
     {
         size_t position = (const char*)handlers[i] - first;
-        // The limit is 1 MB. All handlers together take about 100 KB, and a linker keeps the code of a file together.
+        // The limit is 1 MB. All handlers together take at most about 150 KB and are in one section.
         if (position >= ((size_t)1 << (32 - INTERP_OPCODE_BITS)))
         {
             EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("The handlers of the interpreter are too far apart\n"));

@@ -132,14 +132,14 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 
 // The same for the branch at the end of a loop. The processor can't run the next iteration before it has the new ip, and that
 // depends on ip and on the offset in the bytecode. With this comparison, which it predicts, the start of the loop comes from a
-// register instead.
+// register instead. The asm is volatile, so that the compiler does not merge both ways into a conditional select.
 #define INTOP_LOOP(offset) \
     do \
     { \
         const int32_t* target = ip + (offset); \
         if (LIKELY(target == loopStart)) \
         { \
-            __asm__ ("" : "=r"(target) : "0"(loopStart)); \
+            __asm__ volatile("" : "=r"(target) : "0"(loopStart)); \
         } \
         else \
         { \
@@ -197,7 +197,14 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 #define INTOP_LABEL_CALLDELEGATE_OR_TAIL INTOP_LABEL_OF_TWO(CallDelegate, frameNeedsTailcallUpdate, INTOP_CALLDELEGATE_TAIL)
 #define INTOP_LABEL_HANDLE_CONTINUATION INTOP_LABEL_OF_TWO(HandleContinuation, isGenericContinuation, INTOP_HANDLE_CONTINUATION_GENERIC)
 
-#define OPDEF(a,b,c,d,e,f) static Handler Handler_ ## a;
+// The handlers have to be close to each other, see InitializeOpcodeSlots. With profile data, the compiler and the linker would
+// otherwise move the frequent and the rare ones to different parts of the library.
+#ifdef __APPLE__
+#define HANDLER_SECTION __attribute__((section("__TEXT,__interp,regular,pure_instructions")))
+#else
+#define HANDLER_SECTION __attribute__((section(".text.interp")))
+#endif
+#define OPDEF(a,b,c,d,e,f) HANDLER_SECTION static Handler Handler_ ## a;
 #include "intops.def"
 #undef OPDEF
 static Handler CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallVirt, CallI, CallDelegate, HandleContinuation;
