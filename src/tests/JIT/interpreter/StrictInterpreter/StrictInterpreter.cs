@@ -5,6 +5,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -36,6 +37,62 @@ public static class StrictInterpreterTarget
             sum += i;
         }
         return sum;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 2_000_000)]
+    private struct LargeStruct
+    {
+        [FieldOffset(0)]
+        public long First;
+        [FieldOffset(1_999_992)]
+        public long Last;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 60_000_000)]
+    public struct HugeStruct
+    {
+        [FieldOffset(0)]
+        public long Value;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 60_000_000)]
+    private struct HugeStructWithReference
+    {
+        [FieldOffset(0)]
+        public object Reference;
+        [FieldOffset(8)]
+        public long Value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Swap(ref LargeStruct s) => (s.First, s.Last) = (s.Last, s.First);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static long LargeFrame(long value)
+    {
+        LargeStruct s = default;
+        s.First = value;
+        s.Last = 1;
+        Swap(ref s);
+        return s.First * 100 + s.Last;
+    }
+
+    // The arguments, the plain locals and the locals with references take 120 MB each
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static long HugeFrame(HugeStruct arg1, HugeStruct arg2, long value, long[] array)
+    {
+        HugeStruct a = default, b = default;
+        HugeStructWithReference c = default, d = default;
+        a.Value = value * 3;
+        b.Value = value + array[1];
+        c.Value = array[(int)(a.Value + value * 2)] * 5;
+        d.Value = c.Value * a.Value;
+        for (int i = 0; i < 3; i++)
+        {
+            a.Value += b.Value * (c.Value + array[(int)(i + a.Value)]) - (d.Value ^ (value * i));
+        }
+        return a.Value * 7 + (b.Value - c.Value * (d.Value + 1)) + arg1.Value * arg2.Value;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -70,6 +127,27 @@ public class StrictInterpreter
             }
             Console.WriteLine("result 4950");
             return 100;
+        }
+
+        if (scenario == "largeframe")
+        {
+            Console.WriteLine($"result {StrictInterpreterTarget.LargeFrame(5)}");
+            return 100;
+        }
+
+        if (scenario == "hugeframe")
+        {
+            // Such a frame never fits on the stack. The method must not end the process if it isn't called.
+            try
+            {
+                RuntimeHelpers.PrepareMethod(typeof(StrictInterpreterTarget).GetMethod(nameof(StrictInterpreterTarget.HugeFrame)).MethodHandle);
+                return 101;
+            }
+            catch (InvalidProgramException)
+            {
+                Console.WriteLine("result invalid program");
+                return 100;
+            }
         }
 
         string method = scenario == "varargs" ? nameof(StrictInterpreterTarget.Unsupported) : nameof(StrictInterpreterTarget.Supported);
@@ -159,7 +237,7 @@ public class StrictInterpreter
         Assert.DoesNotContain("Assert failure", output);
         Assert.DoesNotContain("Assertion failed", output);
         Assert.Contains(expected, output);
-        if (scenario is "supported" or "excluded" or "tier1" or "once" or "profile")
+        if (scenario is "supported" or "excluded" or "tier1" or "once" or "largeframe" or "hugeframe" or "profile")
         {
             Assert.Equal(100, process.ExitCode);
             Assert.DoesNotContain("Interpreter error", output);
@@ -214,6 +292,10 @@ public class StrictInterpreter
         Check(root, "supported", "1", "result 42");
         Check(root, "excluded", "1", "result 42");
         Check(root, "profile", "1", "result 42");
+        // The limits for the frame of an optimized method don't apply if there is no other compiler
+        Check(root, "largeframe", "1", "result 105");
+        Check(root, "largeframe", "1", "Interpreter fallback: frame size: int64 [StrictInterpreter] StrictInterpreterTarget::LargeFrame");
+        Check(root, "hugeframe", "1", "result invalid program");
         if (TestLibrary.CoreClrConfigurationDetection.IsCheckedRuntime || TestLibrary.CoreClrConfigurationDetection.IsDebugRuntime)
         {
             // Failing to optimize a method is no error if it has bytecode or can be compiled with MinOpts

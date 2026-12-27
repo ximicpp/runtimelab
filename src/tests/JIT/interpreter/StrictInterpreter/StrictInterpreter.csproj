@@ -6,6 +6,7 @@
     <NativeAotIncompatible>true</NativeAotIncompatible>
     <CrossGenTest>false</CrossGenTest>
     <Optimize>true</Optimize>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="StrictInterpreter.cs" />

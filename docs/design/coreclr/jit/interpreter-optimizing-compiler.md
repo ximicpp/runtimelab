@@ -279,6 +279,10 @@ The estimate counts 8 bytes for each entry of the evaluation stack and no tempor
 than 2 KB by value, and large methods with more than about 1,000 temporaries, can therefore stay in tier 0 as well, even if their
 frame is just as large there.
 
+Without optimizations, nothing is inlined, and in [strict mode](#strict-mode) there is no other compiler. These limits don't apply
+then. The method can have any frame up to 128 MB. As with the original compiler, a call throws if the frame doesn't fit on the stack.
+A method that needs more than 128 MB is rejected with an `InvalidProgramException`.
+
 Memory for `localloc` comes from the allocator that the interpreter's compiler uses as well, and is freed when the method returns.
 There is no GS cookie, as in tier 0. Return addresses are not stored in the interpreter frame, so an overflow cannot change them.
 

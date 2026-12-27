@@ -2572,8 +2572,14 @@ void InterpCodeGen::EmitArg(int32_t dst, CallArg& arg)
 //
 void InterpCodeGen::CheckFrameSize(int32_t size)
 {
-    const int32_t MaxFrameSize = 1024 * 1024;
+    const int32_t MaxOptimizedFrameSize = 1024 * 1024;
+    const int32_t MaxFrameSize          = 128 * 1024 * 1024;
     if (size > MaxFrameSize)
+    {
+        IMPL_LIMITATION("The frame is too large");
+    }
+    // Without optimizations there may be no other compiler for the method. A call throws if the frame doesn't fit.
+    if ((size > MaxOptimizedFrameSize) && m_compiler->opts.OptimizationEnabled())
     {
         Bailout("frame size");
     }
@@ -2587,6 +2593,11 @@ void InterpCodeGen::CheckFrameSize(int32_t size)
 //
 void InterpCodeGen::CheckFrameGrowth()
 {
+    if (!m_compiler->opts.OptimizationEnabled())
+    {
+        return; // nothing is inlined, and there may be no other compiler for the method
+    }
+
     const size_t MaxGrowth = 8;
     const size_t AnySize   = 2048; // Small frames don't matter
 
@@ -5668,6 +5679,7 @@ void InterpCodeGen::Layout()
     m_zeroStart = next;
     next += (int32_t)m_zeroedSlots.size() * 8;
     placeOthers(/* gc */ true);
+    CheckFrameSize(next); // all of them together
 
     for (PlacedLocal& local : locals)
     {
