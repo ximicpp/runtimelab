@@ -1657,6 +1657,7 @@ extern "C" ContinuationObject* AsyncHelpers_ResumeInterpreterContinuationWorker(
     // All the incoming args and locals should be zeroed out, except for the continuation argument
     InterpMethod *pMethod = pSuspendData->methodStartIP->Method;
 
+    frames.interpreterFrame.SetIsResumingAsyncMethod();
     frames.interpMethodContextFrame.startIp = pSuspendData->methodStartIP;
     frames.interpMethodContextFrame.pStack = sp;
 
@@ -2151,6 +2152,12 @@ static NOINLINE const int32_t* OnMethodHot(InterpreterFrame* pInterpreterFrame, 
     pFrame->ip = ip;
     InterpMethod* pMethod = pFrame->startIp->Method;
     if (!InterpreterTieringManager::OnMethodHot(pMethod) || (weight != INTERP_TIER_COUNT_CALL))
+    {
+        return ip;
+    }
+
+    // Only the bytecode that has suspended an async method knows the layout of its continuation
+    if ((pFrame->pParent == NULL) && pInterpreterFrame->IsResumingAsyncMethod())
     {
         return ip;
     }

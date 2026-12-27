@@ -53,7 +53,7 @@ executable.
 | `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
 | `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
 | `DOTNET_InterpOptimizerName` | `clrjit_universal_interp_<arch>` | File name of the optimizer. It is loaded from the directory of the runtime. |
-| `DOTNET_InterpOneCompiler` | 0 | 0 keeps the original first compiler. 1 tries RyuJIT first and allows fallback. 2 requires RyuJIT for all selected methods. |
+| `DOTNET_InterpOneCompiler` | 0 | 0: the interpreter's own compiler makes the first version of a method. 1: RyuJIT does that too, and the other compiler gets the methods that it does not support. 2: the other compiler is never used, see [Strict mode](#strict-mode). |
 | `DOTNET_InterpReportFallbacks` | 0 | 1: print each method that the optimizer does not compile. 2: also stop the process, see [Fallback](#fallback). |
 
 As for all `DOTNET_` settings, numbers are hexadecimal.
@@ -92,9 +92,9 @@ small programs needed 3 % fewer cycles than with the interpreter before these ch
 
 ## Two-step compilation
 
-These steps describe the default compiler selection with interpreter tiering enabled. With
-`DOTNET_InterpOneCompiler=1` or `2`, RyuJIT emits the first bytecode and the same counters for eligible methods
-using minimal optimizations. When tiering is off, selected methods can be fully optimized immediately.
+These steps describe the default. With `DOTNET_InterpOneCompiler=1` or `2`, RyuJIT makes the first version, with the same counters and
+with minimal optimizations. If interpreter tiering is off, it fully optimizes every method before its first call instead, which is
+slow, so `DOTNET_InterpTieredCompilation=1` should be set as well.
 
 1. `UnsafeJitFunction` compiles an interpreted method with the interpreter's compiler. If
    `InterpreterTieringManager::IsEligible` agrees, it passes `CORJIT_FLAG_TIER0`, and the compiler emits `INTOP_TIER_COUNT` at the
@@ -416,6 +416,7 @@ them is ordinary LIR, and becomes bytecode like everything else. Only the entry 
 
 The resume info of a suspension point is a part of the method's bytecode. It leads to the version of the method that has suspended,
 so a method that is optimized in the meantime is still resumed in the version that knows the layout of the continuation.
+For the same reason, `OnMethodHot` does not move a call that resumes a method to the optimized version.
 
 An interpreted method that suspends clears the memory for its result on the interpreter stack, but not the return buffer of a
 compiled caller (`INTOP_J_RET_SUSPEND` in optimized methods). If the call is in a `try` region, its result goes to a temporary
@@ -564,6 +565,15 @@ The experiment aims at the third way, to find out how good it can get. `FEATURE_
 nothing to fall back on. It is implemented for x64 and arm64 and off by default. Nothing is removed from the repository until the
 results have been discussed, see [Decision](#decision).
 
+This command builds such a runtime, a Checked one with the interpreter:
+
+```
+./build.sh clr+libs -rc Checked -cmakeargs "-DFEATURE_JIT_AS_INTERP_BACKEND=1"
+```
+
+Use a new `artifacts` folder. An older build of the interpreter's own compiler would stay there. A Release build also needs
+`-clrinterpreter`.
+
 ### The feature flag
 
 | Part | With the flag |
@@ -613,7 +623,7 @@ both kinds of builds use the same names. `FEATURE_INTERPRETER_DIRECT_CALLS` stay
    patchpoints for other targets, and both versions come from one compiler that knows both frame layouts.
 
 Without tiering (`DOTNET_InterpTieredCompilation=0`), every method is compiled with full optimizations when it is first called. This
-takes several times as long as the first version.
+takes about 15 times as long as the first version.
 
 Precompiled bytecode in ReadyToRun images could avoid the first compilation completely. It is a separate step, and only worth it
 if startup is still slower after the others.
@@ -626,21 +636,37 @@ if startup is still slower after the others.
 
 ### Measurements
 
-All of them compare three builds from the same commit: the existing compiler alone, two compilers, and one compiler. The native
-JIT is a useful reference where it is available.
+Release builds for Linux x64, compiled with Clang 18, on a virtual machine with four cores. The configurations alternate in every
+round, and each value is the median of at least five rounds.
 
-| What | How |
-| --- | --- |
-| Correctness | Pass rate of `src/tests` |
-| Size | `coreclr` with static linking, trimmed, raw and compressed. Also the size of a whole application at the same speed, because faster interpreted code allows for less precompiled code. |
-| Startup | Time to `Main` and to the first screen of an application, with and without ReadyToRun |
-| Compile time | Time per byte of IL, with minimal and with full optimizations |
-| Speed | The benchmarks in `src/tests/JIT/interpreter/Benchmarks` and applications, also the slowest single iteration |
-| Memory | Peak and after startup |
+| | Existing compiler | RyuJIT, first version | RyuJIT, optimized |
+| --- | ---: | ---: | ---: |
+| CPU time to compile the 16,313 methods of `System.Private.Xml` | 322 ms | 546 ms (1.7x) | 8.2 s (25x) |
+| Time of `src/tests/JIT/interpreter/Benchmarks`, geometric mean | 1.00 | 0.64 | 0.35 |
+
+The first version needs 1.5 times the time of the existing compiler if RyuJIT itself is built with a profile of this work. The runtime
+does about 40% of the work in a first compilation, for example resolving tokens, and both compilers need that.
+
+A runtime without a JIT, as on iOS, with precompiled libraries:
+
+| | Existing compiler | RyuJIT | RyuJIT, `-Os` |
+| --- | ---: | ---: | ---: |
+| `coreclr` for x64 without symbols | 5,368 KB | +1,737 KB | +1,265 KB |
+| The same, compressed with zlib | 2,291 KB | +831 KB | +650 KB |
+| `coreclr` for arm64, compressed with zlib | | +798 KB | +657 KB |
+| A program with an empty `Main` | 29 ms | 30 ms | 31 ms |
+| First calls of 4,096 methods | 71 ms | 145 ms | 151 ms |
+| Peak memory of that program | 32 MB | 32 MB | 31 MB |
+
+Not measured yet:
+
+- Applications on devices: the time to the first screen, and the size of the whole application at the same speed, because faster
+  interpreted code allows for less precompiled code.
+- Speed and compile time on arm64.
 
 ### Decision
 
-With these numbers, the advantages and disadvantages can be weighed. The options are
+With the numbers from devices as well, the advantages and disadvantages can be weighed. The options are
 
 1. **One compiler.** The flag becomes the default and is then removed, together with the existing compiler. This fits if the
    optimizer supports every method, and if its size and startup time are acceptable on all platforms.
@@ -696,6 +722,27 @@ This was tested on macOS arm64 with `FEATURE_DYNAMIC_CODE_COMPILED=0`, which is 
   (`LARGE_METHOD_LIMIT_FACTOR`), and in the second attempt after an internal error. `DOTNET_JITMinOptsName=*` tests this for all
   methods in checked builds. `DOTNET_JITMinOpts=1` does not, because the runtime then uses only tier 0.
 
+### Results on Linux x64
+
+Checked builds, RyuJIT alone, `DOTNET_InterpMode=1`. All tests ran twice: with the optimization of hot methods, and with
+debuggable code.
+
+| Tests | Number | Fail with the native JIT as well | Need optimized code |
+| --- | ---: | ---: | ---: |
+| IL tests in `src/tests/JIT` | 2,469 | 45 | 3 |
+| C# tests in `src/tests/JIT`, `GC` and `async` | 1,786 | 1 | 2 |
+
+The tests in the last column expect, for example, that a method is inlined. They fail with the native JIT without optimizations, too.
+Five of the 45 IL tests pass with the interpreter's own compiler. Their IL is invalid, RyuJIT rejects it, and they are disabled in the
+repository.
+
+The rest of `src/tests` found no fault in this build either: 4,350 tests in the merged groups and 1,450 tests that run on their own,
+among them those for `Loader`, `baseservices`, `Interop` and profilers. In the merged groups, 22 tests fail: 20 look for machine code,
+one fails with the interpreter's own compiler as well, and one was an older version of a test that passes now.
+
+The IL tests and the C# tests in the table also ran with `DOTNET_GCStress=3`, without new failures. 53 of the GC tests allocate too
+much for that. They ran with a collection after every 64 KB instead.
+
 ### Results on Windows x64
 
 Only earlier versions have been tested on Windows x64. The final version still has to be tested there.
@@ -709,25 +756,22 @@ Only earlier versions have been tested on Windows x64. The final version still h
 
 ### Debugger results on Linux x64
 
-netcoredbg 3.2.0 ran programs in Checked builds: RyuJIT alone, strict mode in the build with both compilers,
-the original compiler, and the native JIT. Every program was compiled with and without C# optimizations and loaded while the
-debugger was attached. The script set breakpoints on random lines, chose random steps (into, over, out) and recorded
-each stop.
+netcoredbg 3.2.0 ran programs in a Checked build with RyuJIT alone, and the same programs with the native JIT. Every program was
+compiled with and without C# optimizations. A script set breakpoints on random lines, chose random steps (into, over, out) and
+compared the places of all stops. The programs without C# optimizations were also debugged after they had run once.
 
-- The build with RyuJIT alone and strict mode had the same stops in all 50 runs. No program crashed or printed something else
-  than without a debugger.
-- In five small programs for exceptions, volatile fields, delegates, properties and calls, all 10 runs had the same stops as
-  the native JIT. With the original compiler 9 of 10 differed. Its code has positions only where the IL stack is empty, reports
+- Seven small programs for exceptions, filters, volatile fields, delegates, properties and calls: all 63 runs stopped at the same
+  places. With the interpreter's own compiler, 9 of 10 runs differed. Its code has positions only where the IL stack is empty, reports
   another line for a `catch`, and does not stop at a statement that begins with a volatile field.
-- The values of all arguments and locals at 30 lines were the same as with the native JIT, also after the debugger had changed them.
-- 29 of 40 runs of random programs had the same stops as the native JIT, 5,650 stops in total. In the others, stepping out of a
-  method also stops in the exception filter of a caller, or it ends at the next statement and not in the current one. The first
-  comes from the debugger support of the interpreter. The second happens in optimized assemblies when a method returns a small
-  structure, which the interpreter returns in a buffer.
+- 20 random programs: 165 of 180 runs stopped at the same places. In 10 of the others, a step that left the constructor of a struct,
+  or a method that returns one, ended in another statement. All of these were compiled with C# optimizations. The remaining 5 are
+  faults of the debugger with all interpreted code. They happen with the interpreter's own compiler as well:
+  - After a `finally` block in a `catch` block, the next step stops in the next method that is called.
+  - A step out of an async method at a `throw` is refused.
+- A third fault of this kind was seen with other steps: a step out of a method can stop in an exception filter of the same method.
+- The values of all arguments and locals at 30 lines were the same, also after the debugger had changed them.
 
-The five small programs were also debugged after they had run once without a debugger. Compiled without C# optimizations, they had the
-same stops as with the native JIT. With C# optimizations, netcoredbg does not stop in methods that ran before it was attached,
-whichever compiler they have.
+With C# optimizations, netcoredbg does not stop in methods that ran before it was attached, whichever compiler they have.
 
 This does not cover Arm64 and Windows.
 

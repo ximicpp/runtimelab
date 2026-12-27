@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RequiresProcessIsolation>true</RequiresProcessIsolation>
+    <DisableProjectBuild Condition="'$(TargetArchitecture)' != 'x64' and '$(TargetArchitecture)' != 'arm64'">true</DisableProjectBuild>
+    <CLRTestTargetUnsupported Condition="'$(TargetsMobile)' == 'true' or '$(TargetsBrowser)' == 'true'">true</CLRTestTargetUnsupported>
+    <CrossGenTest>false</CrossGenTest>
+    <NativeAotIncompatible>true</NativeAotIncompatible>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- If the runtime has no interpreter, the JIT has to optimize the test. -->
+    <CLRTestEnvironmentVariable Include="DOTNET_TieredCompilation" Value="0" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpMode" Value="1" />
+    <CLRTestEnvironmentVariable Include="DOTNET_Interpreter" Value="FirstVersionLifetime:*" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpOneCompiler" Value="1" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieredCompilation" Value="1" />
+    <CLRTestEnvironmentVariable Include="DOTNET_InterpTieringThreshold" Value="7FFFFFFF" />
+    <Compile Include="FirstVersionLifetime.cs" />
+    <ProjectReference Include="$(TestLibraryProjectPath)" />
+  </ItemGroup>
+</Project>
