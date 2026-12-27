@@ -81,13 +81,13 @@ public:
     static const char* GetIneligibleReason(NativeCodeVersion codeVersion);
 
     // Prints a method that the optimizing compiler does not compile, or only without optimizations
-    // (DOTNET_InterpReportFallbacks). A method without any bytecode is fatal in strict mode, even when reporting is off.
-    static void ReportFallback(MethodDesc* pMD, const char* reason, bool isFatal = IsStrict())
+    // (DOTNET_InterpReportFallbacks). isError means that the method has no bytecode at all.
+    static void ReportFallback(MethodDesc* pMD, const char* reason, bool isError = false)
     {
         WRAPPER_NO_CONTRACT;
-        if (isFatal || ((s_reportFallbacks != 0) && IsOptimizerNeeded()))
+        if ((s_reportFallbacks != 0) && IsOptimizerNeeded())
         {
-            ReportFallbackWorker(pMD, reason, isFatal);
+            ReportFallbackWorker(pMD, reason, isError);
         }
     }
 
@@ -109,7 +109,7 @@ private:
     static WorkItem* TakeWork();
     static void ProcessWorkItem(WorkItem* pItem);
     static void Optimize(MethodDesc* pMD);
-    static void ReportFallbackWorker(MethodDesc* pMD, const char* reason, bool isFatal);
+    static void ReportFallbackWorker(MethodDesc* pMD, const char* reason, bool isError);
 
     static Mode s_mode;
     static DWORD s_oneCompiler;

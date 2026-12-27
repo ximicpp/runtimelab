@@ -156,12 +156,13 @@ public class StrictInterpreter
         {
             RuntimeHelpers.PrepareMethod(typeof(StrictInterpreterTarget).GetMethod(method).MethodHandle);
             Console.WriteLine("unexpected success");
+            return 101;
         }
         catch (InvalidProgramException)
         {
-            Console.WriteLine("caught invalid program");
+            Console.WriteLine("result invalid program");
+            return 100;
         }
-        return 101;
     }
 
     private static void CheckExcludedMethod(string output)
@@ -237,10 +238,20 @@ public class StrictInterpreter
         Assert.DoesNotContain("Assert failure", output);
         Assert.DoesNotContain("Assertion failed", output);
         Assert.Contains(expected, output);
-        if (scenario is "supported" or "excluded" or "tier1" or "once" or "largeframe" or "hugeframe" or "profile")
+        bool unsupported = scenario is "varargs" or "filtered";
+        if (unsupported)
+        {
+            string method = scenario == "varargs" ? "Unsupported" : "Supported";
+            Assert.Contains($"preparing {method}", output);
+            Assert.Equal(report != "0", output.Contains($"StrictInterpreterTarget::{method}("));
+        }
+        if (scenario != "missing" && report != "2")
         {
             Assert.Equal(100, process.ExitCode);
-            Assert.DoesNotContain("Interpreter error", output);
+            if (!unsupported)
+            {
+                Assert.DoesNotContain("Interpreter error", output);
+            }
             if (scenario == "excluded")
             {
                 CheckExcludedMethod(output);
@@ -264,13 +275,7 @@ public class StrictInterpreter
             // COR_E_EXECUTIONENGINE on Windows and SIGABRT on Unix.
             Assert.Equal(OperatingSystem.IsWindows() ? unchecked((int)0x80131506) : 134, process.ExitCode);
             Assert.DoesNotContain("unexpected", output);
-            Assert.DoesNotContain("caught invalid program", output);
-            if (scenario == "varargs" || scenario == "filtered")
-            {
-                string method = scenario == "varargs" ? "Unsupported" : "Supported";
-                Assert.Contains($"preparing {method}", output);
-                Assert.Contains($"StrictInterpreterTarget::{method}(", output);
-            }
+            Assert.DoesNotContain("result", output);
         }
     }
 
@@ -300,15 +305,18 @@ public class StrictInterpreter
         {
             // Failing to optimize a method is no error if it has bytecode or can be compiled with MinOpts
             Check(root, "tier1", "1", "Interpreter fallback: JitInterpSkipOptimized: int32 [StrictInterpreter] StrictInterpreterTarget::Loop");
-            Check(root, "filtered", "0", "Interpreter error: excluded by the JIT method filter");
+            // A method without any bytecode throws an exception
+            Check(root, "filtered", "0", "result invalid program");
             Check(root, "filtered", "1", "Interpreter error: excluded by the JIT method filter");
+            Check(root, "filtered", "2", ": excluded by the JIT method filter");
             Check(root, "once", "1", "Interpreter fallback: JitInterpSkipOptimized: int32 [StrictInterpreter] StrictInterpreterTarget::Loop");
         }
         if (OperatingSystem.IsWindows())
         {
             // Other platforms do not support varargs at all
-            Check(root, "varargs", "0", "Interpreter error: varargs");
+            Check(root, "varargs", "0", "result invalid program");
             Check(root, "varargs", "1", "Interpreter error: varargs");
+            Check(root, "varargs", "2", ": varargs");
         }
         Check(root, "missing", "1", "Failed to load the required interpreter optimizer");
         return 100;

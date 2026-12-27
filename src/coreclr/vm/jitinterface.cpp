@@ -13847,7 +13847,7 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
                 (!isForInterpreterTier0 && !pFlags->IsSet(CORJIT_FLAGS::CORJIT_FLAG_MIN_OPT) && !pFlags->IsSet(CORJIT_FLAGS::CORJIT_FLAG_DEBUG_CODE)))
             {
                 // The optimized version can fail where MinOpts does not, for example because it needs more temps
-                InterpreterTieringManager::ReportFallback(ftn, interpreterJitInfo.GetSkipReason(), /* isFatal */ false);
+                InterpreterTieringManager::ReportFallback(ftn, interpreterJitInfo.GetSkipReason());
                 if (isForInterpreterTier1)
                 {
                     // InterpreterTieringManager::Optimize catches this, and the method keeps the bytecode that it has
@@ -13860,7 +13860,8 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
             if (!ret && !interpreterJitInfo.IsOutsideInterpreterSelection())
             {
                 InterpreterLookahead::AbortIfWorker(); // the application doesn't have to call this method
-                InterpreterTieringManager::ReportFallback(ftn, interpreterJitInfo.GetSkipReason());
+                InterpreterTieringManager::ReportFallback(ftn, interpreterJitInfo.GetSkipReason(), /* isError */ true);
+                ThrowExceptionForJit(CORJIT_INTERNALERROR); // no other compiler can compile it
             }
         }
 
