@@ -3,8 +3,8 @@
 Status: prototype, off by default. It builds on [dotnet/runtime#135775](https://github.com/dotnet/runtime/pull/135775) and
 [dotnet/runtime#132139](https://github.com/dotnet/runtime/pull/132139).
 
-Most of this document describes the prototype as it is, with two compilers. The next step of the experiment is a build in which
-RyuJIT is the only compiler of the interpreter, see [Direction: one compiler](#direction-one-compiler).
+Most of this document describes the build with two compilers. RyuJIT can also be the only compiler of the interpreter, see
+[Direction: one compiler](#direction-one-compiler).
 
 ## Overview
 
@@ -430,10 +430,12 @@ first. Otherwise the handler would see the cleared local when the call fails aft
 - If a debugger attaches later, a method can have two versions, and frames from before the replacement still run the old one.
   `InterpMethod::pReplacedCode` leads to it, so that breakpoints are set in both versions, and addresses in the old one belong to
   the right debug information.
+- In debuggable code, the return address of a call with a result belongs to the statement of the call. If the next statement begins
+  there, `InterpCodeGen::EnsureStatementHasCode` adds an instruction, so that a step out of a method ends in its caller.
 - For unoptimized code with scope information, `InterpCodeGen::BuildVarInfo` reports frame-relative locations for
   arguments and locals that have a home. It also reports call results at their return offsets. Optimized code has no
   variable location records. Bytecode for debuggable methods includes sequence points for stepping and breakpoints.
-  Checking the emitted records alone does not establish that an attached debugger can display and edit the values.
+  See [Debugger results on Linux x64](#debugger-results-on-linux-x64) for tests with an attached debugger.
 - Crash reports tell for each interpreted method whether the initial or the optimized bytecode ran.
 - Profilers and event listeners get the compilation events for every version of a method, as with the JIT.
 
@@ -558,34 +560,25 @@ of methods that the interpreter can execute.
 
 ## Direction: one compiler
 
-The experiment aims at the third way, to find out how good it can get. This needs a build that has nothing to fall back on. As
-long as the existing compiler is there, gaps in the optimizer stay hidden, and the size, the startup time and the compile time
-of the end state cannot be measured. Nothing is removed from the repository until there are results, see [Decision](#decision).
-
-This section describes the plan. None of it is implemented yet.
+The experiment aims at the third way, to find out how good it can get. `FEATURE_JIT_AS_INTERP_BACKEND` builds a runtime that has
+nothing to fall back on. It is implemented for x64 and arm64 and off by default. Nothing is removed from the repository until the
+results have been discussed, see [Decision](#decision).
 
 ### The feature flag
-
-`FEATURE_JIT_AS_INTERP_BACKEND` is a build-time flag, and is off by default. If it is on, the code that is not needed is not
-compiled. It is not enough to skip it at run time.
 
 | Part | With the flag |
 | --- | --- |
 | `interpreter/*.cpp` (IL importer, code generation, GC information, intrinsics, `ICorJitCompiler` implementation) | Not compiled. There is no `clrinterpreter` library. |
 | `interpreter/inc`, `interpreter/intops.h` | Kept. The JIT, the execution loop and the debugger share the bytecode format. |
 | RyuJIT with `TARGET_INTERP` | The compiler of the interpreter. It is loaded, or linked statically, in place of `clrinterpreter`. |
-| `vm/interpexec.cpp`, call stubs, code manager, stack walk, debugger support | Kept. Opcodes that only the existing compiler emits are left out. |
-| Separate loading of an optimizer, fallback in `invokeCompileMethod` | Not compiled. |
+| `vm/interpexec.cpp`, call stubs, code manager, stack walk, debugger support | Kept. About 100 opcodes are only emitted by the existing compiler and can be removed together with it. |
 | `vm/interptiering.cpp` | Kept. Both tiers come from the same compiler. |
-
-Runtimes that link the interpreter statically then contain one compiler and one GC information encoder, so the optimizer no
-longer needs [other names](#static-linking) for them. `FEATURE_INTERPRETER_DIRECT_CALLS` stays off until the JIT can use it.
 
 ### No fallback
 
-`CORJIT_SKIPPED` is an error in this build, and a call of the method throws an `InvalidProgramException`, see
-[Strict mode](#strict-mode). A method that belongs to the interpreter must not fall back to the native JIT either, because that
-would hide the gap on platforms that have one.
+[Strict mode](#strict-mode) is unconditional in this build: a call of a method that the optimizer cannot compile throws an
+`InvalidProgramException`. The method does not fall back to the native JIT either, because that would hide the gap on platforms that
+have one. In a build with both compilers, `DOTNET_InterpOneCompiler=2` does the same, so gaps can be found without a second build.
 
 RyuJIT rejects some IL that the original compiler accepts, for example a small integer that is passed as a `native int` without a
 conversion. Such a method fails with the native JIT as well.
@@ -593,39 +586,43 @@ conversion. Such a method fails with the native JIT as well.
 Interpreter tiering is on by default in this build, because it needs no second compiler and optimizing every method before its
 first call would be slow.
 
+The static build gives [other names](#static-linking) to parts of the optimizer. This is only necessary with two compilers, but
+both kinds of builds use the same names. `FEATURE_INTERPRETER_DIRECT_CALLS` stays off until the JIT can use it.
+
 ### What is missing
 
-| Today compiled by the existing compiler | Direction |
+| Previously compiled only by the existing compiler | State |
 | --- | --- |
-| Methods without optimizations, for example for debugging or Edit and Continue | Compile them with minimal optimizations. Debuggers need the locations of variables. |
-| IL stubs and methods that a profiler has rewritten | Compile them once, without tiering. |
-| `varargs` methods | The existing compiler rejects calls to them as well. The behavior only has to be the same. |
-| LIR nodes without an implementation | Implement them. |
-| Intrinsics that are left to the existing compiler | Give each of them an opcode or a call. |
-| 32-bit targets and wasm | Choose opcodes and immediates by the size of a pointer. Slots keep their eight bytes. |
+| Methods without optimizations, for example for debugging or Edit and Continue | Done, with minimal optimizations and the locations of variables. |
+| Dynamic methods, IL stubs and methods that a profiler has rewritten | Done. IL stubs and rewritten methods are compiled once, without tiering. |
+| Runtime async methods | Done. |
+| Explicit tail calls that need a helper, and `jmp` | Done, with the tail call opcodes of the interpreter. |
+| Methods with `UnmanagedCallersOnlyAttribute` | Done. |
+| Collecting a profile (`DOTNET_InterpPGO`) | Done. The profile contains classes and methods of virtual calls as well. |
+| `varargs` methods | Neither compiler supports them. |
+| LIR nodes and intrinsics without an implementation | None is known. All methods of the framework compile, see [Testing](#testing). |
+| 32-bit targets and wasm | Open. Opcodes and immediates have to be chosen by the size of a pointer. Slots keep their eight bytes. |
 
 ### Tiers
 
-1. **First version.** Minimal optimizations, with the counters that the existing compiler emits today. The compile time matters
-   most here. Lowering, register allocation and the native emitter do not run, which helps. The code generator runs twice to
-   find the size of the frame, and may need a cheaper way for this tier.
-2. **Optimized version.** The same as today.
-3. **On-stack replacement.** It moves long loops in methods that are called once to the optimized version. The JIT supports
+1. **First version.** Minimal optimizations, with the counters that the existing compiler emits. Lowering, register allocation and
+   the native emitter do not run. The size of the frame is guessed, so that most methods need only one pass of the code generator,
+   see [Frame](#frame). The rest of the compile time is spread over the importer, morph, the code generator and the GC information.
+2. **Optimized version.** The same as with two compilers.
+3. **On-stack replacement.** Open. It moves long loops in methods that are called once to the optimized version. The JIT supports
    patchpoints for other targets, and both versions come from one compiler that knows both frame layouts.
+
+Without tiering (`DOTNET_InterpTieredCompilation=0`), every method is compiled with full optimizations when it is first called. This
+takes several times as long as the first version.
 
 Precompiled bytecode in ReadyToRun images could avoid the first compilation completely. It is a separate step, and only worth it
 if startup is still slower after the others.
 
-### Steps
+### Next steps
 
-1. Add the flag, and make the build work without the existing compiler.
-2. Close the gaps until the build passes the same tests in `src/tests` as the existing compiler, with the same settings. Tests
-   that depend on [earlier garbage collection](#gc-information) are listed separately.
-3. Improve what the measurements show: the compile time of the first version, on-stack replacement, and the size of the library.
-   Parts of the JIT that this target never uses should not be linked.
-4. Measure again and decide.
-
-A CI leg that builds with the flag shows the progress, and keeps gaps that are closed from opening again.
+- On-stack replacement and 32-bit targets, see above.
+- A CI leg that builds with the flag, so that new gaps are noticed.
+- Measure on devices, and decide.
 
 ### Measurements
 
@@ -664,9 +661,7 @@ dynamic code, CMake defaults this option to on. It must remain enabled because t
 Every method that needs compilation is selected for interpretation. For Apple mobile platforms, such a build compiles the
 optimizer for size by default (`FEATURE_SMALL_STATIC_INTERPRETER_OPTIMIZER`).
 
-The following observations are from the earlier static build with both compilers.
-
-- The two compilers and the runtime are linked together, but the optimizer is built for another target. Functions and classes that
+- The optimizer is built for another target than the parts it is linked with. Functions and classes that
   exist twice, such as `getJit` and the encoder of the GC information, have other names in the optimizer
   (`jit/static/CMakeLists.txt`).
 - `FEATURE_INTERPRETER_DIRECT_CALLS` is off in these builds. It removes the virtual functions of `ICorJitInfo`, and the optimizer
@@ -701,6 +696,41 @@ This was tested on macOS arm64 with `FEATURE_DYNAMIC_CODE_COMPILED=0`, which is 
   (`LARGE_METHOD_LIMIT_FACTOR`), and in the second attempt after an internal error. `DOTNET_JITMinOptsName=*` tests this for all
   methods in checked builds. `DOTNET_JITMinOpts=1` does not, because the runtime then uses only tier 0.
 
+### Results on Windows x64
+
+Only earlier versions have been tested on Windows x64. The final version still has to be tested there.
+
+- Release builds without dynamic code compilation could be linked with the original compiler, with both compilers, and with RyuJIT
+  alone. Without precompiled code, all three needed more than the 1.5 MB stack of the host before they reached `Main`. With a
+  larger stack, all three ran the same test program. `RuntimeFeature.IsDynamicCodeCompiled` was false.
+- With a debugger, breakpoints, reading and writing arguments and locals, stepping out of a method and stopping at a first-chance
+  exception worked in both strict configurations. Stepping into and over a call failed, also with the original compiler, because
+  the runtime violated a contract when it set a patch. This has been fixed since then.
+
+### Debugger results on Linux x64
+
+netcoredbg 3.2.0 ran programs in Checked builds: RyuJIT alone, strict mode in the build with both compilers,
+the original compiler, and the native JIT. Every program was compiled with and without C# optimizations and loaded while the
+debugger was attached. The script set breakpoints on random lines, chose random steps (into, over, out) and recorded
+each stop.
+
+- The build with RyuJIT alone and strict mode had the same stops in all 50 runs. No program crashed or printed something else
+  than without a debugger.
+- In five small programs for exceptions, volatile fields, delegates, properties and calls, all 10 runs had the same stops as
+  the native JIT. With the original compiler 9 of 10 differed. Its code has positions only where the IL stack is empty, reports
+  another line for a `catch`, and does not stop at a statement that begins with a volatile field.
+- The values of all arguments and locals at 30 lines were the same as with the native JIT, also after the debugger had changed them.
+- 29 of 40 runs of random programs had the same stops as the native JIT, 5,650 stops in total. In the others, stepping out of a
+  method also stops in the exception filter of a caller, or it ends at the next statement and not in the current one. The first
+  comes from the debugger support of the interpreter. The second happens in optimized assemblies when a method returns a small
+  structure, which the interpreter returns in a buffer.
+
+The five small programs were also debugged after they had run once without a debugger. Compiled without C# optimizations, they had the
+same stops as with the native JIT. With C# optimizations, netcoredbg does not stop in methods that ran before it was attached,
+whichever compiler they have.
+
+This does not cover Arm64 and Windows.
+
 ## Open points
 
 These apply to the prototype. [What is missing](#what-is-missing) lists what a build with one compiler needs in addition.
@@ -709,4 +739,5 @@ These apply to the prototype. [What is missing](#what-is-missing) lists what a b
   tier 0 at their old offsets and place its own slots behind them. `INTOP_TIER_COUNT` in loops would be the patchpoint.
 - **Profile data.** Tier 0 could collect block counts and class profiles for the optimizer.
 - **32-bit targets.** The code generator assumes that a pointer fills a slot.
-- **Debugger behavior.** Verify stepping, inspecting call results, editing locals and arguments, and breaking on exceptions with an attached debugger.
+- **Debugger behavior.** Stepping into and over calls works on Linux x64 now. It has to be checked again on
+  Windows x64, see [Results on Windows x64](#results-on-windows-x64).
