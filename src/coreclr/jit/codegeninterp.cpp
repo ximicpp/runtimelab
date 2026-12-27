@@ -251,7 +251,11 @@ InterpCodeGen::TempKind InterpCodeGen::KindOf(var_types type)
 
 int32_t InterpCodeGen::AllocTemp(TempKind kind)
 {
-    if (!m_freeTemps[kind].empty())
+    // If there was a call since the last use of a free TK_Ref, using it again would report the dead object to the GC
+    // during that call. GuessTemps leaves room for a few more temps.
+    if (!m_freeTemps[kind].empty() &&
+        ((kind != TK_Ref) || (m_refEnd == nullptr) || (m_tempCur[TK_Ref] >= m_tempMax[TK_Ref]) ||
+         (RefTempEnd(m_freeTemps[TK_Ref].back()) > m_lastStop)))
     {
         int32_t offset = m_freeTemps[kind].back();
         m_freeTemps[kind].pop_back();
@@ -316,6 +320,15 @@ int32_t& InterpCodeGen::RefTempEnd(int32_t offset)
     return m_refTempEnd[index];
 }
 
+// CanRefsDie: Whether the first version of the method reports references only until their last use.
+bool InterpCodeGen::CanRefsDie()
+{
+    // A debugger shows the locals until the method returns. Handlers run, and async methods resume, without a branch.
+    Compiler* comp = m_compiler;
+    return !comp->opts.OptimizationEnabled() && !comp->opts.compDbgCode && m_hasCall &&
+           (comp->compHndBBtabCount == 0) && !comp->compIsAsync();
+}
+
 // InitRefEnds: Find the locals that need not be reported for the whole method. Called before a pass.
 void InterpCodeGen::InitRefEnds()
 {
@@ -327,9 +340,7 @@ void InterpCodeGen::InitRefEnds()
     m_refRanges.clear();
     m_lastStop   = 0;
     m_combinedAt = -1;
-    // A debugger shows the locals until the method returns. Handlers run, and async methods resume, without a branch.
-    if (comp->opts.OptimizationEnabled() || comp->opts.compDbgCode || !m_hasCall || (comp->compHndBBtabCount != 0) ||
-        comp->compIsAsync())
+    if (!CanRefsDie())
     {
         return;
     }
@@ -409,12 +420,12 @@ void InterpCodeGen::FindRefEnds()
         m_refEnd[lclNum] = extend(m_refEnd[lclNum]);
         JITDUMPEXEC(if (m_refEnd[lclNum] != REF_END_NONE) printf("V%02u dies at %d\n", lclNum, m_refEnd[lclNum]));
     }
+    // Each of them makes the GC info larger and slower to encode. Most methods have only a few. The locals come first,
+    // because a temp only keeps its last object alive.
     for (size_t i = 0; i < m_refTempEnd.size(); i++)
     {
-        m_refTempEnd[i] = extend(m_refTempEnd[i]);
+        m_refTempEnd[i] = (dyingCount < MAX_DYING_REFS) ? extend(m_refTempEnd[i]) : REF_END_NONE;
     }
-
-    // Each of them makes the GC info larger and slower to encode. Most methods have only a few.
     if (dyingCount > MAX_DYING_REFS)
     {
         JITDUMPEXEC(printf("Too many references die: %u\n", dyingCount));
@@ -4197,9 +4208,12 @@ void InterpCodeGen::EmitBlock(BasicBlock* block)
         AddILMapping(IPmappingDscKind::NoMapping, DebugInfo());
     }
 
-    // No temp is in use between two blocks. Every block takes the same ones first.
-    m_freeTemps[TK_Ref].clear();
-    m_tempCur[TK_Ref] = 0;
+    // No temp is in use between two blocks. Every block takes the same ones first, see ClearDeadRefs.
+    if (m_refEnd == nullptr)
+    {
+        m_freeTemps[TK_Ref].clear();
+        m_tempCur[TK_Ref] = 0;
+    }
 
     AnalyzeBlock(block);
     m_refUses.clear(); // the analysis asks for offsets as well
@@ -4379,6 +4393,7 @@ void InterpCodeGen::FindUsedLocals()
 //
 void InterpCodeGen::GuessTemps()
 {
+    int32_t refTemps = 0;
     for (BasicBlock* const block : m_compiler->Blocks())
     {
         int32_t     live[TK_Count] = {};
@@ -4406,7 +4421,12 @@ void InterpCodeGen::GuessTemps()
                 m_tempMax[i] = max(m_tempMax[i], live[i] + shortLived[i]);
             }
             live[kind] -= (use == TU_Temp) ? 1 : 0;
+            refTemps += ((use == TU_Temp) && (kind == TK_Ref)) ? 1 : 0;
         }
+    }
+    if (CanRefsDie())
+    {
+        m_tempMax[TK_Ref] = max(m_tempMax[TK_Ref], min(refTemps, m_tempMax[TK_Ref] + SPARE_REF_TEMPS));
     }
 }
 
@@ -6686,7 +6706,7 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
     {
         untrackedStruct(m_structTemps[i].offset, m_structTemps[i].layout);
     }
-    for (int32_t i = 0; i < m_tempMax[TK_Ref]; i++)
+    for (int32_t i = 0; i < m_tempUsed[TK_Ref]; i++)
     {
         if (((size_t)i < m_refTempEnd.size()) && (m_refTempEnd[i] != REF_END_NONE))
         {
@@ -6799,7 +6819,9 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     EmitAll();
     assert(comp->opts.OptimizationEnabled() || (m_hasCall == hasCall));
 
-    const bool guessedRight = (memcmp(guess, m_tempUsed, sizeof(guess)) == 0) && m_structTemps.empty();
+    // A few unused temps for references don't matter
+    const bool guessedRight = (guess[TK_Ref] >= m_tempUsed[TK_Ref]) && (guess[TK_Byref] == m_tempUsed[TK_Byref]) &&
+                              (guess[TK_Other] == m_tempUsed[TK_Other]) && m_structTemps.empty();
     if (comp->opts.OptimizationEnabled() || !guessedRight)
     {
         if (!comp->opts.OptimizationEnabled())

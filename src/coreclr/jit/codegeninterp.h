@@ -226,14 +226,15 @@ class InterpCodeGen
 
     // Without optimizations there are no live ranges. A reference is dead behind the last instruction that uses its
     // slot, or behind the loop around it. See FindRefEnds.
-    static constexpr int32_t  REF_END_NONE   = INT32_MAX; // the slot is reported for the whole method
-    static constexpr unsigned MAX_DYING_REFS = 16;
-    int32_t*                  m_refEnd       = nullptr; // for each local
-    jitstd::vector<int32_t>   m_refTempEnd;             // for each TK_Ref
-    jitstd::vector<unsigned>  m_refUses;                // locals that the current node uses
-    jitstd::vector<CodeRange> m_refRanges;              // loops and combined instructions, in the order of their ends
-    int32_t                   m_combinedAt = -1;        // the current node has removed the instruction at this offset
-    int32_t                   m_lastStop   = 0;         // start of the last call, with its arguments, or branch back
+    static constexpr int32_t  REF_END_NONE    = INT32_MAX; // the slot is reported for the whole method
+    static constexpr unsigned MAX_DYING_REFS  = 16;
+    static constexpr int32_t  SPARE_REF_TEMPS = 8;       // see AllocTemp
+    int32_t*                  m_refEnd        = nullptr; // for each local
+    jitstd::vector<int32_t>   m_refTempEnd;              // for each TK_Ref
+    jitstd::vector<unsigned>  m_refUses;                 // locals that the current node uses
+    jitstd::vector<CodeRange> m_refRanges;               // loops and combined instructions, in the order of their ends
+    int32_t                   m_combinedAt = -1;         // the current node has removed the instruction at this offset
+    int32_t                   m_lastStop   = 0;          // start of the last call, with its arguments, or branch back
 
     int32_t m_debugEnter = -1; // INTOP_DEBUG_METHOD_ENTER that has no offset yet
 
@@ -384,6 +385,7 @@ class InterpCodeGen
 
     void     FindUsedLocals();
     void     GuessTemps();
+    bool     CanRefsDie();
     void     GuessOperand(GenTree* user, GenTree* op, var_types argType, int32_t* live, int32_t* shortLived);
     void     GuessOperands(GenTree* node, int32_t* live, int32_t* shortLived);
     void     RecordAccess(const NodeInfo& info, int32_t index);
