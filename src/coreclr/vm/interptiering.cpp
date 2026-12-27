@@ -7,6 +7,7 @@
 
 #include "interpexec.h"
 #include "interptiering.h"
+#include "interplookahead.h"
 #include <minipal/log.h>
 
 InterpreterTieringManager::Mode InterpreterTieringManager::s_mode = Mode::Disabled;
@@ -176,6 +177,11 @@ bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod)
     }
 
     MethodDesc* pMD = pMethod->methodHnd;
+    if (pMD->GetInterpreterCode() == NULL)
+    {
+        // It was compiled before its first call, and only machine code has called it. OnLoopHot looks for the new version there.
+        InterpreterLookahead::PublishCode(pMD);
+    }
     if (s_mode == Mode::Synchronous)
     {
         GCX_PREEMP();

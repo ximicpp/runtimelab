@@ -11512,6 +11512,45 @@ void CInterpreterJitInfo::getCallInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CO
 
     CEEInfo::getCallInfo(pResolvedToken, pConstrainedResolvedToken, callerHandle, flags, pResult);
     pResult->methodFlags |= GetCompiledAttrib(pResult->hMethod);
+
+    if ((m_pCallees != NULL) && (pResult->kind == CORINFO_CALL) && (pResult->hMethod != NULL))
+    {
+        JIT_TO_EE_TRANSITION();
+        m_pCallees->Add(GetMethod(pResult->hMethod), pResolvedToken->token);
+        EE_TO_JIT_TRANSITION();
+    }
+}
+
+unsigned CInterpreterJitInfo::getClassSize(CORINFO_CLASS_HANDLE clsHnd)
+{
+    STANDARD_VM_CONTRACT;
+
+    unsigned size = CEEInfo::getClassSize(clsHnd);
+    if (size > InterpreterLookahead::MaxStructSize)
+    {
+        JIT_TO_EE_TRANSITION();
+        InterpreterLookahead::AbortIfWorker();
+        EE_TO_JIT_TRANSITION();
+    }
+    return size;
+}
+
+void CInterpreterJitInfo::getFieldInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CORINFO_METHOD_HANDLE callerHandle, CORINFO_ACCESS_FLAGS flags, CORINFO_FIELD_INFO* pResult)
+{
+    CONTRACTL {
+        THROWS;
+        GC_TRIGGERS;
+        MODE_PREEMPTIVE;
+    } CONTRACTL_END;
+
+    CEEInfo::getFieldInfo(pResolvedToken, callerHandle, flags, pResult);
+
+    if ((m_pCallees != NULL) && ((pResult->fieldFlags & CORINFO_FLG_FIELD_STATIC) != 0))
+    {
+        JIT_TO_EE_TRANSITION();
+        m_pCallees->AddClassConstructor(((FieldDesc*)pResolvedToken->hField)->GetEnclosingMethodTable(), pResolvedToken->token);
+        EE_TO_JIT_TRANSITION();
+    }
 }
 
 bool CInterpreterJitInfo::convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert)
@@ -13743,17 +13782,31 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
         }
         const char* ineligibleReason = NULL;
-        if ((InterpreterTieringManager::GetMode() != InterpreterTieringManager::Mode::Disabled) &&
-            ftn->IsILStub() && ftn->AsDynamicMethodDesc()->IsMulticastStub())
+        // The stub of a multicast delegate has a loop, and stubs are compiled only once
+        const bool isMulticastStub = ftn->IsILStub() && ftn->AsDynamicMethodDesc()->IsMulticastStub();
+        if (isMulticastStub && (InterpreterTieringManager::GetMode() != InterpreterTieringManager::Mode::Disabled))
         {
-            // This stub has a loop, and stubs are compiled only once
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER1);
         }
         else if (!isForInterpreterTier0 && !isForInterpreterTier1)
         {
             ineligibleReason = InterpreterTieringManager::GetIneligibleReason(nativeCodeVersion);
         }
-        ret = UnsafeJitFunctionWorker(interpreterMgr, &interpreterJitInfo, nativeCodeVersion, pSizeOfCode);
+        if (InterpreterLookahead::IsEnabled() && !isForInterpreterTier1 && !isMulticastStub)
+        {
+            InterpreterLookahead::CalleeList callees;
+            interpreterJitInfo.SetCalleeList(&callees);
+            ret = UnsafeJitFunctionWorker(interpreterMgr, &interpreterJitInfo, nativeCodeVersion, pSizeOfCode);
+            interpreterJitInfo.SetCalleeList(NULL);
+            if (ret)
+            {
+                InterpreterLookahead::OnCompiled(ftn, callees, &interpreterJitInfo, interpreterJitInfo.getMethodInfoInternal());
+            }
+        }
+        else
+        {
+            ret = UnsafeJitFunctionWorker(interpreterMgr, &interpreterJitInfo, nativeCodeVersion, pSizeOfCode);
+        }
 
         // If successful, record data.
         if (ret)
