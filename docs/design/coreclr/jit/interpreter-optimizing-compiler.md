@@ -196,10 +196,10 @@ method when it calls it. No exception object is created. The type loader retries
 affected.
 
 Methods in modules with Edit and Continue enabled, methods with IL that the runtime generates, and methods with ReadyToRun code are not
-compiled ahead. Methods in collectible assemblies are not even queued, because the queue doesn't keep the assembly alive. A generic
-method can call itself with a new type each time, so callees with type arguments that are nested more than four levels deep are left
-out. With a profiler, the lookahead is off. A thread exits when it has had nothing to
-do for four seconds.
+compiled ahead. A method that another method of the same class replaces with `.override` is left out as well: calls go to the other
+method, so it is never compiled. Methods in collectible assemblies are not even queued, because the queue doesn't keep the assembly
+alive. A generic method can call itself with a new type each time, so callees with type arguments that are nested more than four
+levels deep are left out. With a profiler, the lookahead is off. A thread exits when it has had nothing to do for four seconds.
 
 Not every method that is compiled ahead is called later, so the total work and the memory for bytecode increase.
 

@@ -215,6 +215,13 @@ void InterpreterLookahead::CalleeList::Append(MethodDesc* pMD, mdToken token, bo
         return;
     }
 
+    // If another method of the same type overrides this one, all calls go to the other method, because this one never gets code.
+    // With code, direct calls would run it.
+    if (MethodTable::MapMethodDeclToMethodImpl(pMD) != pMD)
+    {
+        return;
+    }
+
     if (m_count == m_capacity)
     {
         Callee* pCallees = new Callee[m_capacity * 2];

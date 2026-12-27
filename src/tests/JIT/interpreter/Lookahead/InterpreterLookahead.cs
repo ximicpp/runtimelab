@@ -343,6 +343,18 @@ public class InterpreterLookahead
         Assert.Equal(Environment.CurrentManagedThreadId, NativeMethods.s_constructorThread);
     }
 
+    // A method that another method of the same type overrides must not get code, or direct calls would run it
+    [Fact]
+    public static void OverriddenMethodsAreNotCompiled()
+    {
+        var o = new InterpreterLookaheadOverride();
+        Assert.Equal(0, InterpreterLookaheadOverride.CallDirectly(o, false) + InterpreterLookaheadOverride.CallDelegate(o, false));
+        WaitForOtherThreads();
+        Assert.Equal(2, InterpreterLookaheadOverride.CallDirectly(o, true));
+        Assert.Equal(2, InterpreterLookaheadOverride.CallDelegate(o, true));
+        Assert.Equal(2, o.Overridden());
+    }
+
     [StructLayout(LayoutKind.Explicit)]
     private struct InvalidLayout
     {
