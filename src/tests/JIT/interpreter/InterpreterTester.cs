@@ -43,25 +43,35 @@ public class InterpreterTester
         }
 
         // BoxedSubtraction has NoOptimization. Only an interpreted call should be reported.
-        string app = Path.Combine(Path.GetDirectoryName(typeof(InterpreterTester).Assembly.Location), "Interpreter.dll");
-        foreach (bool selected in new[] { false, true })
+        const string Method = "::BoxedSubtraction(";
+        Assert.False(IsReported("UnmatchedClass", null, Method));
+        Assert.True(IsReported("InterpreterTest:BoxedSubtraction", null, Method));
+
+        // Without the optimizer, the list must not be empty
+        Assert.True(IsReported("InterpreterTest:BoxedSubtraction", "missing", ": all methods"));
+
+        bool IsReported(string interpretedMethods, string optimizer, string name)
         {
+            string app = Path.Combine(Path.GetDirectoryName(typeof(InterpreterTester).Assembly.Location), "Interpreter.dll");
             ProcessStartInfo info = new(Path.Combine(root, "corerun"), [app]);
             info.InheritedHandles = [];
             info.RedirectStandardOutput = true;
             info.RedirectStandardError = true;
             info.Environment["DOTNET_TieredCompilation"] = "0";
             info.Environment["DOTNET_InterpMode"] = "0";
-            info.Environment["DOTNET_Interpreter"] = selected ? "InterpreterTest:BoxedSubtraction" : "UnmatchedClass";
+            info.Environment["DOTNET_Interpreter"] = interpretedMethods;
             info.Environment["DOTNET_InterpTieredCompilation"] = "2";
             info.Environment["DOTNET_InterpReportFallbacks"] = "1";
+            if (optimizer != null)
+            {
+                info.Environment["DOTNET_InterpOptimizerName"] = optimizer;
+            }
 
             ProcessTextOutput result = Process.RunAndCaptureText(info);
             Assert.Equal(100, result.ExitStatus.ExitCode);
             Assert.Contains("TestBoxing", result.StandardOutput);
             string output = result.StandardOutput + result.StandardError;
-            bool reported = output.Split('\n').Any(line => line.Contains("Interpreter fallback:") && line.Contains("::BoxedSubtraction("));
-            Assert.Equal(selected, reported);
+            return output.Split('\n').Any(line => line.Contains("Interpreter fallback:") && line.Contains(name));
         }
     }
 }

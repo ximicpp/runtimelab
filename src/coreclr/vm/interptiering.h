@@ -34,7 +34,8 @@ public:
     // Called before the first method is compiled if there is no optimizing compiler
     static void Disable()
     {
-        LIMITED_METHOD_CONTRACT;
+        STANDARD_VM_CONTRACT;
+        ReportFallback(NULL, "optimizer not loaded"); // an empty list would look as if every method was optimized
         s_mode = Mode::Disabled;
     }
 
@@ -56,7 +57,7 @@ public:
     // Why the method keeps the bytecode of the interpreter's own compiler, or NULL if it can be optimized
     static const char* GetIneligibleReason(NativeCodeVersion codeVersion);
 
-    // Prints a method that the optimizing compiler does not compile (DOTNET_InterpReportFallbacks)
+    // Prints a method that the optimizing compiler does not compile (DOTNET_InterpReportFallbacks). NULL stands for all methods.
     static void ReportFallback(MethodDesc* pMD, const char* reason)
     {
         WRAPPER_NO_CONTRACT;

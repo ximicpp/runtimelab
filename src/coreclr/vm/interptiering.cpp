@@ -143,8 +143,12 @@ void InterpreterTieringManager::ReportFallbackWorker(MethodDesc* pMD, const char
 {
     STANDARD_VM_CONTRACT;
 
-    SString name;
-    pMD->GetFullMethodInfo(name);
+    SString name(SString::Utf8, "all methods");
+    if (pMD != NULL)
+    {
+        name.Clear();
+        pMD->GetFullMethodInfo(name);
+    }
     minipal_log_print_info("Interpreter fallback: %s: %s\n", reason, name.GetUTF8());
     if (s_reportFallbacks == 2)
     {
