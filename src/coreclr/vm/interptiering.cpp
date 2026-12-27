@@ -225,7 +225,7 @@ int32_t InterpreterTieringManager::GetNextCount(InterpMethod* pMethod)
     return ((pMethod->pPatchpointInfo != NULL) && (s_osrLimit > 0)) ? s_osrLimit : INT32_MAX;
 }
 
-bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod)
+bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod, bool isResumed)
 {
     CONTRACTL
     {
@@ -239,6 +239,10 @@ bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod)
     PreserveLastErrorHolder preserveLastError;
 
     pMethod->tierCounter = GetNextCount(pMethod);
+    if (isResumed && (pMethod->pPatchpointInfo != NULL) && (s_osrLimit > 0))
+    {
+        pMethod->tierCounter = 1; // for the next patchpoint, a loop that often suspends would never get to zero there
+    }
     if ((s_osrStress != 0) || (InterlockedExchange((LONG*)&pMethod->isTierCountReported, 1) != 0))
     {
         return false; // several threads can reach the count, and patchpoints count on
@@ -301,7 +305,7 @@ InterpByteCodeStart* InterpreterTieringManager::OnLoopHot(InterpMethod* pMethod,
     {
         if (pMethod->isTierCountReported == 0)
         {
-            OnMethodHot(pMethod);
+            OnMethodHot(pMethod, false);
             return NULL;
         }
         InterpByteCodeStart* pCurrentCode = pMD->GetInterpreterCode();

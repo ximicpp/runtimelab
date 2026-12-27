@@ -3076,7 +3076,12 @@ void AsyncTransformation::FillInDataOnSuspension(const ContinuationLayout&      
         }
         else
         {
+#ifdef TARGET_INTERP
+            // The runtime resumes the bytecode that has been suspended, so nobody needs the address
+            osrAddressToStore = m_compiler->gtNewIconNode(1, TYP_I_IMPL);
+#else
             osrAddressToStore = new (m_compiler, GT_FTN_ENTRY) GenTree(GT_FTN_ENTRY, TYP_I_IMPL);
+#endif
         }
 
         // OSR address needs to be at offset 0 because OSR and tier0 methods

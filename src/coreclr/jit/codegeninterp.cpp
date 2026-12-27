@@ -485,11 +485,7 @@ int32_t InterpCodeGen::OsrSlot(unsigned lclNum)
     {
         return OsrSlot(varDsc->lvParentLcl) + (int32_t)varDsc->lvFldOffset;
     }
-    if (lclNum >= m_compiler->info.compPatchpointInfo->NumberOfLocals())
-    {
-        Bailout("OSR local that is not in the IL");
-    }
-    return m_compiler->info.compPatchpointInfo->Offset(lclNum);
+    return m_compiler->lvaOSRLocalTier0FrameOffset(lclNum);
 }
 
 bool InterpCodeGen::StaysInOsrSlot(unsigned lclNum)
@@ -5436,6 +5432,14 @@ void InterpCodeGen::EmitOsrEntry()
         }
 
         const int32_t dst = m_lclOffset[lclNum];
+        if (lclNum == comp->lvaResumedIndicator)
+        {
+            // The first version doesn't have this local. A frame has been resumed if it has a continuation.
+            Emit(INTOP_LDC_I8_0, dst);
+            Emit(INTOP_CZERO_I, dst, m_lclOffset[comp->lvaAsyncContinuationArg], 0);
+            continue;
+        }
+
         const int32_t src = OsrSlot(lclNum);
         assert(dst >= comp->info.compPatchpointInfo->TotalFrameSize());
         if (varTypeIsStruct(varDsc))
