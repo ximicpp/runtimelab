@@ -38,7 +38,6 @@ if (FEATURE_STATIC_INTERPRETER_OPTIMIZER)
     target_compile_definitions(clrjit_interp_static PRIVATE
         jitStartup=interpOptimizerStartup
         getJit=getInterpOptimizer
-        assertAbort=interpOptimizerAssertAbort
         NOMEM=InterpOptimizerNOMEM
         TGcInfoEncoder=TInterpOptimizerGcInfoEncoder
         BitStreamWriter=InterpOptimizerBitStreamWriter
@@ -49,6 +48,12 @@ if (FEATURE_STATIC_INTERPRETER_OPTIMIZER)
         g_NumFatHeaders=g_interpOptimizerNumFatHeaders
         MethodSet=InterpOptimizerMethodSet
     )
+    if (FEATURE_JIT_AS_INTERP_BACKEND AND NOT FEATURE_DYNAMIC_CODE_COMPILED)
+        # There is no other compiler. The GC info library calls the optimizer's assertAbort.
+        target_sources(clrjit_interp_static PRIVATE ${JITSHARED_SOURCES})
+    else()
+        target_compile_definitions(clrjit_interp_static PRIVATE assertAbort=interpOptimizerAssertAbort)
+    endif()
     target_include_directories(clrjit_interp_static PRIVATE ${JIT_SOURCE_DIR} ${JIT_SOURCE_DIR}/../interpreter/inc)
     target_precompile_headers(clrjit_interp_static PRIVATE [["jitpch.h"]])
 endif()
