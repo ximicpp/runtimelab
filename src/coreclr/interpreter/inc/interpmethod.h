@@ -115,6 +115,9 @@ struct InterpMethod
     }
 };
 
+// InterpByteCodeStart::callFrameSize if call sites must not remember the bytecode. No frame of this size fits on the stack.
+#define INTERP_ASK_METHOD_FOR_CODE INT32_MAX
+
 struct InterpByteCodeStart
 {
 #ifndef DPTR
@@ -122,6 +125,10 @@ struct InterpByteCodeStart
 #else
     DPTR(InterpMethod) const Method; // Pointer to the InterpMethod structure
 #endif
+    // For call sites that remember this bytecode: Method->allocaSize, or INTERP_ASK_METHOD_FOR_CODE once it is not the
+    // current bytecode of its method any more. A call has to compare the size with the rest of the stack anyway, so it doesn't
+    // need another check to find out that it must get the bytecode from the MethodDesc. Set by InterpEncodeOpcodes.
+    int32_t callFrameSize;
     const int32_t* GetByteCodes() const
     {
         return reinterpret_cast<const int32_t*>(this + 1);
@@ -141,6 +148,35 @@ struct InterpByteCodeStart
     }
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES
 };
+
+// The data items of calls. A call site remembers the bytecode of its target, so that the next call reads neither the
+// MethodDesc nor the InterpMethod of the callee. What it remembers is freed together with the bytecode of the caller.
+// pCode is NULL or belongs to the target that the fields before it name, and these don't change once they are set. So a
+// thread can read the fields in any order.
+struct InterpCallTarget // INTOP_CALL, INTOP_CALL_NULLCHECK. The call sites of a method share it if they call the same method.
+{
+    COMPILER_SHARED_TYPE(CORINFO_METHOD_HANDLE, DPTR(MethodDesc), methodHnd);
+    InterpByteCodeStart* pCode;
+};
+
+struct InterpVirtualCallSite // INTOP_CALLVIRT, INTOP_CALLVIRT_TAIL
+{
+    size_t dispatchToken;
+    size_t dispatchTokenHash;
+    // The type of the object in the first call. It stays NULL if the type could be unloaded before the caller.
+    COMPILER_SHARED_TYPE(CORINFO_CLASS_HANDLE, DPTR(MethodTable), firstType);
+    InterpByteCodeStart* pCode;
+};
+
+struct InterpDelegateCallSite // INTOP_CALLDELEGATE, INTOP_CALLDELEGATE_TAIL
+{
+    COMPILER_SHARED_TYPE(CORINFO_METHOD_HANDLE, DPTR(MethodDesc), invokeMethodHnd);
+    // The entry point in the first delegate with a target object, or INTERP_UNKNOWN_ENTRY_POINT if it could be freed before
+    // the caller. NULL if there was no such delegate yet.
+    size_t firstEntryPoint;
+    InterpByteCodeStart* pCode;
+};
+#define INTERP_UNKNOWN_ENTRY_POINT ((size_t)1)
 
 struct InterpIntervalMapEntry
 {

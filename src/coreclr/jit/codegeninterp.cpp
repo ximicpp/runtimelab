@@ -49,6 +49,7 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
     , m_zeroedSlots(compiler->getAllocator(CMK_Codegen))
     , m_code(compiler->getAllocator(CMK_Codegen))
     , m_dataItems(compiler->getAllocator(CMK_Codegen))
+    , m_callTargets(compiler->getAllocator(CMK_Codegen))
     , m_nodes(compiler->getAllocator(CMK_Codegen))
     , m_relocs(compiler->getAllocator(CMK_Codegen))
     , m_argRanges(compiler->getAllocator(CMK_Codegen))
@@ -155,6 +156,32 @@ int32_t InterpCodeGen::NewDataItem(void* value)
 {
     m_dataItems.push_back(value);
     return (int32_t)m_dataItems.size() - 1;
+}
+
+// Data items for a struct of `size` bytes that the runtime fills in, except for the first pointer
+int32_t InterpCodeGen::NewDataItems(void* first, size_t size)
+{
+    assert((size % sizeof(void*)) == 0);
+    int32_t index = NewDataItem(first);
+    for (size_t i = 1; i < size / sizeof(void*); i++)
+    {
+        NewDataItem(nullptr);
+    }
+    return index;
+}
+
+// The InterpCallTarget of a method
+int32_t InterpCodeGen::CallTarget(CORINFO_METHOD_HANDLE method)
+{
+    for (int32_t index : m_callTargets)
+    {
+        if (m_dataItems[index] == method)
+        {
+            return index;
+        }
+    }
+    m_callTargets.push_back(NewDataItems(method, sizeof(InterpCallTarget)));
+    return m_callTargets.back();
 }
 
 int32_t InterpCodeGen::DataItem(void* value)
@@ -2938,15 +2965,14 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
     }
     else if (call->IsDelegateInvoke())
     {
-        Emit(isTailCall ? INTOP_CALLDELEGATE_TAIL : INTOP_CALLDELEGATE, dst, m_callArgs, DataItem(method),
-             sizeBeforeAlignment);
+        Emit(isTailCall ? INTOP_CALLDELEGATE_TAIL : INTOP_CALLDELEGATE, dst, m_callArgs,
+             NewDataItems(method, sizeof(InterpDelegateCallSite)), sizeBeforeAlignment);
     }
     else if (call->IsVirtualVtable())
     {
         int32_t methodItem = DataItem(method);
-        int32_t cache      = NewDataItem(nullptr);
-        NewDataItem(nullptr);
-        Emit(isTailCall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT, dst, m_callArgs, methodItem, cache);
+        int32_t site       = NewDataItems(nullptr, sizeof(InterpVirtualCallSite));
+        Emit(isTailCall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT, dst, m_callArgs, methodItem, site);
     }
     else if (call->IsVirtual())
     {
@@ -2966,7 +2992,7 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
     }
     else
     {
-        Emit(call->NeedsNullCheck() ? INTOP_CALL_NULLCHECK : INTOP_CALL, dst, m_callArgs, DataItem(method));
+        Emit(call->NeedsNullCheck() ? INTOP_CALL_NULLCHECK : INTOP_CALL, dst, m_callArgs, CallTarget(method));
     }
 
     // The callee may have to be compiled first, so the arguments are live during the call.
@@ -5360,6 +5386,7 @@ void InterpCodeGen::EmitAll()
     m_lastInstr = -1;
     m_prevInstr = -1;
     m_dataItems.clear();
+    m_callTargets.clear();
     m_asyncResumeInfos.clear();
     m_relocs.clear();
     m_argRanges.clear();
@@ -5657,7 +5684,7 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
     Compiler* comp = m_compiler;
 
     uint32_t codeSizeBytes      = (uint32_t)m_code.size() * sizeof(int32_t);
-    uint32_t bytecodeOffset     = (uint32_t)sizeof(InterpMethod*);
+    uint32_t bytecodeOffset     = (uint32_t)sizeof(InterpByteCodeStart);
     uint32_t interpMethodOffset = roundUp(bytecodeOffset + codeSizeBytes, (uint32_t)sizeof(void*));
     uint32_t dataItemsOffset    = interpMethodOffset + roundUp((uint32_t)sizeof(InterpMethod), (uint32_t)sizeof(void*));
     uint32_t suspendDataOffset  = dataItemsOffset + (uint32_t)(m_dataItems.size() * sizeof(void*));
@@ -5741,7 +5768,7 @@ void InterpCodeGen::BuildAsyncInfo(InterpByteCodeStart*    start,
     for (size_t i = 0; i < m_asyncResumeInfos.size(); i++)
     {
         const AsyncResumeInfo& info     = m_asyncResumeInfos[i];
-        const uint32_t         offset   = (uint32_t)sizeof(void*) + (uint32_t)info.slot * (uint32_t)sizeof(int32_t);
+        const uint32_t offset = (uint32_t)sizeof(InterpByteCodeStart) + (uint32_t)info.slot * (uint32_t)sizeof(int32_t);
         InterpAsyncSuspendData suspend  = {};
         suspend.resumeInfo.Resume       = (TARGET_SIZE_T)entryPoint;
         suspend.resumeInfo.DiagnosticIP = (info.slot >= 0) ? ((TARGET_SIZE_T)start + offset) : 0;
@@ -5800,7 +5827,7 @@ void InterpCodeGen::BuildEHInfo()
     }
     auto offsetOf = [this](BasicBlock* block) -> uint32_t {
         int32_t slot = (block == nullptr) ? (int32_t)m_code.size() : m_blockOffset[block->bbNum];
-        return (uint32_t)slot * (uint32_t)sizeof(int32_t) + (uint32_t)sizeof(void*);
+        return (uint32_t)slot * (uint32_t)sizeof(int32_t) + (uint32_t)sizeof(InterpByteCodeStart);
     };
     comp->eeSetEHcount(comp->compHndBBtabCount);
     EHblkDsc* previous = nullptr;
@@ -5896,7 +5923,8 @@ void InterpCodeGen::BuildILMappings()
     for (unsigned i = 0; i < (unsigned)m_ilMappings.size(); i++)
     {
         const ILMapping& mapping = m_ilMappings[i];
-        const uint32_t   offset  = (uint32_t)mapping.slot * (uint32_t)sizeof(int32_t) + (uint32_t)sizeof(void*);
+        const uint32_t   offset =
+            (uint32_t)mapping.slot * (uint32_t)sizeof(int32_t) + (uint32_t)sizeof(InterpByteCodeStart);
         comp->eeSetLIinfo(i, offset, mapping.kind, mapping.location);
     }
     comp->eeSetLIdone();
@@ -5908,7 +5936,7 @@ void InterpCodeGen::BuildILMappings()
 void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
 {
     Compiler* comp       = m_compiler;
-    uint32_t  codeLength = codeSizeBytes + (uint32_t)sizeof(void*);
+    uint32_t  codeLength = codeSizeBytes + (uint32_t)sizeof(InterpByteCodeStart);
 
     IAllocator*    allocator = new (comp, CMK_GC) CompIAllocator(comp->getAllocatorGC());
     GcInfoEncoder* encoder =
@@ -6033,8 +6061,8 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
     for (size_t i = 0; i < m_argRanges.size(); i++)
     {
         unsigned slot  = (unsigned)(m_argRanges[i].offset - m_callArgs) / 8;
-        uint32_t start = (uint32_t)m_argRanges[i].start * 4 + (uint32_t)sizeof(void*);
-        uint32_t end   = min((uint32_t)m_argRanges[i].end * 4 + (uint32_t)sizeof(void*) + 1, codeLength);
+        uint32_t start = (uint32_t)m_argRanges[i].start * 4 + (uint32_t)sizeof(InterpByteCodeStart);
+        uint32_t end   = min((uint32_t)m_argRanges[i].end * 4 + (uint32_t)sizeof(InterpByteCodeStart) + 1, codeLength);
         // The ranges of one slot are in order. They meet if the result of a call is an argument of the next one.
         if (start > liveEnd[slot])
         {

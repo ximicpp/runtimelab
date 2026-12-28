@@ -304,6 +304,7 @@ RETAIL_CONFIG_STRING_INFO(EXTERNAL_InterpTieringExcludeAssemblies, W("InterpTier
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpOSR, W("InterpOSR"), 1, "With InterpTieredCompilation: let a method that is still in a loop when its optimized version is ready continue with optimized bytecode (on-stack replacement). 0: off.")
 RETAIL_CONFIG_DWORD_INFO(UNSUPPORTED_InterpOSRLimit, W("InterpOSRLimit"), 10000, "Number of loop iterations, after a method has been optimized, that lead to InterpOSR")
 RETAIL_CONFIG_DWORD_INFO(UNSUPPORTED_InterpOSRStress, W("InterpOSRStress"), 0, "For testing: calls always run the first version of a method. Loops switch to optimized bytecode at this iteration.")
+RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpRememberTargets, W("InterpRememberTargets"), 1, "Let the call sites of interpreted methods remember the bytecode of their targets. 0: off.")
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookahead, W("InterpLookahead"), 0, "Maximum number of background threads that compile the callees of interpreted methods before they are called. 0: off.")
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookaheadMaxCost, W("InterpLookaheadMaxCost"), 24, "How unlikely the call of a method may be for InterpLookahead to compile it. A call that always runs costs 1, a conditional call 14.")
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookaheadLog, W("InterpLookaheadLog"), 0, "Print the number of methods that InterpLookahead has compiled to stderr at exit.")

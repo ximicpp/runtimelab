@@ -178,6 +178,7 @@ class InterpCodeGen
     jitstd::vector<FrameSlot>   m_zeroedSlots; // of the locals, from m_zeroStart on
     jitstd::vector<int32_t>     m_code;
     jitstd::vector<void*>       m_dataItems;
+    jitstd::vector<int32_t>     m_callTargets; // the InterpCallTargets in m_dataItems
     jitstd::vector<NodeInfo>    m_nodes;
     jitstd::vector<BranchReloc> m_relocs;
     jitstd::vector<ArgRange>    m_argRanges;
@@ -214,6 +215,8 @@ class InterpCodeGen
     bool    IsBackEdge(BasicBlock* target);
     int32_t DataItem(void* value);
     int32_t NewDataItem(void* value);
+    int32_t NewDataItems(void* first, size_t size);
+    int32_t CallTarget(CORINFO_METHOD_HANDLE method);
     int32_t HelperData(const CORINFO_CONST_LOOKUP& lookup);
 
     // Combined instructions

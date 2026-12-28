@@ -118,6 +118,11 @@ public:
         return GetDataItemIndexForT(lookup);
     }
 
+    int32_t GetDataItemIndex(const InterpCallTarget& target)
+    {
+        return GetDataItemIndexForT(target);
+    }
+
 private:
     template<typename T>
     int32_t GetDataItemIndexForT(const T& lookup);
@@ -779,6 +784,9 @@ private:
     void* GetDataItemAtIndex(int32_t index);
     void* GetAddrOfDataItemAtIndex(int32_t index);
     int32_t GetMethodDataItemIndex(CORINFO_METHOD_HANDLE mHandle);
+    int32_t GetCallTargetDataItemIndex(CORINFO_METHOD_HANDLE mHandle);
+    int32_t GetNewVirtualCallSiteDataItemIndex();
+    int32_t GetNewDelegateCallSiteDataItemIndex(CORINFO_METHOD_HANDLE mHandle);
     int32_t GetDataForHelperFtn(CorInfoHelpFunc ftn);
 
     void CreateSynchronizedRetValVar();

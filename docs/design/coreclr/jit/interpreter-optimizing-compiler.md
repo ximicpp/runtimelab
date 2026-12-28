@@ -50,6 +50,7 @@ executable.
 | `DOTNET_InterpTieringThreshold` | 1000 (`3E8`) | How hot a method has to be. A call counts 32, a loop iteration counts 1. |
 | `DOTNET_InterpTieringExcludeAssemblies` | none | Simple names of assemblies, separated by semicolons or white space. Case does not matter. Their methods are not optimized. |
 | `DOTNET_InterpOSR` | 1 | 0: a loop that already runs keeps its bytecode, see [On-stack replacement](#on-stack-replacement). |
+| `DOTNET_InterpRememberTargets` | 1 | 0: calls look up the bytecode of their target each time, see [Call sites](#call-sites). |
 | `DOTNET_InterpLookahead` | 0 | 0: off. Otherwise the maximum number of background threads that compile methods before their first call, see [Lookahead](#lookahead). It does not depend on the other settings. |
 | `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
 | `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
@@ -84,6 +85,7 @@ The optimizer is not loaded, no counters are emitted and no thread is created. S
 - Calls between interpreted methods, and between interpreted and compiled methods, take fewer steps. Most virtual methods of boxed
   structs are called without the unboxing stub.
 - The interpreter's own compiler is faster.
+- Calls remember the bytecode of their target, see [Call sites](#call-sites).
 - On 64-bit platforms, the interpreter stack of a thread can grow to 8 MB, see [Frame](#frame).
 - Each instruction has its own function on arm64 and linux-x64 if the C++ compiler supports it (on linux-x64, clang 22 or newer), see
   [Execution](#execution).
@@ -485,6 +487,21 @@ The source of the instructions is the same for both forms. Macros such as `INTOP
 or a function, see `interpexechandlers.h`. All other platforms use the loop, and so do Debug builds: without optimizations, the
 functions are too large for the distances in the opcodes. The same is true with the undefined behavior sanitizer. On x64, builds with
 the address sanitizer use the loop too, because the functions don't compile there.
+
+### Call sites
+
+`INTOP_CALL`, `INTOP_CALLVIRT` and `INTOP_CALLDELEGATE` remember the bytecode of the first target that is interpreted, together with
+the object's type or the delegate's entry point (see `InterpCallTarget` in `interpmethod.h`). The next call with this target reads
+neither the `MethodDesc` nor the `InterpMethod` of the callee. Without this, a call waits for four loads that depend on each other.
+
+A call site must not start bytecode that has been replaced, for example by the optimizer, a profiler or a debugger. The number of
+call sites that remember it is not known, so the bytecode itself says that it is out of date. The size of its frame is stored in
+front of it, and each call compares the size with the rest of the stack anyway. `StopCallsToInterpreterCode` sets it to a value that
+never fits (`INTERP_ASK_METHOD_FOR_CODE`). The call then takes the long way through the `MethodDesc` and remembers the new bytecode.
+
+What a call site remembers lives as long as the bytecode of the caller. Therefore it never remembers a dynamic method, nor a type or
+method of a collectible assembly, unless the caller belongs to the same `LoaderAllocator`. A thread can see the fields of a call
+site in any order: the bytecode is empty or belongs to the target in the fields before it, and these do not change once they are set.
 
 ### Resuming after a catch
 

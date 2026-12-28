@@ -921,8 +921,8 @@ int32_t InterpCompiler::GetLiveEndOffset(int32_t var)
 
 static uint32_t ConvertOffset(int32_t offset)
 {
-    // FIXME Once the VM moved the InterpMethod* to code header, we don't need to add a pointer size to the offset
-    return offset * sizeof(int32_t) + sizeof(void*);
+    // FIXME Once the VM moved the InterpMethod* to code header, we don't need to add the size of the header to the offset
+    return offset * sizeof(int32_t) + sizeof(InterpByteCodeStart);
 }
 
 int32_t* InterpCompiler::EmitCodeIns(int32_t *ip, InterpInst *ins, TArray<Reloc*, MemPoolAllocator> *relocs)
@@ -3622,6 +3622,36 @@ int32_t InterpCompiler::GetMethodDataItemIndex(CORINFO_METHOD_HANDLE mHandle)
     return GetDataItemIndex((void*)mHandle);
 }
 
+// See InterpCallTarget
+int32_t InterpCompiler::GetCallTargetDataItemIndex(CORINFO_METHOD_HANDLE mHandle)
+{
+    InterpCallTarget target = {};
+    target.methodHnd = mHandle;
+    return m_genericLookupToDataItemIndex.GetDataItemIndex(target);
+}
+
+// See InterpVirtualCallSite
+int32_t InterpCompiler::GetNewVirtualCallSiteDataItemIndex()
+{
+    int32_t index = GetNewDataItemIndex(nullptr);
+    for (size_t i = 1; i < sizeof(InterpVirtualCallSite) / sizeof(void*); i++)
+    {
+        GetNewDataItemIndex(nullptr);
+    }
+    return index;
+}
+
+// See InterpDelegateCallSite
+int32_t InterpCompiler::GetNewDelegateCallSiteDataItemIndex(CORINFO_METHOD_HANDLE mHandle)
+{
+    int32_t index = GetNewDataItemIndex(mHandle);
+    for (size_t i = 1; i < sizeof(InterpDelegateCallSite) / sizeof(void*); i++)
+    {
+        GetNewDataItemIndex(nullptr);
+    }
+    return index;
+}
+
 int32_t InterpCompiler::GetDataForHelperFtn(CorInfoHelpFunc ftn)
 {
     // Interpreter-TODO: Find an existing data item index for this helper if possible and reuse it
@@ -4711,7 +4741,7 @@ void InterpCompiler::EmitPushLdvirtftn(int thisVar, CORINFO_RESOLVED_TOKEN* pRes
     callArgs[3] = CALL_ARGS_TERMINATOR;
 
     AddIns(INTOP_CALL);
-    m_pLastNewIns->data[0] = GetMethodDataItemIndex(getVirtualFunctionPtrHelper);
+    m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(getVirtualFunctionPtrHelper);
     m_pLastNewIns->SetDVar(dVar);
     m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
     m_pLastNewIns->flags |= INTERP_INST_FLAG_CALL;
@@ -5267,7 +5297,7 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
         m_compHnd->getAsyncInfo(&asyncInfo);
 
         AddIns(INTOP_CALL);
-        m_pLastNewIns->data[0] = GetMethodDataItemIndex(asyncInfo.restoreContextsMethHnd);
+        m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(asyncInfo.restoreContextsMethHnd);
         m_pLastNewIns->SetDVar(dVar);
         m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
 
@@ -5903,7 +5933,18 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
                     }
                 }
                 AddIns(opcode);
-                m_pLastNewIns->data[0] = GetMethodDataItemIndex(callInfo.hMethod);
+                if (opcode == INTOP_CALL || opcode == INTOP_CALL_NULLCHECK)
+                {
+                    m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(callInfo.hMethod);
+                }
+                else if (isDelegateInvoke)
+                {
+                    m_pLastNewIns->data[0] = GetNewDelegateCallSiteDataItemIndex(callInfo.hMethod);
+                }
+                else
+                {
+                    m_pLastNewIns->data[0] = GetMethodDataItemIndex(callInfo.hMethod);
+                }
                 if (isPInvoke && !isMarshaledPInvoke)
                 {
                     CORINFO_CONST_LOOKUP lookup;
@@ -5967,12 +6008,7 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
             // Traditional virtual call. In theory we could optimize this to using the vtable
             AddIns(tailcall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT);
             m_pLastNewIns->data[0] = GetDataItemIndex(callInfo.hMethod);
-            // Reserved slots for caching DispatchToken and its hash
-            m_pLastNewIns->data[1] = GetNewDataItemIndex(nullptr);
-            int32_t secondCache = GetNewDataItemIndex(nullptr);
-#ifdef DEBUG
-            assert(secondCache == (m_pLastNewIns->data[1] + 1));
-#endif
+            m_pLastNewIns->data[1] = GetNewVirtualCallSiteDataItemIndex();
             break;
         }
         case CORINFO_VIRTUALCALL_LDVIRTFTN:
@@ -6009,11 +6045,7 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
             {
                 AddIns(tailcall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT);
                 m_pLastNewIns->data[0] = GetDataItemIndex(callInfo.hMethod);
-                m_pLastNewIns->data[1] = GetNewDataItemIndex(nullptr);
-                int32_t secondCache = GetNewDataItemIndex(nullptr);
-#ifdef DEBUG
-                assert(secondCache == (m_pLastNewIns->data[1] + 1));
-#endif
+                m_pLastNewIns->data[1] = GetNewVirtualCallSiteDataItemIndex();
             }
             break;
 
@@ -6305,7 +6337,7 @@ void InterpCompiler::WrapTopOfStackInAwait()
     }
 
     AddIns(INTOP_CALL);
-    m_pLastNewIns->data[0] = GetMethodDataItemIndex(awaitMethod);
+    m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(awaitMethod);
     m_pLastNewIns->SetDVar(dVar);
     m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
     m_pLastNewIns->flags |= INTERP_INST_FLAG_CALL;
@@ -9368,7 +9400,7 @@ void InterpCompiler::GenerateCode(CORINFO_METHOD_INFO* methodInfo)
         int32_t dVar = m_pStackPointer[0].var;
 
         AddIns(INTOP_CALL);
-        m_pLastNewIns->data[0] = GetMethodDataItemIndex(asyncInfo.captureContextsMethHnd);
+        m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(asyncInfo.captureContextsMethHnd);
         m_pLastNewIns->SetDVar(dVar);
         m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
 
@@ -11380,7 +11412,7 @@ retry_emit:
                 callArgs[2] = CALL_ARGS_TERMINATOR;
 
                 AddIns(INTOP_CALL);
-                m_pLastNewIns->data[0] = GetMethodDataItemIndex(getRefAnyHelper);
+                m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(getRefAnyHelper);
                 m_pLastNewIns->SetDVar(dVar);
                 m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
                 m_pLastNewIns->flags |= INTERP_INST_FLAG_CALL;
