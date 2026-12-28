@@ -4244,9 +4244,9 @@ bool CordbFrame::IsContainedInFrame(CORDB_ADDRESS fp)
 
     CORDB_ADDRESS sp = fp;
 
-    // On x86, the runtime sends CallerSP - sizeof(TADDR) as the frame pointer
-    // for exception notifications (see GetSpForDiagnosticReporting). Since this
-    // does not account for the stack parameter size, we adjust for it here.
+    // Older x86 runtimes send CallerSP - sizeof(TADDR) as the frame pointer for
+    // exception notifications (see GetSpForDiagnosticReporting). Since this does
+    // not account for the stack parameter size, we adjust for it here.
     if (sp > stackEnd)
     {
         CordbNativeFrame * pNativeFrame = GetAsNativeFrame();

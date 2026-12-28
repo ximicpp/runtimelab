@@ -8,6 +8,7 @@
 
 #include "codegen.h"
 #include "codegeninterp.h"
+#include "patchpointinfo.h"
 #include "jitstd/algorithm.h"
 #include "interpdump.h"
 
@@ -46,12 +47,22 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
     , m_structTemps(compiler->getAllocator(CMK_Codegen))
     , m_consts(compiler->getAllocator(CMK_Codegen))
     , m_zeroedSlots(compiler->getAllocator(CMK_Codegen))
+    , m_refGaps(compiler->getAllocator(CMK_Codegen))
+    , m_refLocals(compiler->getAllocator(CMK_Codegen))
+    , m_callSites(compiler->getAllocator(CMK_Codegen))
+    , m_deadTemps(compiler->getAllocator(CMK_Codegen))
+    , m_deadRefTable(compiler->getAllocator(CMK_Codegen))
+#ifdef DEBUG
+    , m_structResults(compiler->getAllocator(CMK_Codegen))
+#endif
     , m_code(compiler->getAllocator(CMK_Codegen))
     , m_dataItems(compiler->getAllocator(CMK_Codegen))
+    , m_callTargets(compiler->getAllocator(CMK_Codegen))
     , m_nodes(compiler->getAllocator(CMK_Codegen))
     , m_relocs(compiler->getAllocator(CMK_Codegen))
     , m_argRanges(compiler->getAllocator(CMK_Codegen))
     , m_ilMappings(compiler->getAllocator(CMK_Codegen))
+    , m_asyncResumeInfos(compiler->getAllocator(CMK_Codegen))
     , m_toRelease(compiler->getAllocator(CMK_Codegen))
 {
     for (int i = 0; i < TK_Count; i++)
@@ -61,12 +72,22 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
 }
 
 //------------------------------------------------------------------------
-// Bailout: Stop generating bytecode for this method. The JIT returns CORJIT_SKIPPED.
+// interpSkipMethod: Leave the method to the interpreter's own compiler. The JIT returns CORJIT_SKIPPED.
 //
+void DECLSPEC_NORETURN interpSkipMethod(Compiler* comp, const char* reason)
+{
+    JITDUMP("Interpreter JIT skips the method: %s\n", reason);
+    // If only the inlining of a method fails, its caller is still compiled
+    if (!comp->compIsForInlining())
+    {
+        JitMetadata::report(comp, JitMetadata::InterpSkipReason, reason, strlen(reason));
+    }
+    fatal(CORJIT_SKIPPED);
+}
+
 void InterpCodeGen::Bailout(const char* reason)
 {
-    JITDUMP("Interpreter codegen bailout: %s\n", reason);
-    fatal(CORJIT_SKIPPED);
+    interpSkipMethod(m_compiler, reason);
 }
 
 //------------------------------------------------------------------------
@@ -145,6 +166,41 @@ int32_t InterpCodeGen::NewDataItem(void* value)
     return (int32_t)m_dataItems.size() - 1;
 }
 
+// Data items for a struct of `size` bytes that the runtime fills in, except for the first pointer
+int32_t InterpCodeGen::NewDataItems(void* first, size_t size)
+{
+    assert((size % sizeof(void*)) == 0);
+    int32_t index = NewDataItem(first);
+    for (size_t i = 1; i < size / sizeof(void*); i++)
+    {
+        NewDataItem(nullptr);
+    }
+    return index;
+}
+
+// An InterpVirtualCallSite or InterpDelegateCallSite
+int32_t InterpCodeGen::NewCallSite(void* first, size_t size)
+{
+    int32_t index = NewDataItems(first, size);
+    // Only the first version of a method finds out what the optimizer can guess
+    m_dataItems.back() = (void*)INTERP_NO_GUESS;
+    return index;
+}
+
+// The InterpCallTarget of a method
+int32_t InterpCodeGen::CallTarget(CORINFO_METHOD_HANDLE method)
+{
+    for (int32_t index : m_callTargets)
+    {
+        if (m_dataItems[index] == method)
+        {
+            return index;
+        }
+    }
+    m_callTargets.push_back(NewDataItems(method, sizeof(InterpCallTarget)));
+    return m_callTargets.back();
+}
+
 int32_t InterpCodeGen::DataItem(void* value)
 {
     for (size_t i = 0; i < m_dataItems.size(); i++)
@@ -157,10 +213,8 @@ int32_t InterpCodeGen::DataItem(void* value)
     return NewDataItem(value);
 }
 
-int32_t InterpCodeGen::HelperData(CorInfoHelpFunc helper)
+int32_t InterpCodeGen::HelperData(const CORINFO_CONST_LOOKUP& lookup)
 {
-    CORINFO_CONST_LOOKUP lookup;
-    m_compiler->info.compCompHnd->getHelperFtn(helper, &lookup, nullptr);
     InterpHelperDataBits bits;
     bits.accessType           = lookup.accessType;
     bits.addressDataItemIndex = (uint32_t)DataItem(lookup.addr);
@@ -183,6 +237,10 @@ int32_t InterpCodeGen::AllocTemp(TempKind kind)
     {
         int32_t offset = m_freeTemps[kind].back();
         m_freeTemps[kind].pop_back();
+        if (kind == TK_Ref)
+        {
+            StartRefTemp(offset);
+        }
         return offset;
     }
     if (m_final && (m_tempCur[kind] == m_tempMax[kind]))
@@ -192,6 +250,10 @@ int32_t InterpCodeGen::AllocTemp(TempKind kind)
     int32_t offset = m_tempBase[kind] + m_tempCur[kind] * (int32_t)INTERP_STACK_SLOT_SIZE;
     m_tempCur[kind]++;
     m_tempMax[kind] = max(m_tempMax[kind], m_tempCur[kind]);
+    if (kind == TK_Ref)
+    {
+        StartRefTemp(offset);
+    }
     return offset;
 }
 
@@ -239,6 +301,11 @@ void InterpCodeGen::ReleaseConsumed(size_t mark)
         else
         {
             m_freeTemps[kind].push_back(value);
+            if ((kind == TK_Ref) && (m_refTemps != nullptr))
+            {
+                // This can be in the middle of argument setup, so the temp counts as used during the current call.
+                m_refTemps[(value - m_tempBase[TK_Ref]) / 8].deadFrom = (int32_t)m_callSites.size();
+            }
         }
     }
 }
@@ -268,6 +335,11 @@ void InterpCodeGen::RemoveLastInstr()
     }
     m_lastInstr = m_prevInstr;
     m_prevInstr = -1;
+    if (!m_callSites.empty() && (m_callSites.back().returnSlot == (int32_t)m_code.size()))
+    {
+        // The instruction that takes over the work can write to a slot that is recorded as dead at this address
+        m_callSites.back().nextPosition = INT32_MAX;
+    }
 }
 
 //------------------------------------------------------------------------
@@ -411,7 +483,21 @@ int32_t InterpCodeGen::LocalOffset(GenTreeLclVarCommon* node)
 // Fields that live inside a struct do not have a slot of their own, so small stores must not touch the rest.
 bool InterpCodeGen::IsSmallInPlace(LclVarDsc* varDsc)
 {
-    return varTypeIsSmall(varDsc) && varDsc->lvIsStructField;
+    return varTypeIsSmall(varDsc) && varDsc->lvIsStructField && !IsSmallRegister(varDsc);
+}
+
+// Is this a small field of a promoted struct that native code would keep in a register? Then it can have all 32 bits
+// here too: the JIT adds a cast to each read that needs one.
+bool InterpCodeGen::IsSmallRegister(LclVarDsc* varDsc)
+{
+    return varTypeIsSmall(varDsc) && varDsc->lvIsStructField && varDsc->lvTracked && !varDsc->lvDoNotEnregister &&
+           !varDsc->IsAddressExposed() && !IsInParent(varDsc) INDEBUG(&&(JitConfig.JitInterpSmallFields() != 0));
+}
+
+// Does a read of the local have to extend the value?
+bool InterpCodeGen::IsExtendedOnLoad(LclVarDsc* varDsc)
+{
+    return varDsc->lvNormalizeOnLoad() && !IsSmallRegister(varDsc);
 }
 
 // Does the local live inside of the struct that it is a field of, instead of in slots of its own?
@@ -420,6 +506,49 @@ bool InterpCodeGen::IsInParent(LclVarDsc* varDsc)
     return varDsc->lvIsStructField &&
            (m_compiler->lvaGetDesc(varDsc->lvParentLcl)->lvIsParam ||
             (m_compiler->lvaGetPromotionType(varDsc->lvParentLcl) == Compiler::PROMOTION_TYPE_DEPENDENT));
+}
+
+//------------------------------------------------------------------------
+// On-stack replacement
+//
+// The method continues in the frame of the interpreter's first version. The arguments stay where they are. An IL local
+// that is still needed is copied from its old slot to an ordinary one before anything else happens, so it can share
+// slots with other locals and live in several slots like in any other method. Two kinds of locals keep their old slot:
+// those that other code may have the address of, and pinned ones.
+//
+
+// The offset of the local, or of the struct field that it holds, in the frame of the first version
+int32_t InterpCodeGen::OsrSlot(unsigned lclNum)
+{
+    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+    if (varDsc->lvIsStructField)
+    {
+        return OsrSlot(varDsc->lvParentLcl) + (int32_t)varDsc->lvFldOffset;
+    }
+    return m_compiler->lvaOSRLocalTier0FrameOffset(lclNum);
+}
+
+bool InterpCodeGen::StaysInOsrSlot(unsigned lclNum)
+{
+    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+    return varDsc->lvIsOSRLocal && !varDsc->lvIsParam && (varDsc->IsAddressExposed() || varDsc->lvPinned);
+}
+
+bool InterpCodeGen::IsLiveAtOsrEntry(unsigned lclNum)
+{
+    LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+    if (varDsc->lvPromoted)
+    {
+        for (unsigned i = 0; i < varDsc->lvFieldCnt; i++)
+        {
+            if (IsLiveAtOsrEntry(varDsc->lvFieldLclStart + i))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    return !varDsc->lvTracked || VarSetOps::IsMember(m_compiler, m_compiler->fgFirstBB->bbLiveIn, varDsc->lvVarIndex);
 }
 
 // Calls write their result in full slots. May a result of this size be written to a local address without touching
@@ -1117,8 +1246,7 @@ void InterpCodeGen::AnalyzeBlock(BasicBlock* block)
                 case GT_LCL_FLD:
                 {
                     LclVarDsc* varDsc  = m_compiler->lvaGetDesc(node->AsLclVarCommon());
-                    bool       isSmall = varTypeIsSmall(node) &&
-                                   (node->OperIs(GT_LCL_FLD) || IsSmallInPlace(varDsc) || varDsc->lvNormalizeOnLoad());
+                    bool       isSmall = varTypeIsSmall(node) && (node->OperIs(GT_LCL_FLD) || IsExtendedOnLoad(varDsc));
                     if (!isSmall && CanMoveLocalRead(i, root, node->AsLclVarCommon()))
                     {
                         Contain(info, root);
@@ -1176,6 +1304,10 @@ void InterpCodeGen::AnalyzeBlock(BasicBlock* block)
                     {
                         Contain(info, root);
                     }
+                    break;
+
+                case GT_INIT_VAL:
+                    Contain(info, root);
                     break;
 
                 case GT_BLK:
@@ -1558,6 +1690,13 @@ bool InterpCodeGen::IsScaledIndex(const AddrMode& am, var_types type)
     return (am.index != nullptr) && !am.index64 && (am.scale == (ssize_t)genTypeSize(type));
 }
 
+// EmitInitBlock: Set all bytes of a block to the same value
+void InterpCodeGen::EmitInitBlock(int32_t addr, GenTree* data, unsigned size)
+{
+    int32_t value = Use(data->OperIs(GT_INIT_VAL) ? data->AsUnOp()->gtGetOp1() : data);
+    Emit(INTOP_INITBLK, addr, value, Constant((int64_t)size, /* is8 */ false));
+}
+
 //------------------------------------------------------------------------
 // EmitStructTo: Copy a struct value into the frame at offset dst.
 //
@@ -1568,7 +1707,11 @@ void InterpCodeGen::EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout
     {
         if (data->OperIs(GT_INIT_VAL) || (data->AsIntCon()->IconValue() != 0))
         {
-            Bailout("struct init with a value");
+            int32_t addr = AllocTemp(TK_Byref);
+            m_toRelease.push_back(EncodeRelease(TK_Byref, addr));
+            Emit(INTOP_LDLOCA, addr, dst);
+            EmitInitBlock(addr, data, size);
+            return;
         }
         if (size == 4)
         {
@@ -1669,7 +1812,8 @@ void InterpCodeGen::EmitBlockStore(GenTreeBlk* store)
     {
         if (data->OperIs(GT_INIT_VAL) || (data->AsIntCon()->IconValue() != 0))
         {
-            Bailout("block init with a value");
+            EmitInitBlock(base, data, size);
+            return;
         }
         Emit(INTOP_ZEROBLK_IMM, base, (int32_t)size);
         return;
@@ -2359,6 +2503,7 @@ void InterpCodeGen::EmitCast(GenTreeCast* cast, int32_t dst)
 void InterpCodeGen::EmitIntrinsic(GenTreeIntrinsic* node, int32_t dst)
 {
     bool         r4 = node->TypeIs(TYP_FLOAT);
+    bool         i8 = node->gtGetOp1()->TypeIs(TYP_LONG);
     InterpOpcode op;
     switch (node->gtIntrinsicName)
     {
@@ -2385,6 +2530,15 @@ void InterpCodeGen::EmitIntrinsic(GenTreeIntrinsic* node, int32_t dst)
             break;
         case NI_System_Math_MinNative:
             op = r4 ? INTOP_J_MIN_R4 : INTOP_J_MIN_R8;
+            break;
+        case NI_PRIMITIVE_LeadingZeroCount:
+            op = i8 ? INTOP_J_LZCNT_I8 : INTOP_J_LZCNT_I4;
+            break;
+        case NI_PRIMITIVE_PopCount:
+            op = i8 ? INTOP_J_POPCNT_I8 : INTOP_J_POPCNT_I4;
+            break;
+        case NI_PRIMITIVE_TrailingZeroCount:
+            op = i8 ? INTOP_J_TZCNT_I8 : INTOP_J_TZCNT_I4;
             break;
         default:
             Bailout("intrinsic");
@@ -2474,6 +2628,10 @@ void InterpCodeGen::CheckFrameGrowth()
     const size_t AnySize   = 2048; // Small frames don't matter
 
     size_t size = m_compiler->info.compMaxStack * (size_t)8;
+    if (m_compiler->opts.IsOSR())
+    {
+        size += (size_t)m_compiler->info.compPatchpointInfo->TotalFrameSize();
+    }
     for (unsigned lclNum = 0; lclNum < m_compiler->info.compLocalsCount; lclNum++)
     {
         LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
@@ -2546,6 +2704,13 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
         Op(INTOP_RETHROW);
         return true;
     }
+    if (helper == CORINFO_HELP_THROWEXACT)
+    {
+        // Not INTOP_J_HELPER_1: the native helper expects a compiled caller. It can't find the frame of the interpreter
+        // on a hardware shadow stack.
+        Emit(INTOP_J_THROW_EXACT, Use(call->gtArgs.GetArgByIndex(0)->GetNode()));
+        return true;
+    }
 
     if (helper == CORINFO_HELP_ARRADDR_ST)
     {
@@ -2561,16 +2726,27 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
         }
     }
 
-    int32_t args[5];
-    int     count = 0;
+    // The handlers for helpers pass up to five slots and return one. Other helpers have to be managed methods.
+    // Some helpers return a struct that holds just a reference, for example a RuntimeFieldHandle.
+    int  count = 0;
+    bool fits  = (call->gtArgs.GetRetBufferArg() == nullptr) && !varTypeIsFloating(call) &&
+                (!varTypeIsStruct(call) || (m_compiler->typGetObjLayout(call->gtRetClsHnd)->GetSize() == 8));
+    for (CallArg& arg : call->gtArgs.Args())
+    {
+        fits &= (count < MaxHelperArgs) && !varTypeIsStruct(arg.GetNode()) && !varTypeIsFloating(arg.GetNode());
+        count++;
+    }
+    if (!fits)
+    {
+        return false;
+    }
+
+    int32_t args[MaxHelperArgs];
+    count = 0;
     for (CallArg& arg : call->gtArgs.Args())
     {
         GenTree* node = arg.GetNode();
-        if ((count == 5) || varTypeIsStruct(node) || varTypeIsFloating(node))
-        {
-            Bailout("helper signature");
-        }
-        int32_t src = Use(node);
+        int32_t  src  = Use(node);
         if ((genTypeSize(genActualType(node)) == 4) && !node->OperIs(GT_CNS_INT))
         {
             // The handler passes whole 64-bit slots. Extend the value, native helpers may rely on it.
@@ -2581,20 +2757,201 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
         }
         args[count++] = src;
     }
-    // Some helpers return a struct that holds just a reference, for example a RuntimeFieldHandle.
-    if (varTypeIsFloating(call) ||
-        (varTypeIsStruct(call) && (m_compiler->typGetObjLayout(call->gtRetClsHnd)->GetSize() != 8)))
-    {
-        Bailout("helper return type");
-    }
+    CORINFO_CONST_LOOKUP lookup;
+    m_compiler->info.compCompHnd->getHelperFtn(helper, &lookup, nullptr);
+    EmitHelperCall(dst, lookup, args, count);
+    return true;
+}
+
+// EmitHelperCall: Call machine code with integer arguments. The handler loads them from their slots into registers.
+void InterpCodeGen::EmitHelperCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const int32_t* args, int count)
+{
     static const InterpOpcode ops[] = {INTOP_J_HELPER_0, INTOP_J_HELPER_1, INTOP_J_HELPER_2,
                                        INTOP_J_HELPER_3, INTOP_J_HELPER_4, INTOP_J_HELPER_5};
-    Emit(ops[count], dst, HelperData(helper));
+    static_assert(ArrLen(ops) == MaxHelperArgs + 1);
+    Emit(ops[count], dst, HelperData(target));
     for (int i = 0; i < count; i++)
     {
         Emit(args[i]);
     }
+}
+
+//------------------------------------------------------------------------
+// TryEmitDirectCall: Call a method that has machine code in the same way as a helper. This saves the call stub and the
+// copy of the arguments, about half of the instructions of such a call.
+//
+// The arguments have to be integers or references, and the result can't be a struct or a floating-point number. Other
+// calls use INTOP_CALL. So do calls of a method that nothing has called yet: it may turn out that its precompiled code
+// can't be used, and a call of its entry point would then enter the interpreter again.
+//
+bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
+{
+    if (INDEBUG((JitConfig.JitInterpDirectCalls() == 0) ||)(call->gtCallType != CT_USER_FUNC) ||
+        (call->gtControlExpr != nullptr) || call->IsVirtual() || call->IsDelegateInvoke() || call->IsPInvoke() ||
+        call->IsAsync() || call->IsTailCall() || varTypeIsStruct(call) || varTypeIsFloating(call) ||
+        call->gtArgs.HasRetBuffer())
+    {
+        return false;
+    }
+    int count = 0;
+    for (CallArg& arg : call->gtArgs.Args())
+    {
+        switch (arg.GetWellKnownArg())
+        {
+            case WellKnownArg::None:
+            case WellKnownArg::ThisPointer:
+            case WellKnownArg::InstParam:
+                break;
+            default:
+                return false;
+        }
+        if ((count == MaxHelperArgs) || varTypeIsStruct(arg.GetSignatureType()) || varTypeIsStruct(arg.GetNode()) ||
+            varTypeIsFloating(arg.GetSignatureType()))
+        {
+            return false;
+        }
+        count++;
+    }
+
+    CORINFO_CONST_LOOKUP target;
+    m_compiler->info.compCompHnd->getFunctionEntryPoint(call->gtCallMethHnd, &target);
+    if (target.addr == nullptr)
+    {
+        return false;
+    }
+
+    int32_t args[MaxHelperArgs];
+    int32_t next = m_callArgs;
+    count        = 0;
+    for (CallArg& arg : call->gtArgs.Args())
+    {
+        GenTree*  node = arg.GetNode();
+        var_types type = arg.GetSignatureType();
+        int32_t   src  = UseAs(type, node);
+        if (varTypeIsSmall(type) && !node->IsCnsIntOrI())
+        {
+            // The callee expects small integers to be extended to 32 bits. The upper half of the register is undefined
+            // on x64 and Arm64. RISC-V and LoongArch would need an extension to 64 bits here.
+            int32_t temp = AllocTemp(TK_Other);
+            m_toRelease.push_back(EncodeRelease(TK_Other, temp));
+            Emit(LocalLoadOp(type), temp, src);
+            src = temp;
+        }
+        args[count++] = src;
+        PlaceArg(&next, nullptr);
+    }
+    // The values of the arguments can be in the slots of the outgoing arguments, see ArgumentSlot.
+    m_maxCallArgs = max(m_maxCallArgs, next - m_callArgs);
+
+    if (call->NeedsNullCheck())
+    {
+        Emit(INTOP_J_NULLCHECK, args[0]);
+    }
+    // Managed methods return small integers extended to 32 bits. FCalls return 32 bits (FC_BOOL_RET and similar types).
+    EmitHelperCall(dst, target, args, count);
+    EndCallSite();
     return true;
+}
+
+//------------------------------------------------------------------------
+// impIsCompiledCalleeTooLarge: Check if a call of a method that has machine code is faster than interpreting the method
+// as a part of the caller.
+//
+// Arguments:
+//   method   - the callee, it has machine code
+//   methAttr - its attributes
+//   methInfo - its method info
+//
+// Notes:
+//   The call takes about as long as three simple statements. With a call stub it takes twice as long. The limit is a
+//   bit higher, because many small methods consist of a call, such as Dictionary<K, V>.TryGetValue.
+//
+//   fgFindJumpTargets makes an exception for methods that can call bytecode, see impMayCallBytecode. It also rejects
+//   methods with loops.
+//
+//   Instance methods of structs have no limit. If they are inlined, the struct no longer needs an address, and its
+//   fields can be independent locals. An example is List<T>.Enumerator.
+//
+bool Compiler::impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method,
+                                           unsigned              methAttr,
+                                           CORINFO_METHOD_INFO*  methInfo)
+{
+    if (methInfo->ILCodeSize <= (unsigned)JitConfig.JitInterpInlineCompiledMax())
+    {
+        return false;
+    }
+    if (((methAttr & CORINFO_FLG_STATIC) == 0) &&
+        ((info.compCompHnd->getClassAttribs(info.compCompHnd->getMethodClass(method)) & CORINFO_FLG_VALUECLASS) != 0))
+    {
+        return false;
+    }
+    if (methInfo->ILCodeSize > (unsigned)JitConfig.JitInterpInlineCompiledMaxStub())
+    {
+        return true;
+    }
+
+    // Does the call need a stub? See InterpCodeGen::TryEmitDirectCall.
+    CORINFO_SIG_INFO* sig  = &methInfo->args;
+    auto              fits = [](CorInfoType type) {
+        return !varTypeIsStruct(JITtype2varType(type)) && !varTypeIsFloating(JITtype2varType(type));
+    };
+    if (INDEBUG((JitConfig.JitInterpDirectCalls() == 0) ||) !fits(sig->retType) ||
+        ((sig->totalILArgs() + (sig->hasTypeArg() ? 1 : 0)) > InterpCodeGen::MaxHelperArgs))
+    {
+        return false;
+    }
+    CORINFO_ARG_LIST_HANDLE arg = sig->args;
+    for (unsigned i = 0; i < sig->numArgs; i++, arg = info.compCompHnd->getArgNext(arg))
+    {
+        CORINFO_CLASS_HANDLE argClass;
+        if (!fits(strip(info.compCompHnd->getArgType(sig, arg, &argClass))))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+//------------------------------------------------------------------------
+// impMayCallBytecode: Check if a virtual call in a method that has machine code is likely to call bytecode.
+//
+// Arguments:
+//   resolvedToken - the target of the callvirt instruction
+//
+// Return Value:
+//   true for calls of delegates, which often come from the caller, and for virtual methods that the class of the method
+//   declares or inherits. A base class with machine code calls the overrides of interpreted classes like this. The
+//   methods of Object don't count, because most of their overrides have machine code.
+//
+// Notes:
+//   A call from machine code into bytecode takes several times as long as a call between interpreted methods, and the
+//   optimizer can't inline its target.
+//
+bool Compiler::impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken)
+{
+    const unsigned attribs = info.compCompHnd->getMethodAttribs(resolvedToken->hMethod);
+    if ((attribs & CORINFO_FLG_DELEGATE_INVOKE) != 0)
+    {
+        return true;
+    }
+    if ((attribs & (CORINFO_FLG_VIRTUAL | CORINFO_FLG_FINAL)) != CORINFO_FLG_VIRTUAL)
+    {
+        return false;
+    }
+
+    // In shared generic code, compClassHnd is the shared class. The token has the class of the caller, for example
+    // Base<string>, but its method belongs to the shared class.
+    CORINFO_CLASS_HANDLE declaringClass = info.compCompHnd->getMethodClass(resolvedToken->hMethod);
+    if (declaringClass == impGetObjectClass())
+    {
+        return false;
+    }
+    CORINFO_CLASS_HANDLE cls = info.compClassHnd;
+    while ((cls != NO_CLASS_HANDLE) && (cls != resolvedToken->hClass) && (cls != declaringClass))
+    {
+        cls = info.compCompHnd->getParentType(cls);
+    }
+    return cls != NO_CLASS_HANDLE;
 }
 
 //------------------------------------------------------------------------
@@ -2628,14 +2985,6 @@ bool InterpCodeGen::IsNativeStructCall(GenTreeCall* call)
 
 void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
 {
-    if (call->IsTailCall())
-    {
-        Bailout("tail call");
-    }
-    if (call->IsAsync())
-    {
-        Bailout("async call");
-    }
     if (call->IsVarargs() || (call->IsUnmanaged() && (call->gtCallType != CT_INDIRECT)))
     {
         Bailout("call kind");
@@ -2669,13 +3018,29 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         }
     }
 
+    const bool isTailCall = call->IsTailCall();
+    if (isTailCall)
+    {
+        dst = AllocReturnHome();
+    }
+
+    CORINFO_METHOD_HANDLE method = call->gtCallMethHnd;
     if (call->IsHelperCall())
     {
-        if (retBuf != nullptr)
+        if (TryEmitHelper(call, dst))
         {
-            Bailout("helper with return buffer");
+            return;
         }
-        TryEmitHelper(call, dst);
+        CORINFO_CONST_LOOKUP lookup;
+        method = NO_METHOD_HANDLE;
+        m_compiler->info.compCompHnd->getHelperFtn(Compiler::eeGetHelperNum(call->gtCallMethHnd), &lookup, &method);
+        if (method == NO_METHOD_HANDLE)
+        {
+            Bailout("helper signature");
+        }
+    }
+    else if (TryEmitDirectCall(call, dst))
+    {
         return;
     }
 
@@ -2704,6 +3069,7 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
             case WellKnownArg::None:
             case WellKnownArg::ThisPointer:
             case WellKnownArg::InstParam:
+            case WellKnownArg::AsyncContinuation:
                 break;
             default:
                 Bailout("special argument");
@@ -2741,42 +3107,46 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
             // CalliFlags in interpretershared.h: PInvoke, SuppressGCTransition
             flags = (1 << 2) | (call->IsSuppressGCTransition() ? (1 << 1) : 0);
         }
-        Emit(INTOP_CALLI, dst, m_callArgs, target, DataItem(cookie), flags);
+        Emit(isTailCall ? INTOP_CALLI_TAIL : INTOP_CALLI, dst, m_callArgs, target, DataItem(cookie), flags);
     }
     else if (call->IsDelegateInvoke())
     {
-        Emit(INTOP_CALLDELEGATE, dst, m_callArgs, DataItem(call->gtCallMethHnd), sizeBeforeAlignment);
+        Emit(isTailCall ? INTOP_CALLDELEGATE_TAIL : INTOP_CALLDELEGATE, dst, m_callArgs,
+             NewCallSite(method, sizeof(InterpDelegateCallSite)), sizeBeforeAlignment);
     }
     else if (call->IsVirtualVtable())
     {
-        int32_t method = DataItem(call->gtCallMethHnd);
-        int32_t cache  = NewDataItem(nullptr);
-        NewDataItem(nullptr);
-        Emit(INTOP_CALLVIRT, dst, m_callArgs, method, cache);
+        int32_t methodItem = DataItem(method);
+        int32_t site       = NewCallSite(nullptr, sizeof(InterpVirtualCallSite));
+        Emit(isTailCall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT, dst, m_callArgs, methodItem, site);
     }
     else if (call->IsVirtual())
     {
         Bailout("stub call");
     }
-    else if (call->IsPInvoke() && !IsMarshaledPInvoke(call->gtCallMethHnd))
+    else if (call->IsPInvoke() && !IsMarshaledPInvoke(method))
     {
-        // As in the interpreter's compiler, because the call stub of the method remembers the native target
-        CORINFO_CONST_LOOKUP lookup;
-        m_compiler->info.compCompHnd->getAddressOfPInvokeTarget(call->gtCallMethHnd, &lookup);
-        if (lookup.accessType == IAT_PPVALUE)
+        EmitCallPInvoke(dst, method, call->IsSuppressGCTransition());
+    }
+    else if (isTailCall)
+    {
+        if (call->NeedsNullCheck())
         {
-            Bailout("indirect pinvoke target");
+            Emit(INTOP_J_NULLCHECK, m_callArgs);
         }
-        // PInvokeCallFlags in interpretershared.h: Indirect, SuppressGCTransition
-        int32_t flags =
-            ((lookup.accessType == IAT_PVALUE) ? (1 << 0) : 0) | (call->IsSuppressGCTransition() ? (1 << 1) : 0);
-        Emit(INTOP_CALL_PINVOKE, dst, m_callArgs, DataItem(call->gtCallMethHnd), DataItem(lookup.addr), flags);
+        Emit(INTOP_CALL_TAIL, dst, m_callArgs, DataItem(method));
     }
     else
     {
-        Emit(call->NeedsNullCheck() ? INTOP_CALL_NULLCHECK : INTOP_CALL, dst, m_callArgs,
-             DataItem(call->gtCallMethHnd));
+        Emit(call->NeedsNullCheck() ? INTOP_CALL_NULLCHECK : INTOP_CALL, dst, m_callArgs, CallTarget(method));
     }
+    EndCallSite();
+#ifdef DEBUG
+    if (m_final && ((retBuf != nullptr) || varTypeIsStruct(call)))
+    {
+        m_structResults.push_back({m_lastInstr, (int32_t)m_compiler->typGetObjLayout(call->gtRetClsHnd)->GetSize()});
+    }
+#endif
 
     // The callee may have to be compiled first, so the arguments are live during the call.
     if (m_final)
@@ -2819,6 +3189,13 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         }
     }
 
+    if (isTailCall)
+    {
+        // After a compiled method. An interpreted method returns to the caller of this one.
+        EmitReturnFrom(dst);
+        return;
+    }
+
     if (retTemp >= 0)
     {
         // The buffer is somewhere else, copy the result there.
@@ -2840,9 +3217,150 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
     }
 }
 
+void InterpCodeGen::EmitCallPInvoke(int32_t dst, CORINFO_METHOD_HANDLE method, bool suppressGCTransition)
+{
+    // As in the interpreter's compiler, because the call stub of the method remembers the native target
+    CORINFO_CONST_LOOKUP lookup;
+    m_compiler->info.compCompHnd->getAddressOfPInvokeTarget(method, &lookup);
+    if (lookup.accessType == IAT_PPVALUE)
+    {
+        Bailout("indirect pinvoke target");
+    }
+    // PInvokeCallFlags in interpretershared.h: Indirect, SuppressGCTransition
+    int32_t flags = ((lookup.accessType == IAT_PVALUE) ? (1 << 0) : 0) | (suppressGCTransition ? (1 << 1) : 0);
+    Emit(INTOP_CALL_PINVOKE, dst, m_callArgs, DataItem(method), DataItem(lookup.addr), flags);
+}
+
+//------------------------------------------------------------------------
+// EmitJmp: Call a method with the current values of this method's parameters, as a tail call.
+//
+void InterpCodeGen::EmitJmp(GenTreeVal* jmp)
+{
+    Compiler*             comp   = m_compiler;
+    CORINFO_METHOD_HANDLE method = (CORINFO_METHOD_HANDLE)jmp->gtVal1;
+
+    m_hasCall         = true;
+    int32_t dst       = AllocReturnHome();
+    int32_t next      = m_callArgs;
+    size_t  numRanges = m_argRanges.size();
+    for (unsigned lclNum = 0; lclNum < comp->info.compArgsCount; lclNum++)
+    {
+        if (lclNum == comp->info.compRetBuffArg)
+        {
+            continue;
+        }
+        LclVarDsc*   varDsc = comp->lvaGetDesc(lclNum);
+        ClassLayout* layout = varTypeIsStruct(varDsc) ? varDsc->GetLayout() : nullptr;
+        int32_t      offset = PlaceArg(&next, layout);
+        assert(!varDsc->lvPromoted);
+        if (layout != nullptr)
+        {
+            EmitStructMove(offset, m_lclOffset[lclNum], layout->GetSize());
+        }
+        else
+        {
+            Emit(LocalLoadOp(varDsc->TypeGet()), offset, m_lclOffset[lclNum]);
+        }
+        for (int32_t slot = 0; m_final && (slot < ((layout != nullptr) ? (int32_t)layout->GetSlotCount() : 1)); slot++)
+        {
+            if ((layout != nullptr) ? layout->IsGCPtr(slot) : varTypeIsGC(varDsc))
+            {
+                ArgRange range;
+                range.offset = offset + slot * 8;
+                m_argRanges.push_back(range);
+            }
+        }
+    }
+    m_maxCallArgs = max(m_maxCallArgs, next - m_callArgs);
+
+    JoinLastInstrs();
+    int32_t callStart = (int32_t)m_code.size();
+    if (((comp->info.compCompHnd->getMethodAttribs(method) & CORINFO_FLG_PINVOKE) != 0) && !IsMarshaledPInvoke(method))
+    {
+        EmitCallPInvoke(dst, method, /* suppressGCTransition */ false);
+    }
+    else
+    {
+        Emit(INTOP_CALL_TAIL, dst, m_callArgs, DataItem(method));
+    }
+    for (size_t i = numRanges; i < m_argRanges.size(); i++)
+    {
+        m_argRanges[i].start = callStart;
+        m_argRanges[i].end   = (int32_t)m_code.size();
+    }
+    EmitReturnFrom(dst);
+}
+
+// EmitReturnSuspend: Return a continuation instead of a result
+void InterpCodeGen::EmitReturnSuspend(GenTree* continuation)
+{
+    Emit(INTOP_SET_CONTINUATION, Use(continuation));
+
+    Compiler* comp = m_compiler;
+    unsigned  size = 0;
+    if ((m_retLayout != nullptr) || varTypeIsStruct(comp->info.compRetType))
+    {
+        size = comp->info.compCompHnd->getClassSize(comp->info.compMethodInfo->args.retTypeClass);
+    }
+    else if (comp->info.compRetType != TYP_VOID)
+    {
+        size = REGSIZE_BYTES;
+    }
+    Emit(INTOP_J_RET_SUSPEND, (int32_t)size);
+}
+
+// AsyncResumeInfoItem: Get the data item with the address of the resume info of a suspension point
+int32_t InterpCodeGen::AsyncResumeInfoItem(size_t state)
+{
+    while (m_asyncResumeInfos.size() <= state)
+    {
+        AsyncResumeInfo info;
+        info.dataItem = NewDataItem(nullptr);
+        m_asyncResumeInfos.push_back(info);
+    }
+    return m_asyncResumeInfos[state].dataItem;
+}
+
+// AllocReturnHome: Find a place for the result of a call that this method returns
+int32_t InterpCodeGen::AllocReturnHome()
+{
+    if (m_retLayout != nullptr)
+    {
+        return m_retHome;
+    }
+    var_types type = m_compiler->info.compRetType;
+    if (type == TYP_VOID)
+    {
+        return AllocReleased(TK_Other);
+    }
+    if (varTypeIsStruct(type))
+    {
+        int32_t temp = AllocStructTemp(m_compiler->typGetObjLayout(m_compiler->info.compMethodInfo->args.retTypeClass));
+        m_toRelease.push_back(EncodeRelease(TK_Count, temp));
+        return m_structTemps[temp].offset;
+    }
+    return AllocReleased(KindOf(type));
+}
+
+// AllocReleased: Allocate a temp that is free again after the current node
+int32_t InterpCodeGen::AllocReleased(TempKind kind)
+{
+    int32_t temp = AllocTemp(kind);
+    m_toRelease.push_back(EncodeRelease(kind, temp));
+    return temp;
+}
+
+// HasLocallocMemory: Whether the frame can have memory of a localloc that the return has to free
+bool InterpCodeGen::HasLocallocMemory()
+{
+    // The first version of an OSR method has allocated memory also if the size is small and constant, which makes it a
+    // local here
+    return m_compiler->compLocallocUsed || (m_compiler->opts.IsOSR() && m_compiler->compLocallocSeen);
+}
+
 void InterpCodeGen::EmitReturnStruct(int32_t src, unsigned size)
 {
-    Emit(m_compiler->compLocallocUsed ? INTOP_RET_VT_LOCALLOC : INTOP_RET_VT, src, (int32_t)size);
+    Emit(HasLocallocMemory() ? INTOP_RET_VT_LOCALLOC : INTOP_RET_VT, src, (int32_t)size);
 }
 
 void InterpCodeGen::EmitReturn(GenTree* node)
@@ -2856,7 +3374,7 @@ void InterpCodeGen::EmitReturn(GenTree* node)
     GenTree* value = node->AsOp()->GetReturnValue();
     if (node->TypeIs(TYP_VOID) || (value == nullptr))
     {
-        Op(comp->compLocallocUsed ? INTOP_RET_VOID_LOCALLOC : INTOP_RET_VOID);
+        Op(HasLocallocMemory() ? INTOP_RET_VOID_LOCALLOC : INTOP_RET_VOID);
         return;
     }
     if (varTypeIsStruct(value) || value->OperIs(GT_FIELD_LIST))
@@ -2893,9 +3411,24 @@ void InterpCodeGen::EmitReturn(GenTree* node)
         EmitReturnStruct(src, layout->GetSize());
         return;
     }
-    int32_t src = Use(value);
+    EmitReturnFrom(Use(value));
+}
+
+// EmitReturnFrom: Return the value at this offset of the frame
+void InterpCodeGen::EmitReturnFrom(int32_t src)
+{
+    Compiler* comp = m_compiler;
+    if (m_retLayout != nullptr)
+    {
+        assert(src == m_retHome);
+        EmitReturnStruct(m_retHome, m_retLayout->GetSize());
+        return;
+    }
     switch (comp->info.compRetType)
     {
+        case TYP_VOID:
+            Op(HasLocallocMemory() ? INTOP_RET_VOID_LOCALLOC : INTOP_RET_VOID);
+            break;
         case TYP_BYTE:
             Emit(INTOP_RET_I1, src);
             break;
@@ -2912,7 +3445,7 @@ void InterpCodeGen::EmitReturn(GenTree* node)
             EmitReturnStruct(src, comp->info.compCompHnd->getClassSize(comp->info.compMethodInfo->args.retTypeClass));
             break;
         default:
-            if (comp->compLocallocUsed)
+            if (HasLocallocMemory())
             {
                 Emit(INTOP_RET_LOCALLOC, src);
             }
@@ -2935,7 +3468,7 @@ void InterpCodeGen::EmitValue(GenTree* node, int32_t dst)
         {
             LclVarDsc* varDsc = m_compiler->lvaGetDesc(node->AsLclVar());
             var_types  type   = node->TypeGet();
-            if (varTypeIsSmall(type) && !IsSmallInPlace(varDsc) && !varDsc->lvNormalizeOnLoad())
+            if (varTypeIsSmall(type) && !IsExtendedOnLoad(varDsc))
             {
                 type = TYP_INT;
             }
@@ -2960,6 +3493,18 @@ void InterpCodeGen::EmitValue(GenTree* node, int32_t dst)
         case GT_CATCH_ARG:
             Emit(INTOP_LOAD_EXCEPTION, dst);
             break;
+
+        case GT_ASYNC_CONTINUATION:
+            Emit(INTOP_GET_CONTINUATION, dst);
+            break;
+
+        case GT_ASYNC_RESUME_INFO:
+        {
+            // BuildOutput knows the address
+            size_t state = node->AsVal()->gtVal1;
+            Emit(INTOP_LDPTR, dst, AsyncResumeInfoItem(state));
+            break;
+        }
 
         case GT_LCLHEAP:
         {
@@ -3038,6 +3583,14 @@ void InterpCodeGen::EmitValue(GenTree* node, int32_t dst)
 
         case GT_NOT:
             Emit((genTypeSize(node) == 8) ? INTOP_NOT_I8 : INTOP_NOT_I4, dst, Use(node->gtGetOp1()));
+            break;
+
+        case GT_BSWAP:
+            Emit((genTypeSize(node) == 8) ? INTOP_J_BSWAP_I8 : INTOP_J_BSWAP_I4, dst, Use(node->gtGetOp1()));
+            break;
+
+        case GT_BSWAP16:
+            Emit(INTOP_J_BSWAP_U2, dst, Use(node->gtGetOp1()));
             break;
 
         case GT_EQ:
@@ -3197,19 +3750,25 @@ int32_t InterpCodeGen::DestFor(int32_t index)
 
     if (varTypeIsStruct(node))
     {
-        int32_t temp  = AllocStructTemp(node->GetLayout(m_compiler));
-        info.tempKind = (int8_t)(TK_Count + temp);
-        if (temp > 100)
+        int32_t temp = AllocStructTemp(node->GetLayout(m_compiler));
+        if (temp > INT16_MAX - TK_Count)
         {
             Bailout("too many struct temps");
         }
-        info.loc = m_structTemps[temp].offset;
+        info.tempKind = (int16_t)(TK_Count + temp);
+        info.loc      = m_structTemps[temp].offset;
+        if (info.user < 0)
+        {
+            // Unused value
+            m_toRelease.push_back(EncodeRelease(TK_Count, temp));
+            info.tempKind = -1;
+        }
         return info.loc;
     }
 
     TempKind kind = KindOf(node->TypeGet());
     info.loc      = AllocTemp(kind);
-    info.tempKind = (int8_t)kind;
+    info.tempKind = (int16_t)kind;
     if (info.user < 0)
     {
         // Unused value
@@ -3371,16 +3930,17 @@ void InterpCodeGen::EmitNode(int32_t index)
             EmitBlockStore(node->AsBlk());
             break;
 
+        case GT_JMP:
+            EmitJmp(node->AsVal());
+            break;
+
         case GT_NULLCHECK:
         {
             AddrMode am = GetAddr(node->AsIndir()->Addr());
             if (!am.isLocal)
             {
-                if (am.isAbs || (am.index != nullptr))
-                {
-                    Bailout("null check");
-                }
-                Emit(INTOP_J_NULLCHECK, Use(am.base));
+                int32_t offset;
+                Emit(INTOP_J_NULLCHECK, EmitBase(am, &offset));
             }
             break;
         }
@@ -3418,12 +3978,32 @@ void InterpCodeGen::EmitNode(int32_t index)
             break;
 
         case GT_RETURN:
+            if (m_compiler->compIsAsync())
+            {
+                Op(INTOP_SET_CONTINUATION_NULL);
+            }
             EmitReturn(node);
             break;
 
-        case GT_CALL:
-            EmitCall(node->AsCall(), DestFor(index));
+        case GT_RETURN_SUSPEND:
+            EmitReturnSuspend(node->gtGetOp1());
             break;
+
+        case GT_RECORD_ASYNC_RESUME:
+            // The address that a debugger shows for the suspended call
+            JoinLastInstrs();
+            AsyncResumeInfoItem(node->AsVal()->gtVal1);
+            m_asyncResumeInfos[node->AsVal()->gtVal1].slot = (int32_t)m_code.size();
+            break;
+
+        case GT_CALL:
+        {
+            GenTreeCall* call = node->AsCall();
+            int32_t      dst  = DestFor(index);
+            m_isCallStarted   = !m_callSites.empty() && (m_callSites.back().position == m_position);
+            EmitCall(call, dst);
+            break;
+        }
 
         case GT_LCL_VAR:
         case GT_LCL_FLD:
@@ -3474,6 +4054,342 @@ void InterpCodeGen::EmitNode(int32_t index)
     ReleaseConsumed();
 }
 
+//------------------------------------------------------------------------
+// StartRefTemp: Record during which calls a temp was free, now that it is used again.
+//
+void InterpCodeGen::StartRefTemp(int32_t offset)
+{
+    if (m_refTemps == nullptr)
+    {
+        return;
+    }
+    RefTemp&      temp      = m_refTemps[(offset - m_tempBase[TK_Ref]) / 8];
+    int32_t       firstCall = temp.deadFrom;
+    const int32_t lastCall  = (int32_t)m_callSites.size() - (m_isCallStarted ? 2 : 1);
+    assert(firstCall >= 0);
+    if (!temp.wasUsed && (firstCall <= lastCall))
+    {
+        // The slot is null, unless a loop comes back.
+        const int32_t start = FindLoopStart(m_position);
+        while ((firstCall <= lastCall) && (m_callSites[firstCall].position < start))
+        {
+            firstCall++;
+        }
+    }
+    if (firstCall <= lastCall)
+    {
+        // The result of a call is written behind the call
+        const int32_t returnSlot = m_callSites[lastCall].returnSlot;
+        m_deadTemps.push_back(
+            {firstCall, lastCall, offset, (returnSlot != 0) && (returnSlot < (int32_t)m_code.size())});
+    }
+    temp.deadFrom = -1;
+    temp.wasUsed  = true;
+}
+
+// The call instruction has been emitted
+void InterpCodeGen::EndCallSite()
+{
+    if (m_isCallStarted)
+    {
+        m_callSites.back().returnSlot = (int32_t)m_code.size();
+    }
+}
+
+// The code for a position starts here. It has the return address of the last call if there is no other code in between.
+void InterpCodeGen::ExtendReturn(int32_t position)
+{
+    if (!m_callSites.empty() && (m_callSites.back().returnSlot == (int32_t)m_code.size()))
+    {
+        m_callSites.back().nextPosition = max(m_callSites.back().nextPosition, position);
+    }
+}
+
+//------------------------------------------------------------------------
+// FindDeadRefsInRange: Find the locals that are dead at the start of a block, although it is in their live range.
+//
+// Arguments:
+//    block - the block that has just been emitted, no filter or handler
+//
+// Notes:
+//    The ranges have no holes. A local can have a value before a loop and another one in each iteration, but none at
+//    the start of the loop. That is usual in OSR methods, because they contain a copy of the first iteration. Outside
+//    of loops, the table would grow more than it is worth.
+//
+//    A hole goes on in the next block if the local is not live there either.
+//
+void InterpCodeGen::FindDeadRefsInRange(BasicBlock* block)
+{
+    const int32_t start  = m_blockPos[block->bbNum];
+    const int32_t end    = start + 2 + (int32_t)m_nodes.size();
+    const bool    inLoop = FindLoopStart(start) <= start;
+    if (!inLoop && !m_hasOpenHoles)
+    {
+        return;
+    }
+
+    for (const RefLocal& local : m_refLocals)
+    {
+        m_firstAccess[local.lclNum] = INT32_MAX;
+    }
+    for (int32_t i = (int32_t)m_nodes.size() - 1; i >= 0; i--)
+    {
+        GenTree* const node = m_nodes[i].node;
+        if (node->OperIs(GT_STORE_LCL_VARS))
+        {
+            for (unsigned n = 0; n < node->AsStoreLclVars()->gtCount; n++)
+            {
+                m_firstAccess[node->AsStoreLclVars()->GetDestination(n).LclNum] = start + 2 + i - 1;
+            }
+        }
+        else if (node->OperIsAnyLocal())
+        {
+            // See RecordAccess
+            m_firstAccess[node->AsLclVarCommon()->GetLclNum()] = start + 2 + i - (node->OperIsLocalStore() ? 1 : 0);
+        }
+    }
+
+    m_hasOpenHoles = false;
+    for (RefLocal& local : m_refLocals)
+    {
+        // Behind its live range, another local can have the slot
+        const bool isLastBlock = block->IsLast() || (local.last < end);
+        int32_t    holeEnd     = min(m_firstAccess[local.lclNum], isLastBlock ? local.last + 1 : INT32_MAX);
+        if (!inLoop || (local.first >= start) || (local.last <= start) ||
+            VarSetOps::IsMember(m_compiler, block->bbLiveIn, m_compiler->lvaGetDesc(local.lclNum)->lvVarIndex))
+        {
+            holeEnd = start;
+        }
+        else if (local.holeStart < 0)
+        {
+            local.holeStart = start;
+        }
+
+        if (local.holeStart < 0)
+        {
+            continue;
+        }
+        if (holeEnd == INT32_MAX)
+        {
+            m_hasOpenHoles = true;
+            continue;
+        }
+        m_refGaps.push_back({local.holeStart, holeEnd, m_lclOffset[local.lclNum] - m_zeroStart});
+        local.holeStart = -1;
+    }
+}
+
+//------------------------------------------------------------------------
+// FindLoopStart: Find the first position in the method that can be reached from another position.
+//
+// Return Value:
+//    The first position of a block, or INT32_MAX if everything that can be reached is behind `position`.
+//
+int32_t InterpCodeGen::FindLoopStart(int32_t position)
+{
+    Compiler* const comp = m_compiler;
+    if (m_loopStarts == nullptr)
+    {
+        m_loopStarts         = new (comp, CMK_Codegen) LoopStart[comp->fgBBcount + 1];
+        int32_t* const index = new (comp, CMK_Codegen) int32_t[comp->fgBBNumMax + 1];
+        int32_t        count = 0;
+        for (BasicBlock* const block : comp->Blocks())
+        {
+            m_loopStarts[count] = {m_blockPos[block->bbNum], INT32_MAX};
+            index[block->bbNum] = count++;
+        }
+        assert(count == (int32_t)comp->fgBBcount);
+
+        // The first block that a jump from this block or from a later one goes back to
+        auto addJump = [=](BasicBlock* from, BasicBlock* to) {
+            if (index[to->bbNum] <= index[from->bbNum])
+            {
+                int32_t& start = m_loopStarts[index[from->bbNum]].start;
+                start          = min(start, index[to->bbNum]);
+            }
+        };
+        for (BasicBlock* const block : comp->Blocks())
+        {
+            for (BasicBlock* const pred : block->PredBlocks())
+            {
+                addJump(pred, block);
+            }
+        }
+        for (EHblkDsc* const clause : EHClauses(comp))
+        {
+            // An exception can come from any block in the try region
+            addJump(clause->ebdTryLast, clause->ebdHndBeg);
+            if (clause->HasFilter())
+            {
+                addJump(clause->ebdTryLast, clause->ebdFilter);
+            }
+        }
+        for (int32_t i = count - 2; i >= 0; i--)
+        {
+            m_loopStarts[i].start = min(m_loopStarts[i].start, m_loopStarts[i + 1].start);
+        }
+        // From there, another jump can go back even further
+        for (int32_t i = 0; i < count; i++)
+        {
+            int32_t& start = m_loopStarts[i].start;
+            start          = (start > i) ? INT32_MAX : (start == i) ? i : m_loopStarts[start].start;
+        }
+    }
+
+    int32_t first = 0;
+    int32_t last  = (int32_t)comp->fgBBcount - 1;
+    while (first < last)
+    {
+        const int32_t middle = (first + last + 1) / 2;
+        if (m_loopStarts[middle].position <= position)
+        {
+            first = middle;
+        }
+        else
+        {
+            last = middle - 1;
+        }
+    }
+    const int32_t start = m_loopStarts[first].start;
+    return (start == INT32_MAX) ? INT32_MAX : m_loopStarts[start].position;
+}
+
+//------------------------------------------------------------------------
+// BuildDeadRefTable: Tell the GC which slots hold a reference that isn't needed any more during which calls.
+//
+// Notes:
+//    All slots with references are reported for the whole method. The GC writes null into the slots that are dead at
+//    the IP of a frame before it reports them, see ClearDeadSlots in eetwain.cpp.
+//
+//    A slot can be in the table for some calls in a row if nothing writes to it in between, except in filters and
+//    handlers. They are left out, because other code of the method can be waiting for them.
+//
+//    The return address of the last call is also the address of the next instruction. It is only included if the slot
+//    is dead there too.
+//
+//    In the same way, the address of the first instruction can be the return address of an instruction in front of it,
+//    and a handler for that one can still need the slot. So the first address is never included.
+//
+void InterpCodeGen::BuildDeadRefTable()
+{
+    const int32_t callCount = (int32_t)m_callSites.size();
+    if ((m_refTemps == nullptr) || (callCount == 0))
+    {
+        return;
+    }
+    for (int32_t i = callCount - 1; i >= 0; i--)
+    {
+        m_callSites[i].groupEnd =
+            ((i == callCount - 1) || m_callSites[i + 1].startsGroup) ? i : m_callSites[i + 1].groupEnd;
+    }
+
+    struct Entry
+    {
+        int32_t start; // in half slots, see InterpDeadSlots
+        int32_t end;
+        int32_t offset;
+    };
+    jitstd::vector<Entry> entries(m_compiler->getAllocator(CMK_Codegen));
+    int32_t               minOffset = INT32_MAX;
+
+    auto add = [&](int32_t firstCall, int32_t lastCall, int32_t offset, bool atReturn) {
+        while (firstCall <= lastCall)
+        {
+            const int32_t   call  = min(lastCall, m_callSites[firstCall].groupEnd);
+            const CallSite& site  = m_callSites[call];
+            const bool      isEnd = (site.nextPosition == INT32_MAX) || ((call == lastCall) && !atReturn);
+            const int32_t   start = 2 * m_callSites[firstCall].start + 1;
+            const int32_t   end   = 2 * site.returnSlot - (isEnd ? 1 : 0);
+            if (start <= end)
+            {
+                entries.push_back({start, end, offset});
+                minOffset = min(minOffset, offset);
+            }
+            firstCall = call + 1;
+        }
+    };
+    // The first call at or behind a position
+    auto findCall = [&](int32_t position) {
+        int32_t first = 0;
+        int32_t last  = callCount;
+        while (first < last)
+        {
+            const int32_t middle = (first + last) / 2;
+            if (m_callSites[middle].position < position)
+            {
+                first = middle + 1;
+            }
+            else
+            {
+                last = middle;
+            }
+        }
+        return first;
+    };
+
+    for (const RefGap& gap : m_refGaps)
+    {
+        const int32_t firstPosition = (gap.last >= 0) ? gap.last + 1 : FindLoopStart(gap.next);
+        const int32_t lastCall      = (gap.next == INT32_MAX) ? callCount - 1 : findCall(gap.next + 1) - 1;
+        if ((firstPosition <= gap.next) && (lastCall >= 0))
+        {
+            add(findCall(firstPosition), lastCall, m_zeroStart + gap.offset,
+                gap.next > m_callSites[lastCall].nextPosition);
+        }
+    }
+    for (const DeadTemp& temp : m_deadTemps)
+    {
+        add(temp.firstCall, temp.lastCall, temp.offset, temp.atReturn);
+    }
+    for (int32_t i = 0; i < m_tempMax[TK_Ref]; i++)
+    {
+        const RefTemp& temp = m_refTemps[i];
+        if (temp.wasUsed && (temp.deadFrom >= 0))
+        {
+            add(temp.deadFrom, callCount - 1, m_tempBase[TK_Ref] + i * 8,
+                m_callSites[callCount - 1].returnSlot < (int32_t)m_code.size());
+        }
+    }
+    if (entries.empty())
+    {
+        return;
+    }
+
+    jitstd::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        return (a.start != b.start) ? (a.start < b.start) : (a.end != b.end) ? (a.end < b.end) : (a.offset < b.offset);
+    });
+    auto encode = [&](uint32_t value) {
+        for (; value >= 0x80; value >>= 7)
+        {
+            m_deadRefTable.push_back((uint8_t)(value | 0x80));
+        }
+        m_deadRefTable.push_back((uint8_t)value);
+    };
+    encode((uint32_t)minOffset / 8);
+    int32_t start = 0;
+    for (size_t i = 0; i < entries.size();)
+    {
+        const Entry& entry = entries[i];
+        int32_t      count = 0;
+        for (; (i < entries.size()) && (entries[i].start == entry.start) && (entries[i].end == entry.end) &&
+               (entries[i].offset == entry.offset + 8 * count);
+             i++)
+        {
+            count++;
+        }
+        encode((uint32_t)(entry.start - start) + 1);
+        encode(2 * (uint32_t)(entry.end - entry.start) + ((count > 1) ? 1 : 0));
+        encode((uint32_t)(entry.offset - minOffset) / 8);
+        if (count > 1)
+        {
+            encode((uint32_t)count);
+        }
+        start = entry.start;
+    }
+    encode(0);
+    JITDUMP("Dead references: %u table entries, %u bytes\n", (unsigned)entries.size(), (unsigned)m_deadRefTable.size());
+}
+
 void InterpCodeGen::EmitBlock(BasicBlock* block)
 {
     JoinLastInstrs();
@@ -3490,6 +4406,22 @@ void InterpCodeGen::EmitBlock(BasicBlock* block)
         AddILMapping(IPmappingDscKind::NoMapping, DebugInfo());
     }
 
+    // No temp is in use between two blocks. Every block takes the same ones first.
+    const bool findDeadRefs = (m_refTemps != nullptr) && !m_inFilter && !block->hasHndIndex();
+    if (m_refTemps != nullptr)
+    {
+        m_position = m_blockPos[block->bbNum] + 1;
+        ExtendReturn(findDeadRefs ? m_position : INT32_MAX);
+        m_startsGroup |= !findDeadRefs;
+        for (int32_t i = 0; i < m_tempCur[TK_Ref]; i++)
+        {
+            RefTemp& temp = m_refTemps[i];
+            temp.deadFrom = (temp.deadFrom < 0) ? (int32_t)m_callSites.size() : temp.deadFrom;
+        }
+    }
+    m_freeTemps[TK_Ref].clear();
+    m_tempCur[TK_Ref] = 0;
+
     AnalyzeBlock(block);
     if (m_inFilter)
     {
@@ -3497,9 +4429,31 @@ void InterpCodeGen::EmitBlock(BasicBlock* block)
     }
     for (int32_t i = 0; i < (int32_t)m_nodes.size(); i++)
     {
-        if (!m_nodes[i].contained && !m_nodes[i].done)
+        if (m_nodes[i].contained || m_nodes[i].done)
         {
-            EmitNode(i);
+            continue;
+        }
+        if (m_refTemps != nullptr)
+        {
+            m_position = m_blockPos[block->bbNum] + 2 + i;
+            ExtendReturn(m_position);
+            if (findDeadRefs && m_nodes[i].node->IsCall() && !m_nodes[i].node->IsHelperCall())
+            {
+                // This can shorten the code, and the call would start too late in the table if it happened afterwards
+                JoinLastInstrs();
+                m_callSites.push_back({m_position, (int32_t)m_code.size(), 0, m_position, 0, m_startsGroup});
+                m_startsGroup = false;
+            }
+        }
+        EmitNode(i);
+        m_isCallStarted = false;
+    }
+    if (m_refTemps != nullptr)
+    {
+        ExtendReturn(m_blockPos[block->bbNum] + 2 + (int32_t)m_nodes.size());
+        if (findDeadRefs)
+        {
+            FindDeadRefsInRange(block);
         }
     }
 
@@ -3531,6 +4485,12 @@ void InterpCodeGen::EmitBlock(BasicBlock* block)
             }
             break;
         case BBJ_CALLFINALLYRET:
+            if (m_compiler->opts.compDbgCode)
+            {
+                // The return address of the finally has no IL offset, so that the call stack shows the method only
+                // once. Without this it would have the one of the code behind the try statement.
+                Op(INTOP_DEBUG_SEQ_POINT);
+            }
             EmitJump(block->GetFinallyContinuation());
             break;
         case BBJ_EHFINALLYRET:
@@ -4384,9 +5344,11 @@ bool LocalCoalescer::Merge()
         {
             continue;
         }
-        if (comp->lvaGetDesc(comp->lvaTrackedIndexToLclNum(a))->lvIsParam)
+        if (comp->lvaGetDesc(comp->lvaTrackedIndexToLclNum(a))->lvIsParam ||
+            (comp->opts.IsOSR() && VarSetOps::IsMember(comp, comp->fgFirstBB->bbLiveIn, a)))
         {
-            // A parameter has to stay in its place.
+            // A parameter has to stay in its place. With OSR, a local that is live at the entry gets its value from the
+            // slot of this local in the first version.
             std::swap(a, b);
         }
         JITDUMP("V%02u becomes V%02u\n", comp->lvaTrackedIndexToLclNum(a), comp->lvaTrackedIndexToLclNum(b));
@@ -4521,11 +5483,17 @@ void InterpCodeGen::RecordAccess(const NodeInfo& info, int32_t index)
 {
     // The position of the block itself comes before the ones of its nodes. A store can start one node earlier, because
     // its operand is written straight to the local.
-    const int32_t base = m_blockPos[m_block->bbNum] + 2;
+    const int32_t base    = m_blockPos[m_block->bbNum] + 2;
+    const bool    isStore = info.node->OperIsLocalStore() || info.node->OperIs(GT_STORE_LCL_VARS);
 
-    auto access = [=, &info](unsigned lclNum, int32_t first) {
+    auto access = [=, &info](unsigned lclNum) {
         LiveRange& range = m_lclRanges[lclNum];
-        range.Extend(base + first, base + info.treeEnd);
+        range.Extend(base + index - (isStore ? 1 : 0), base + info.treeEnd);
+        // Count stores after coalescing. Earlier type and register hints do not describe this LIR.
+        if (isStore && (range.defCount < 2))
+        {
+            range.defCount++;
+        }
         // The filter runs in the middle of other code of the method.
         range.exclusive |= m_inFilter;
     };
@@ -4534,12 +5502,12 @@ void InterpCodeGen::RecordAccess(const NodeInfo& info, int32_t index)
         GenTreeStoreLclVars* store = info.node->AsStoreLclVars();
         for (unsigned i = 0; i < store->gtCount; i++)
         {
-            access(store->GetDestination(i).LclNum, index - 1);
+            access(store->GetDestination(i).LclNum);
         }
     }
     else
     {
-        access(info.node->AsLclVarCommon()->GetLclNum(), info.node->OperIsLocalStore() ? index - 1 : index);
+        access(info.node->AsLclVarCommon()->GetLclNum());
     }
 }
 
@@ -4716,6 +5684,11 @@ void InterpCodeGen::Layout()
         m_lclOffset[lclNum] = PlaceArg(&next, varTypeIsStruct(varDsc) ? varDsc->GetLayout() : nullptr);
     }
     m_argsSize = next;
+    if (comp->opts.IsOSR())
+    {
+        next = max(next, (int32_t)roundUp((unsigned)comp->info.compPatchpointInfo->TotalFrameSize(), 8u));
+        CheckFrameSize(next);
+    }
 
     if (comp->info.compRetBuffArg != BAD_VAR_NUM)
     {
@@ -4731,6 +5704,11 @@ void InterpCodeGen::Layout()
     {
         LclVarDsc* varDsc   = comp->lvaGetDesc(lclNum);
         bool       isRetBuf = (lclNum == comp->info.compRetBuffArg);
+        if (StaysInOsrSlot(lclNum))
+        {
+            m_lclOffset[lclNum] = OsrSlot(lclNum);
+            continue;
+        }
         if (!m_lclUsed[lclNum] || (varDsc->lvIsParam && !isRetBuf))
         {
             continue;
@@ -4797,6 +5775,52 @@ void InterpCodeGen::Layout()
             CheckFrameSize((int32_t)m_zeroedSlots.size() * 8);
         }
         m_lclOffset[local.lclNum] = (int32_t)slot * 8;
+    }
+
+    if (m_final && (m_lclRanges != nullptr) && m_hasCall && (!m_zeroedSlots.empty() || (m_tempMax[TK_Ref] != 0)))
+    {
+        // Locals are in order of first use. Even an ineligible owner (including a
+        // struct field) closes a gap. Offsets here are relative to m_zeroStart.
+        int32_t* nextFirst = new (comp, CMK_Codegen) int32_t[m_zeroedSlots.size() + 1];
+        for (size_t slot = 0; slot < m_zeroedSlots.size(); slot++)
+        {
+            nextFirst[slot] = INT32_MAX;
+        }
+        for (size_t i = locals.size(); i > 0; i--)
+        {
+            const PlacedLocal& local = locals[i - 1];
+            if (!local.zeroed)
+            {
+                continue;
+            }
+            LclVarDsc* varDsc = comp->lvaGetDesc(local.lclNum);
+            int32_t    offset = m_lclOffset[local.lclNum];
+            unsigned   slot   = (unsigned)offset / 8;
+            if (varDsc->TypeIs(TYP_REF) && varDsc->lvTracked && !varDsc->lvIsParam && !varDsc->lvIsStructField &&
+                !varDsc->lvPinned && !varDsc->IsAddressExposed() && !varDsc->lvImplicitlyReferenced &&
+                (local.last >= 0) && (local.last < nextFirst[slot]))
+            {
+                m_refGaps.push_back({local.last, nextFirst[slot], offset});
+                m_refLocals.push_back({local.lclNum, local.first, local.last, -1});
+            }
+            for (unsigned field = 0; field < local.slotCount; field++)
+            {
+                nextFirst[slot + field] = local.first;
+            }
+        }
+        // The slots are null before their first local, but a loop can come back to that state.
+        for (unsigned slot = 0; slot < m_zeroedSlots.size(); slot++)
+        {
+            if ((nextFirst[slot] > 0) && (nextFirst[slot] != INT32_MAX) && (m_zeroedSlots[slot].kind == SK_Ref))
+            {
+                m_refGaps.push_back({-1, nextFirst[slot], (int32_t)slot * 8});
+            }
+        }
+        if (!m_refGaps.empty() || (m_tempMax[TK_Ref] != 0))
+        {
+            m_refTemps    = new (comp, CMK_Codegen) RefTemp[m_tempMax[TK_Ref] + 1];
+            m_firstAccess = new (comp, CMK_Codegen) int32_t[comp->lvaCount + 1];
+        }
     }
 
     // The structs that are not locals have slots of their own.
@@ -4872,6 +5896,94 @@ void InterpCodeGen::Layout()
     m_callArgs  = (int32_t)roundUp((unsigned)next, INTERP_STACK_ALIGNMENT);
 }
 
+// The first instructions of an OSR method. No GC can happen here: the new slots have no values yet, and nobody reports
+// the old ones any more.
+void InterpCodeGen::EmitOsrEntry()
+{
+    Compiler* comp = m_compiler;
+    if (m_zeroStart != m_zeroEnd)
+    {
+        Emit(INTOP_INITLOCALS, m_zeroStart, m_zeroEnd - m_zeroStart);
+    }
+    for (unsigned lclNum = 0; lclNum < comp->lvaCount; lclNum++)
+    {
+        LclVarDsc* varDsc = comp->lvaGetDesc(lclNum);
+        if (!varDsc->lvIsOSRLocal || varDsc->lvIsParam || !m_lclUsed[lclNum] || StaysInOsrSlot(lclNum))
+        {
+            continue;
+        }
+        if (varDsc->lvIsStructField
+                ? IsInParent(varDsc)
+                : (varDsc->lvPromoted && (comp->lvaGetPromotionType(lclNum) == Compiler::PROMOTION_TYPE_INDEPENDENT)))
+        {
+            continue;
+        }
+        if (!IsLiveAtOsrEntry(lclNum))
+        {
+            continue;
+        }
+
+        const int32_t dst = m_lclOffset[lclNum];
+        if (lclNum == comp->lvaResumedIndicator)
+        {
+            // The first version doesn't have this local. A frame has been resumed if it has a continuation.
+            Emit(INTOP_LDC_I8_0, dst);
+            Emit(INTOP_CZERO_I, dst, m_lclOffset[comp->lvaAsyncContinuationArg], 0);
+            continue;
+        }
+
+        const int32_t src = OsrSlot(lclNum);
+        assert(dst >= comp->info.compPatchpointInfo->TotalFrameSize());
+        if (varTypeIsStruct(varDsc))
+        {
+            EmitStructMove(dst, src, varDsc->GetLayout()->GetSize());
+        }
+        else
+        {
+            // The first version stores small values without extending them
+            Emit(LocalLoadOp(varDsc->TypeGet()), dst, src);
+        }
+    }
+
+#ifdef DEBUG
+    if (JitConfig.JitInterpOsrPoison() != 0)
+    {
+        PoisonOsrSlots();
+    }
+#endif
+}
+
+#ifdef DEBUG
+// Overwrite the old slots that this version doesn't use, so that a local that was forgotten, or that other code has the
+// address of, leads to a wrong result.
+void InterpCodeGen::PoisonOsrSlots()
+{
+    Compiler*      comp      = m_compiler;
+    const unsigned slotCount = (unsigned)comp->info.compPatchpointInfo->TotalFrameSize() / 8;
+    BitVecTraits   traits(slotCount, comp);
+    BitVec         used = BitVecOps::MakeEmpty(&traits);
+    for (unsigned lclNum = 0; lclNum < comp->lvaCount; lclNum++)
+    {
+        if (StaysInOsrSlot(lclNum))
+        {
+            const unsigned start = (unsigned)OsrSlot(lclNum);
+            const unsigned end   = start + comp->lvaLclValueSize(lclNum).GetExact();
+            for (unsigned slot = start / 8; (slot < slotCount) && (slot * 8 < end); slot++)
+            {
+                BitVecOps::AddElemD(&traits, used, slot);
+            }
+        }
+    }
+    for (unsigned slot = roundUp((unsigned)m_argsSize, 8u) / 8; slot < slotCount; slot++)
+    {
+        if (!BitVecOps::IsMember(&traits, used, slot))
+        {
+            Emit(INTOP_LDC_I8, (int32_t)slot * 8, (int32_t)0xCDCDCDCD, (int32_t)0xCDCDCDCD);
+        }
+    }
+}
+#endif // DEBUG
+
 void InterpCodeGen::EmitAll()
 {
     Compiler* comp = m_compiler;
@@ -4880,6 +5992,8 @@ void InterpCodeGen::EmitAll()
     m_lastInstr = -1;
     m_prevInstr = -1;
     m_dataItems.clear();
+    m_callTargets.clear();
+    m_asyncResumeInfos.clear();
     m_relocs.clear();
     m_argRanges.clear();
     m_ilMappings.clear();
@@ -4899,9 +6013,18 @@ void InterpCodeGen::EmitAll()
     }
 
     // A method without calls cannot be part of a recursion that never reaches a GC poll
-    if (m_hasCall || (m_zeroStart != m_zeroEnd))
+    if (comp->opts.IsOSR())
+    {
+        EmitOsrEntry();
+    }
+    else if (m_hasCall || (m_zeroStart != m_zeroEnd))
     {
         Emit(INTOP_J_ENTRY, m_zeroStart, (m_zeroEnd - m_zeroStart) / 8);
+    }
+    if (comp->opts.IsReversePInvoke() && comp->compHasSecretStubArgument() &&
+        (m_lclOffset[comp->lvaGetSecretStubArgumentVar()] >= 0))
+    {
+        Emit(INTOP_STORESTUBCONTEXT, m_lclOffset[comp->lvaGetSecretStubArgumentVar()]);
     }
     for (size_t i = 0; i < m_consts.size(); i++)
     {
@@ -4937,16 +6060,256 @@ void InterpCodeGen::PatchBranches()
     }
 }
 
-#if INTERP_USE_HANDLER_FUNCTIONS
+#if INTERP_USE_HANDLER_FUNCTIONS || defined(DEBUG)
 static constexpr struct
 {
     uint8_t length;
     bool    hasResult;
+    uint8_t operandCount;
 } s_instrInfo[] = {
-#define OPDEF(name, str, len, dvars, svars, argType) {(len), (dvars) == 1},
+#define OPDEF(name, str, len, dvars, svars, argType) {(len), (dvars) == 1, (svars)},
 #include "intops.def"
 #undef OPDEF
 };
+#endif // INTERP_USE_HANDLER_FUNCTIONS || DEBUG
+
+#ifdef DEBUG
+//------------------------------------------------------------------------
+// CheckDeadRefTable: Check that the final bytecode never reads a slot that a GC can have cleared before.
+//
+// Notes:
+//    This doesn't use the live ranges that the table comes from.
+//
+void InterpCodeGen::CheckDeadRefTable()
+{
+    if (m_deadRefTable.empty())
+    {
+        return;
+    }
+    Compiler* const comp = m_compiler;
+    BitVecTraits    traits((unsigned)m_localsEnd / 8, comp);
+    const int32_t*  code = m_code.data();
+
+    // Calls read(slot) or write(slot) for each slot that an instruction accesses, and returns the length.
+    auto visitSlots = [&](int32_t start, auto read, auto write) {
+        const int32_t opcode = code[start];
+        const auto    info   = s_instrInfo[opcode];
+        auto          visit  = [&](int32_t offset, int32_t size, auto access) {
+            for (int32_t end = offset + size; offset < end; offset += 8)
+            {
+                if ((offset >= 0) && (offset < m_localsEnd))
+                {
+                    access((unsigned)offset / 8);
+                }
+            }
+        };
+
+        int32_t length      = info.length;
+        int32_t resultSize  = 8;
+        int32_t operandSize = 8; // of the last operand
+        switch (opcode)
+        {
+            case INTOP_SWITCH:
+                length = 3 + code[start + 2];
+                break;
+            case INTOP_INITLOCALS:
+                visit(code[start + 1], code[start + 2], write);
+                break;
+            case INTOP_J_CPOBJ:
+            case INTOP_J_CPBLK_IMM:
+                visit(code[start + 1], 8, read);
+                visit(code[start + 2], 8, read);
+                break;
+            case INTOP_J_HELPER_0:
+            case INTOP_J_HELPER_1:
+            case INTOP_J_HELPER_2:
+            case INTOP_J_HELPER_3:
+            case INTOP_J_HELPER_4:
+            case INTOP_J_HELPER_5:
+                for (int32_t i = 0; i < opcode - INTOP_J_HELPER_0; i++)
+                {
+                    visit(code[start + 3 + i], 8, read);
+                }
+                visit(code[start + 1], 8, write);
+                break;
+            case INTOP_J_MOV_12:
+            case INTOP_J_MOV_16:
+            case INTOP_J_LDIND_I4_X2:
+            case INTOP_J_STIND_I4_X2:
+            case INTOP_J_LDIND_12:
+            case INTOP_J_STIND_12:
+            case INTOP_J_LDIND_16:
+            case INTOP_J_STIND_16:
+                resultSize = operandSize = 16;
+                break;
+            case INTOP_J_MOV_24:
+            case INTOP_J_LDIND_I4_X3:
+            case INTOP_J_STIND_I4_X3:
+                resultSize = operandSize = 24;
+                break;
+            case INTOP_J_MOV_32:
+            case INTOP_J_LDIND_I4_X4:
+            case INTOP_J_STIND_I4_X4:
+                resultSize = operandSize = 32;
+                break;
+            case INTOP_RET_VT:
+            case INTOP_RET_VT_LOCALLOC:
+                operandSize = code[start + 2];
+                break;
+            case INTOP_MOV_VT:
+                resultSize = operandSize = code[start + 3];
+                break;
+            case INTOP_LDIND_VT:
+                resultSize = code[start + 4];
+                break;
+            case INTOP_STIND_VT_NOREF:
+                operandSize = code[start + 4];
+                break;
+            case INTOP_STIND_VT:
+                operandSize =
+                    (int32_t)comp->typGetObjLayout((CORINFO_CLASS_HANDLE)m_dataItems[code[start + 4]])->GetSize();
+                break;
+            default:
+                for (const StructResult& result : m_structResults)
+                {
+                    resultSize = (result.start == start) ? result.size : resultSize;
+                }
+                break;
+        }
+        // The operand of a load is the address
+        const bool isLoad = (opcode == INTOP_LDIND_VT) || (opcode == INTOP_J_LDIND_12) ||
+                            (opcode == INTOP_J_LDIND_16) || (opcode == INTOP_J_LDIND_I4_X2) ||
+                            (opcode == INTOP_J_LDIND_I4_X3) || (opcode == INTOP_J_LDIND_I4_X4);
+        const int32_t firstOperand = start + (info.hasResult ? 2 : 1);
+        for (int32_t i = 0; i < info.operandCount; i++)
+        {
+            visit(code[firstOperand + i], ((i == info.operandCount - 1) && !isLoad) ? operandSize : 8, read);
+        }
+        if (info.hasResult)
+        {
+            visit(code[start + 1], resultSize, write);
+        }
+        return length;
+    };
+
+    struct BlockInfo
+    {
+        BitVec read; // before anything is written
+        BitVec written;
+        BitVec liveIn;
+    };
+    BlockInfo* const blocks = new (comp, CMK_Codegen) BlockInfo[comp->fgBBNumMax + 1];
+    auto             endOf  = [&](BasicBlock* block) {
+        return block->IsLast() ? (int32_t)m_code.size() : m_blockOffset[block->Next()->bbNum];
+    };
+    for (BasicBlock* const block : comp->Blocks())
+    {
+        BlockInfo& info = blocks[block->bbNum];
+        info.read       = BitVecOps::MakeEmpty(&traits);
+        info.written    = BitVecOps::MakeEmpty(&traits);
+        for (int32_t start = m_blockOffset[block->bbNum]; start < endOf(block);)
+        {
+            start += visitSlots(start, [&](unsigned slot) {
+                if (!BitVecOps::IsMember(&traits, info.written, slot))
+                {
+                    BitVecOps::AddElemD(&traits, info.read, slot);
+                }
+            }, [&](unsigned slot) {
+                BitVecOps::AddElemD(&traits, info.written, slot);
+            });
+        }
+        info.liveIn = BitVecOps::MakeCopy(&traits, info.read);
+    }
+
+    BitVec live       = BitVecOps::MakeEmpty(&traits);
+    BitVec inHandlers = BitVecOps::MakeEmpty(&traits);
+    // Gets what is live at the end of a block, and what is live into the handlers of the block
+    auto getLiveOut = [&](BasicBlock* block) {
+        BitVecOps::ClearD(&traits, live);
+        BitVecOps::ClearD(&traits, inHandlers);
+        block->VisitRegularSuccs(comp, [&](BasicBlock* succ) {
+            BitVecOps::UnionD(&traits, live, blocks[succ->bbNum].liveIn);
+            return BasicBlockVisit::Continue;
+        });
+        block->VisitEHSuccs(comp, [&](BasicBlock* succ) {
+            BitVecOps::UnionD(&traits, inHandlers, blocks[succ->bbNum].liveIn);
+            return BasicBlockVisit::Continue;
+        });
+    };
+    bool changed;
+    do
+    {
+        changed = false;
+        for (BasicBlock* block = comp->fgLastBB; block != nullptr; block = block->Prev())
+        {
+            BlockInfo& info = blocks[block->bbNum];
+            getLiveOut(block);
+            BitVecOps::DiffD(&traits, live, info.written);
+            BitVecOps::UnionD(&traits, live, inHandlers);
+            BitVecOps::UnionD(&traits, live, info.read);
+            if (!BitVecOps::IsSubset(&traits, live, info.liveIn))
+            {
+                BitVecOps::UnionD(&traits, info.liveIn, live);
+                changed = true;
+            }
+        }
+    } while (changed);
+
+    // With the reduced phases for large methods, loops can remain that nothing enters. Their code never runs, and the
+    // stores that they need can be gone.
+    FlowGraphDfsTree* const dfsTree = comp->fgComputeDfs();
+    jitstd::vector<int32_t> starts(comp->getAllocator(CMK_Codegen));
+    for (BasicBlock* const block : comp->Blocks())
+    {
+        if (!dfsTree->Contains(block))
+        {
+            continue;
+        }
+        starts.clear();
+        for (int32_t start = m_blockOffset[block->bbNum]; start < endOf(block);)
+        {
+            starts.push_back(start);
+            start += visitSlots(start, [](unsigned) {}, [](unsigned) {});
+        }
+        getLiveOut(block);
+        BitVecOps::UnionD(&traits, live, inHandlers);
+        auto check = [&](int32_t ip, bool isInCall) {
+            InterpDeadSlots deadSlots(m_deadRefTable.data(), ip, isInCall);
+            for (int32_t offset = deadSlots.Next(); offset >= 0; offset = deadSlots.Next())
+            {
+                if (BitVecOps::IsMember(&traits, live, (unsigned)offset / 8))
+                {
+                    JITDUMP("Slot %d is in the table for %d%s, but still in use\n", offset, ip,
+                            isInCall ? " (in the call)" : "");
+                    DBEXEC(comp->verbose, dumpInterpCode(m_code.data(), (int32_t)m_code.size()));
+                    assert(!"The GC clears a slot that is in use");
+                }
+            }
+        };
+        for (size_t i = starts.size(); i > 0; i--)
+        {
+            const int32_t start = starts[i - 1];
+            const int32_t end   = (i < starts.size()) ? starts[i] : endOf(block);
+            visitSlots(start, [](unsigned) {}, [&](unsigned slot) {
+                if (!BitVecOps::IsMember(&traits, inHandlers, slot))
+                {
+                    BitVecOps::RemoveElemD(&traits, live, slot);
+                }
+            });
+            // The result is written after the call, and the arguments have been read before
+            check(end, /* isInCall */ true);
+            // The same call with a callee that isn't interpreted
+            check(end, /* isInCall */ false);
+            visitSlots(start, [&](unsigned slot) {
+                BitVecOps::AddElemD(&traits, live, slot);
+            }, [](unsigned) {});
+            check(start, /* isInCall */ false);
+        }
+    }
+}
+#endif // DEBUG
+
+#if INTERP_USE_HANDLER_FUNCTIONS
 
 // An opcode that does the work of two instructions
 struct InterpCombination
@@ -4963,29 +6326,63 @@ static constexpr InterpCombination s_combinations[] = {
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
 };
-static_assert(s_combinations[0].opcode + ArrLen(s_combinations) == INTOP_LAST,
-              "The combinations have to be the last opcodes");
 
-// For each opcode, the position of the first combination in s_combinations that starts with it or with a later opcode
-struct InterpCombinationIndex
+// An opcode that takes an operand of the first instruction from the register with the last result
+struct InterpRegisterForm
+{
+    uint16_t opcode;
+    uint16_t first;
+    uint8_t  operand;
+    uint8_t  type; // InterpResultType
+};
+
+static constexpr InterpRegisterForm s_registerForms[] = {
+#define INTERP_REGISTER_FORM(length, name, operand, type)                                                              \
+    {INTOP_R_##name##_##operand, INTOP_##name, operand, INTERP_RESULT_##type},
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM
+};
+static_assert((s_combinations[0].opcode + ArrLen(s_combinations) == s_registerForms[0].opcode) &&
+                  (s_registerForms[0].opcode + ArrLen(s_registerForms) == INTOP_LAST),
+              "The combinations and the register forms have to be the last opcodes");
+
+// For each opcode, the position of the first entry in a table that starts with it or with a later opcode
+struct InterpOpcodeIndex
 {
     uint16_t first[INTOP_LAST + 1];
 
-    constexpr InterpCombinationIndex()
+    template <typename T, size_t Count>
+    constexpr InterpOpcodeIndex(const T (&table)[Count])
         : first()
     {
-        size_t combination = 0;
+        size_t entry = 0;
         for (int op = 0; op <= INTOP_LAST; op++)
         {
-            while ((combination < ArrLen(s_combinations)) && (s_combinations[combination].first < op))
+            while ((entry < Count) && (table[entry].first < op))
             {
-                combination++;
+                entry++;
             }
-            first[op] = (uint16_t)combination;
+            first[op] = (uint16_t)entry;
         }
     }
 };
-static constexpr InterpCombinationIndex s_combinationIndex;
+static constexpr InterpOpcodeIndex s_combinationIndex(s_combinations);
+static constexpr InterpOpcodeIndex s_registerFormIndex(s_registerForms);
+
+// The InterpResultType of each instruction
+struct InterpResultTypes
+{
+    uint8_t type[INTOP_LAST + 1];
+
+    constexpr InterpResultTypes()
+        : type()
+    {
+#define INTERP_REGISTER_RESULT(name, resultType) type[INTOP_##name] = INTERP_RESULT_##resultType;
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_RESULT
+    }
+};
+static constexpr InterpResultTypes s_resultTypes;
 
 //------------------------------------------------------------------------
 // CombineInstructions: Replace opcodes with ones that also do the work of the next instruction.
@@ -4996,6 +6393,8 @@ static constexpr InterpCombinationIndex s_combinationIndex;
 //
 //    A combination that does not store the result of an instruction needs a temp that only the next instruction reads.
 //    Temps are not used across blocks.
+//
+//    An instruction that isn't combined with the next one gets an opcode for an operand in a register, if possible.
 //
 void InterpCodeGen::CombineInstructions()
 {
@@ -5116,7 +6515,7 @@ void InterpCodeGen::CombineInstructions()
             return (index < (int32_t)instrs.size()) ? instrs[index].gain : 0;
         };
         instr.gain = gainFrom(i + 1);
-        if (i + 1 == (int32_t)instrs.size())
+        if ((i + 1 == (int32_t)instrs.size()) INDEBUG(|| (JitConfig.JitInterpCombine() == 0)))
         {
             continue;
         }
@@ -5150,11 +6549,75 @@ void InterpCodeGen::CombineInstructions()
         }
     }
 
+    if (JitConfig.JitInterpLastResult() != 0)
+    {
+        // If other code has the address of a local, another thread can change it between two instructions
+        BitVecTraits slotTraits((unsigned)(m_callArgs + m_maxCallArgs) / 8 + 1, m_compiler);
+        BitVec       exposedSlots = BitVecOps::MakeEmpty(&slotTraits);
+        for (unsigned lclNum = 0; lclNum < m_compiler->lvaCount; lclNum++)
+        {
+            if (m_compiler->lvaGetDesc(lclNum)->IsAddressExposed() && (m_lclOffset[lclNum] >= 0))
+            {
+                const unsigned start = (unsigned)m_lclOffset[lclNum];
+                const unsigned end   = start + m_compiler->lvaLclValueSize(lclNum).GetExact();
+                for (unsigned slot = start / 8; slot * 8 < end; slot++)
+                {
+                    BitVecOps::AddElemD(&slotTraits, exposedSlots, slot);
+                }
+            }
+        }
+
+        for (size_t i = 1; i < instrs.size(); i++)
+        {
+            // Nothing jumps to an instruction in the middle of a block, so it always follows the one before
+            const int32_t previous = instrs[i - 1].start;
+            if (!instrs[i].startsBlock && (instrs[i].opcode == code[instrs[i].start]) &&
+                (s_resultTypes.type[code[previous]] != INTERP_RESULT_NONE) &&
+                !BitVecOps::IsMember(&slotTraits, exposedSlots, (unsigned)code[previous + 1] / 8))
+            {
+                instrs[i].opcode = SelectRegisterForm(previous, instrs[i].start);
+            }
+        }
+    }
+
     for (size_t i = 0; i < instrs.size(); i++)
     {
         m_hasCombinedInstructions |= (m_code[instrs[i].start] != (int32_t)instrs[i].opcode);
         m_code[instrs[i].start] = (int32_t)instrs[i].opcode;
     }
+}
+
+//------------------------------------------------------------------------
+// SelectRegisterForm: Get the opcode for an instruction that can take the result of the one before from a register.
+//
+// Arguments:
+//    previous - Position of the instruction before in the bytecode, which has to run before this one each time
+//    start    - Position of the instruction
+//
+// Return Value:
+//    An opcode from interpregisterforms.def, or that of the instruction itself.
+//
+// Notes:
+//    The result is in its slot too, so the instruction itself stays valid: the debugger puts it back.
+//
+InterpOpcode InterpCodeGen::SelectRegisterForm(int32_t previous, int32_t start)
+{
+    const int32_t* const code       = m_code.data();
+    const InterpOpcode   opcode     = (InterpOpcode)code[start];
+    const uint8_t        resultType = s_resultTypes.type[code[previous]];
+    const int32_t        result     = code[previous + 1];
+    for (unsigned n = s_registerFormIndex.first[opcode]; n < s_registerFormIndex.first[opcode + 1]; n++)
+    {
+        const InterpRegisterForm& form = s_registerForms[n];
+        // The lower half of an integer is one too
+        const bool fits =
+            (form.type == resultType) || ((form.type == INTERP_RESULT_I4) && (resultType == INTERP_RESULT_I8));
+        if (fits && (code[start + form.operand] == result))
+        {
+            return (InterpOpcode)form.opcode;
+        }
+    }
+    return opcode;
 }
 #endif // INTERP_USE_HANDLER_FUNCTIONS
 
@@ -5167,11 +6630,14 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
     Compiler* comp = m_compiler;
 
     uint32_t codeSizeBytes      = (uint32_t)m_code.size() * sizeof(int32_t);
-    uint32_t bytecodeOffset     = (uint32_t)sizeof(InterpMethod*);
+    uint32_t bytecodeOffset     = (uint32_t)sizeof(InterpByteCodeStart);
     uint32_t interpMethodOffset = roundUp(bytecodeOffset + codeSizeBytes, (uint32_t)sizeof(void*));
     uint32_t dataItemsOffset    = interpMethodOffset + roundUp((uint32_t)sizeof(InterpMethod), (uint32_t)sizeof(void*));
-    uint32_t totalSize          = dataItemsOffset + (uint32_t)(m_dataItems.size() * sizeof(void*));
-    int32_t  allocaSize         = (int32_t)roundUp((unsigned)(m_callArgs + m_maxCallArgs), INTERP_STACK_ALIGNMENT);
+    uint32_t suspendDataOffset  = dataItemsOffset + (uint32_t)(m_dataItems.size() * sizeof(void*));
+    uint32_t deadSlotsOffset =
+        suspendDataOffset + (uint32_t)(m_asyncResumeInfos.size() * sizeof(InterpAsyncSuspendData));
+    uint32_t totalSize  = deadSlotsOffset + (uint32_t)m_deadRefTable.size();
+    int32_t  allocaSize = (int32_t)roundUp((unsigned)(m_callArgs + m_maxCallArgs), INTERP_STACK_ALIGNMENT);
 
     AllocMemChunk codeChunk = {};
     codeChunk.alignment     = sizeof(void*);
@@ -5195,11 +6661,22 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
 
     InterpMethod* const method = new (base + interpMethodOffset)
         InterpMethod(comp->info.compMethodHnd, m_argsSize, allocaSize, (void**)(exec + dataItemsOffset),
-                     /* initLocals */ comp->info.compInitMem, /* unmanagedCallersOnly */ false,
-                     /* publishSecretStubParam */ false, /* isOptimized */ true, (int32_t)m_code.size(),
-                     /* tierCounter */ 0);
+                     /* initLocals */ comp->info.compInitMem, comp->opts.IsReversePInvoke(),
+                     comp->opts.IsReversePInvoke() && comp->compHasSecretStubArgument(),
+                     /* isOptimized */ true, (int32_t)m_code.size(), /* tierCounter */ 0);
     method->hasCombinedInstructions = m_hasCombinedInstructions;
+    if (!m_deadRefTable.empty())
+    {
+        memcpy(base + deadSlotsOffset, m_deadRefTable.data(), m_deadRefTable.size());
+        method->pDeadSlots = exec + deadSlotsOffset;
+    }
     *(InterpMethod**)base           = (InterpMethod*)(exec + interpMethodOffset);
+
+    if (!m_asyncResumeInfos.empty())
+    {
+        BuildAsyncInfo((InterpByteCodeStart*)exec, (InterpAsyncSuspendData*)(base + suspendDataOffset),
+                       exec + suspendDataOffset, (void**)(base + dataItemsOffset));
+    }
 
     *methodCodePtr  = codeChunk.block;
     *methodCodeSize = totalSize;
@@ -5210,6 +6687,85 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
 
     JITDUMP("Generated %u bytecode slots, allocaSize=%d, argsSize=%d, totalSize=%u\n", (unsigned)m_code.size(),
             allocaSize, m_argsSize, totalSize);
+}
+
+//------------------------------------------------------------------------
+// BuildAsyncInfo: Fill in what the runtime needs to resume a runtime async method. The bytecode saves and restores the
+// locals itself, and finds the suspension point by the state in the continuation.
+//
+// Arguments:
+//    start     - The start of the method
+//    data      - One entry for each suspension point
+//    dataExec  - The final address of `data`
+//    dataItems - The data items of the method
+//
+void InterpCodeGen::BuildAsyncInfo(InterpByteCodeStart*    start,
+                                   InterpAsyncSuspendData* data,
+                                   uint8_t*                dataExec,
+                                   void**                  dataItems)
+{
+    Compiler* comp       = m_compiler;
+    void*     entryPoint = nullptr;
+    comp->info.compCompHnd->getAsyncResumptionStub(&entryPoint);
+
+    CORINFO_CLASS_HANDLE returnClass = NO_CLASS_HANDLE;
+    if (varTypeIsStruct(comp->info.compRetType) || (m_retLayout != nullptr))
+    {
+        returnClass = comp->info.compMethodInfo->args.retTypeClass;
+    }
+    else if (comp->info.compRetType == TYP_REF)
+    {
+        returnClass = comp->impGetObjectClass();
+    }
+
+    for (size_t i = 0; i < m_asyncResumeInfos.size(); i++)
+    {
+        const AsyncResumeInfo& info     = m_asyncResumeInfos[i];
+        const uint32_t offset = (uint32_t)sizeof(InterpByteCodeStart) + (uint32_t)info.slot * (uint32_t)sizeof(int32_t);
+        InterpAsyncSuspendData suspend  = {};
+        suspend.resumeInfo.Resume       = (TARGET_SIZE_T)entryPoint;
+        suspend.resumeInfo.DiagnosticIP = (info.slot >= 0) ? ((TARGET_SIZE_T)start + offset) : 0;
+        suspend.methodStartIP           = start;
+        suspend.asyncMethodReturnType   = returnClass;
+        if ((returnClass == NO_CLASS_HANDLE) && (comp->info.compRetType != TYP_VOID))
+        {
+            suspend.asyncMethodReturnTypePrimitiveSize = genTypeSize(comp->info.compRetType);
+        }
+        suspend.continuationArgOffset = m_lclOffset[comp->lvaAsyncContinuationArg];
+        suspend.suspensionPointIndex  = (int32_t)i;
+        data[i]                       = suspend;
+        dataItems[info.dataItem] =
+            dataExec + i * sizeof(InterpAsyncSuspendData) + offsetof(InterpAsyncSuspendData, resumeInfo);
+        if (i < comp->compSuspensionPoints->size())
+        {
+            (*comp->compSuspensionPoints)[i].DiagnosticNativeOffset = (info.slot >= 0) ? offset : 0;
+        }
+    }
+
+    if (!comp->opts.compDbgInfo)
+    {
+        return;
+    }
+
+    size_t                               numPoints = comp->compSuspensionPoints->size();
+    size_t                               numVars   = comp->compAsyncVars->size();
+    ICorDebugInfo::AsyncSuspensionPoint* points =
+        (ICorDebugInfo::AsyncSuspensionPoint*)comp->info.compCompHnd->allocateArray(
+            numPoints * sizeof(ICorDebugInfo::AsyncSuspensionPoint));
+    ICorDebugInfo::AsyncContinuationVarInfo* vars =
+        (ICorDebugInfo::AsyncContinuationVarInfo*)comp->info.compCompHnd->allocateArray(
+            numVars * sizeof(ICorDebugInfo::AsyncContinuationVarInfo));
+    for (size_t i = 0; i < numPoints; i++)
+    {
+        points[i] = (*comp->compSuspensionPoints)[i];
+    }
+    for (size_t i = 0; i < numVars; i++)
+    {
+        vars[i] = (*comp->compAsyncVars)[i];
+    }
+    ICorDebugInfo::AsyncInfo asyncInfo;
+    asyncInfo.NumSuspensionPoints = (uint32_t)numPoints;
+    comp->info.compCompHnd->reportAsyncDebugInfo(&asyncInfo, points, vars, (uint32_t)numVars);
 }
 
 //------------------------------------------------------------------------
@@ -5224,7 +6780,7 @@ void InterpCodeGen::BuildEHInfo()
     }
     auto offsetOf = [this](BasicBlock* block) -> uint32_t {
         int32_t slot = (block == nullptr) ? (int32_t)m_code.size() : m_blockOffset[block->bbNum];
-        return (uint32_t)slot * (uint32_t)sizeof(int32_t) + (uint32_t)sizeof(void*);
+        return (uint32_t)slot * (uint32_t)sizeof(int32_t) + (uint32_t)sizeof(InterpByteCodeStart);
     };
     comp->eeSetEHcount(comp->compHndBBtabCount);
     EHblkDsc* previous = nullptr;
@@ -5320,7 +6876,8 @@ void InterpCodeGen::BuildILMappings()
     for (unsigned i = 0; i < (unsigned)m_ilMappings.size(); i++)
     {
         const ILMapping& mapping = m_ilMappings[i];
-        const uint32_t   offset  = (uint32_t)mapping.slot * (uint32_t)sizeof(int32_t) + (uint32_t)sizeof(void*);
+        const uint32_t   offset =
+            (uint32_t)mapping.slot * (uint32_t)sizeof(int32_t) + (uint32_t)sizeof(InterpByteCodeStart);
         comp->eeSetLIinfo(i, offset, mapping.kind, mapping.location);
     }
     comp->eeSetLIdone();
@@ -5332,7 +6889,7 @@ void InterpCodeGen::BuildILMappings()
 void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
 {
     Compiler* comp       = m_compiler;
-    uint32_t  codeLength = codeSizeBytes + (uint32_t)sizeof(void*);
+    uint32_t  codeLength = codeSizeBytes + (uint32_t)sizeof(InterpByteCodeStart);
 
     IAllocator*    allocator = new (comp, CMK_GC) CompIAllocator(comp->getAllocatorGC());
     GcInfoEncoder* encoder =
@@ -5342,6 +6899,12 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
     encoder->SetStackBaseRegister(0);
     encoder->DefineInterruptibleRange(0, codeLength);
     encoder->SetSizeOfStackOutgoingAndScratchArea(0);
+
+    if (comp->opts.IsReversePInvoke())
+    {
+        // Mark the unmanaged boundary for the exception stack walk, as in the interpreter's compiler.
+        encoder->SetReversePInvokeFrameSlot(0);
+    }
 
     if (comp->info.compTypeCtxtArg != BAD_VAR_NUM)
     {
@@ -5384,6 +6947,26 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
         else if (varTypeIsGC(varDsc))
         {
             untracked(m_lclOffset[lclNum], varDsc->TypeIs(TYP_BYREF), varDsc->lvPinned);
+        }
+    }
+    if (comp->opts.IsOSR())
+    {
+        // The code that other code got the address in, or that has pinned an object, can be gone
+        for (unsigned lclNum = 0; lclNum < comp->lvaCount; lclNum++)
+        {
+            LclVarDsc* varDsc = comp->lvaGetDesc(lclNum);
+            if (!StaysInOsrSlot(lclNum) || (varDsc->lvIsStructField && StaysInOsrSlot(varDsc->lvParentLcl)))
+            {
+                continue;
+            }
+            if (varTypeIsStruct(varDsc))
+            {
+                untrackedStruct(m_lclOffset[lclNum], varDsc->GetLayout());
+            }
+            else if (varTypeIsGC(varDsc))
+            {
+                untracked(m_lclOffset[lclNum], varDsc->TypeIs(TYP_BYREF), varDsc->lvPinned);
+            }
         }
     }
     for (size_t i = 0; i < m_zeroedSlots.size(); i++)
@@ -5431,8 +7014,8 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
     for (size_t i = 0; i < m_argRanges.size(); i++)
     {
         unsigned slot  = (unsigned)(m_argRanges[i].offset - m_callArgs) / 8;
-        uint32_t start = (uint32_t)m_argRanges[i].start * 4 + (uint32_t)sizeof(void*);
-        uint32_t end   = min((uint32_t)m_argRanges[i].end * 4 + (uint32_t)sizeof(void*) + 1, codeLength);
+        uint32_t start = (uint32_t)m_argRanges[i].start * 4 + (uint32_t)sizeof(InterpByteCodeStart);
+        uint32_t end   = min((uint32_t)m_argRanges[i].end * 4 + (uint32_t)sizeof(InterpByteCodeStart) + 1, codeLength);
         // The ranges of one slot are in order. They meet if the result of a call is an argument of the next one.
         if (start > liveEnd[slot])
         {
@@ -5457,6 +7040,90 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
 }
 
 //------------------------------------------------------------------------
+// ForwardLocals: Remove locals that only take a value from one node to a later one in the same block.
+//
+// Notes:
+//    The value is in a temp then. CombineInstructions knows that nothing else reads a temp, but not that for a local.
+//    Such locals remain when other code between the two nodes goes away late. An example is the result of a call that
+//    was a candidate for guarded devirtualization until its exact target was known.
+//
+//    The value is still computed at the same place, so nothing changes its order.
+//
+void InterpCodeGen::ForwardLocals()
+{
+    // The temp shouldn't be in use for long
+    const int maxDistance = 8;
+
+    for (BasicBlock* const block : m_compiler->Blocks())
+    {
+        if (m_compiler->bbInFilterBBRange(block))
+        {
+            continue; // A filter accesses the locals of the method in another way.
+        }
+        LIR::Range& range = LIR::AsRange(block);
+        GenTree*    next  = nullptr;
+        for (GenTree* node = range.FirstNode(); node != nullptr; node = next)
+        {
+            next = node->gtNext;
+            if (!node->OperIs(GT_STORE_LCL_VAR))
+            {
+                continue;
+            }
+            const unsigned   lclNum = node->AsLclVar()->GetLclNum();
+            const LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+            GenTree* const   data   = node->AsLclVar()->Data();
+            if (!varDsc->lvTracked || varDsc->IsAddressExposed() || varDsc->IsLiveInOutOfHandler() || varDsc->lvPinned ||
+                varDsc->lvImplicitlyReferenced || varDsc->lvIsStructField || data->OperIsLocalRead() ||
+                varTypeIsStruct(varDsc) || varTypeIsSmall(varDsc) || varTypeIsStruct(data) ||
+                (genActualType(data) != varDsc->TypeGet()))
+            {
+                continue;
+            }
+
+            // Find the last use. Nodes in between can only read locals and compute values.
+            GenTree* use = next;
+            for (int distance = 0; use != nullptr; use = use->gtNext)
+            {
+                if (use->OperIs(GT_IL_OFFSET))
+                {
+                    continue;
+                }
+                if (use->OperIsAnyLocal() && (use->AsLclVarCommon()->GetLclNum() == lclNum))
+                {
+                    break; // Also stop at a read of a part of the local
+                }
+                if (use->OperIsLocalStore() || use->IsCall() || ((use->gtFlags & GTF_ALL_EFFECT) != 0) ||
+                    (++distance > maxDistance))
+                {
+                    use = nullptr;
+                    break;
+                }
+            }
+            LIR::Use user;
+            if ((use == nullptr) || !use->OperIs(GT_LCL_VAR) || ((use->gtFlags & GTF_VAR_DEATH) == 0) ||
+                !use->TypeIs(varDsc->TypeGet()) || !range.TryGetUse(use, &user))
+            {
+                continue;
+            }
+            // LocalCoalescer is better at copies between two locals. Loads into the locals of a field list can be joined.
+            // An address is only computed by one instruction if it is stored to a local or used for an access.
+            if (user.User()->OperIsLocalStore() || (user.User()->OperIs(GT_FIELD_LIST) && data->OperIs(GT_IND)) ||
+                (user.User()->IsCall() && data->OperIs(GT_ADD) && data->TypeIs(TYP_BYREF)))
+            {
+                continue;
+            }
+
+            JITDUMP("Use [%06u] directly instead of V%02u in [%06u]\n", Compiler::dspTreeID(data), lclNum,
+                    Compiler::dspTreeID(user.User()));
+            user.ReplaceWith(data);
+            next = (next == use) ? use->gtNext : next;
+            range.Remove(use);
+            range.Remove(node);
+        }
+    }
+}
+
+//------------------------------------------------------------------------
 // CompileMethod: Translate the method's LIR into interpreter bytecode and publish it.
 //
 void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize)
@@ -5465,16 +7132,23 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     JITDUMP("*************** In InterpCodeGen::CompileMethod()\n");
 
     // Everything that can bail out must run before BuildOutput allocates the method's memory.
-    if (comp->opts.IsReversePInvoke() || comp->opts.compDbgCode || comp->compIsAsync() || comp->info.compIsVarArgs ||
-        comp->compJmpOpUsed)
+    if (comp->opts.compDbgCode)
     {
-        Bailout("method kind");
+        Bailout("debuggable code");
+    }
+    if (comp->info.compIsVarArgs)
+    {
+        Bailout("varargs");
     }
 
     if (comp->opts.OptimizationEnabled())
     {
         comp->fgLateLiveness();
-        LocalCoalescer(comp).Run();
+        if (!comp->compJmpOpUsed) // GT_JMP uses all parameters
+        {
+            ForwardLocals();
+            LocalCoalescer(comp).Run();
+        }
         m_lclRanges = new (comp, CMK_Codegen) LiveRange[comp->lvaCount + 1];
         m_blockPos  = new (comp, CMK_Codegen) int32_t[comp->fgBBNumMax + 1];
     }
@@ -5490,10 +7164,12 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     }
     Layout();
     EmitAll();
+    BuildDeadRefTable();
+    INDEBUG(CheckDeadRefTable());
     CheckFrameSize(m_callArgs + m_maxCallArgs);
     CheckFrameGrowth();
 #if INTERP_USE_HANDLER_FUNCTIONS
-    if (comp->opts.OptimizationEnabled() INDEBUG(&&(JitConfig.JitInterpCombine() != 0)))
+    if (comp->opts.OptimizationEnabled())
     {
         CombineInstructions();
     }

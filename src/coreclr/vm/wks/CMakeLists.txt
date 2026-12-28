@@ -22,6 +22,15 @@ if (CLR_CMAKE_HOST_ARCH_ARM64 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set_source_files_properties(../interpexec.cpp PROPERTIES COMPILE_OPTIONS "-mno-outline")
 endif()
 
+if (CLR_CMAKE_HOST_LINUX AND CLR_CMAKE_HOST_ARCH_AMD64)
+    # Most handlers of the interpreter call nothing, so they don't have to save the frame pointer. But they must not use its register
+    # for anything else, because profilers that follow the frame pointers would lose the whole stack.
+    check_cxx_compiler_flag(-mreserve-frame-pointer-reg COMPILER_SUPPORTS_RESERVE_FRAME_POINTER_REG)
+    if (COMPILER_SUPPORTS_RESERVE_FRAME_POINTER_REG)
+        set_source_files_properties(../interpexec.cpp PROPERTIES COMPILE_OPTIONS "-momit-leaf-frame-pointer;-mreserve-frame-pointer-reg")
+    endif()
+endif()
+
 add_dependencies(cee_wks_core eventing_headers)
 add_dependencies(cee_wks eventing_headers)
 add_dependencies(cee_wks_mergeable eventing_headers)

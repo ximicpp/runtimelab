@@ -301,7 +301,16 @@ RETAIL_CONFIG_STRING_INFO(EXTERNAL_Interpreter, W("Interpreter"), "Enables Inter
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpMode, W("InterpMode"), 0, "Enables Interpreter for a subset of all methods depending on the specified mode.")
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpTieredCompilation, W("InterpTieredCompilation"), 0, "1: compile interpreted methods that run often again with an optimizing compiler, on a background thread; 2: on the thread that runs them, for testing.")
 RETAIL_CONFIG_STRING_INFO(EXTERNAL_InterpTieringExcludeAssemblies, W("InterpTieringExcludeAssemblies"), "Do not use the optimizing compiler of InterpTieredCompilation for this semicolon-delimited list of assemblies.")
+RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpOSR, W("InterpOSR"), 1, "With InterpTieredCompilation: let a method that is still in a loop when its optimized version is ready continue with optimized bytecode (on-stack replacement). 0: off.")
+RETAIL_CONFIG_DWORD_INFO(UNSUPPORTED_InterpOSRLimit, W("InterpOSRLimit"), 10000, "Number of loop iterations, after a method has been optimized, that lead to InterpOSR")
+RETAIL_CONFIG_DWORD_INFO(UNSUPPORTED_InterpOSRStress, W("InterpOSRStress"), 0, "For testing: calls always run the first version of a method. Loops switch to optimized bytecode at this iteration.")
+RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpGuessTargets, W("InterpGuessTargets"), 1, "Let the optimizer inline the target of a virtual or delegate call behind a check if the first version of the method has seen only one. 0: off.")
+RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpRememberTargets, W("InterpRememberTargets"), 1, "Let the call sites of interpreted methods remember the bytecode of their targets. 0: off.")
+RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookahead, W("InterpLookahead"), 0, "Maximum number of background threads that compile the callees of interpreted methods before they are called. 0: off.")
+RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookaheadMaxCost, W("InterpLookaheadMaxCost"), 24, "How unlikely the call of a method may be for InterpLookahead to compile it. A call that always runs costs 1, a conditional call 14.")
+RETAIL_CONFIG_DWORD_INFO(EXTERNAL_InterpLookaheadLog, W("InterpLookaheadLog"), 0, "Print the number of methods that InterpLookahead has compiled to stderr at exit.")
 RETAIL_CONFIG_STRING_INFO(EXTERNAL_InterpOptimizerName, W("InterpOptimizerName"), "Optimizing compiler to use for InterpTieredCompilation")
+RETAIL_CONFIG_DWORD_INFO(UNSUPPORTED_InterpReportFallbacks, W("InterpReportFallbacks"), 0, "With InterpTieredCompilation, 1: print each method that the optimizing compiler does not compile, and the reason; 2: also stop the process.")
 #endif // FEATURE_INTERPRETER
 
 RETAIL_CONFIG_DWORD_INFO(EXTERNAL_JitHostMaxSlabCache, W("JitHostMaxSlabCache"), 0x1000000, "Sets jit host max slab cache size, 16MB default")

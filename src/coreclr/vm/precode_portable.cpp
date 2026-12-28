@@ -68,7 +68,7 @@ MethodDesc* PortableEntryPoint::GetMethodDesc(PCODE addr)
 
 void* PortableEntryPoint::GetInterpreterData(PCODE addr)
 {
-    STANDARD_VM_CONTRACT;
+    LIMITED_METHOD_CONTRACT;
 
     PortableEntryPoint* portableEntryPoint = ToPortableEntryPoint(addr);
     _ASSERTE(portableEntryPoint->HasInterpreterCode());

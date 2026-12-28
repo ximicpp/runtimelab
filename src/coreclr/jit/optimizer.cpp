@@ -6069,6 +6069,12 @@ PhaseStatus Compiler::optVNBasedDeadStoreRemoval()
             continue;
         }
 
+        if (varDsc->lvNormalizeOnLoad())
+        {
+            // The value number doesn't describe the upper bits, and this store may be the one that extends the value.
+            continue;
+        }
+
         if (compIsAsync() && ((varDsc->TypeGet() == TYP_BYREF) ||
                               ((varDsc->TypeGet() == TYP_STRUCT) && varDsc->GetLayout()->HasGCByRef())))
         {

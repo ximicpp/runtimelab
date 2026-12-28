@@ -137,7 +137,11 @@ CorJitResult CILInterp::compileMethod(ICorJitInfo*         comp,
         while (true)
         {
             retryData.StartCompilationAttempt();
-            InterpCompiler compiler(compHnd, methodInfo, &retryData, &arenaAllocator);
+
+            // The compiler replaces the IL of synchronized methods and of some async methods by a copy that is freed
+            // with arenaAllocator. The next attempt and the caller need the original IL.
+            CORINFO_METHOD_INFO attemptMethodInfo = *methodInfo;
+            InterpCompiler compiler(compHnd, &attemptMethodInfo, &retryData, &arenaAllocator);
             bool success = compiler.CompileMethod();
             if (!success)
             {

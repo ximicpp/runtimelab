@@ -329,12 +329,14 @@ bool Compiler::optCopyProp(BasicBlock*          block,
             continue;
         }
 
-        var_types newLclType = newLclVarDsc->TypeGet();
-        if (!newLclVarDsc->lvNormalizeOnLoad())
+        // The value number of a normalize-on-load local doesn't describe the upper bits of its register. A use of
+        // another local without a cast relies on them, so this local can't replace it.
+        if (newLclVarDsc->lvNormalizeOnLoad())
         {
-            newLclType = genActualType(newLclType);
+            continue;
         }
 
+        var_types newLclType = genActualType(newLclVarDsc);
         var_types oldLclType = tree->OperIs(GT_LCL_VAR) ? tree->TypeGet() : varDsc->TypeGet();
         if (newLclType != oldLclType)
         {

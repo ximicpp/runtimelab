@@ -341,7 +341,13 @@ var_types Compiler::impImportCall(OPCODE                  opcode,
 
     if (opcode == CEE_CALLI)
     {
-        if (info.compCompHnd->convertPInvokeCalliToCall(pResolvedToken, !impCanPInvokeInlineCallSite(compCurBB)))
+#ifdef TARGET_INTERP
+        // The interpreter sets up the transition frame for each call, so handlers and try regions don't need a stub.
+        const bool mustConvert = false;
+#else
+        const bool mustConvert = !impCanPInvokeInlineCallSite(compCurBB);
+#endif // TARGET_INTERP
+        if (info.compCompHnd->convertPInvokeCalliToCall(pResolvedToken, mustConvert))
         {
             eeGetCallInfo(pResolvedToken, nullptr, CORINFO_CALLINFO_ALLOWINSTPARAM, callInfo);
             return impImportCall(CEE_CALL, pResolvedToken, nullptr, nullptr, prefixFlags, callInfo, rawILOffset);
@@ -3372,9 +3378,13 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
 #ifdef TARGET_INTERP
     if (ni == NI_PRIMITIVE_ConvertToIntegerNative)
     {
-        // Call the method, see impDependsOnHardware. Leave the method itself to the interpreter's compiler.
-        return mustExpand ? impUnsupportedNamedIntrinsic(CORINFO_HELP_THROW_NOT_IMPLEMENTED, method, sig, mustExpand)
-                          : nullptr;
+        // Call the method, see impDependsOnHardware. The method itself uses the instructions of normal conversions,
+        // like in the interpreter's own compiler.
+        if (!mustExpand)
+        {
+            return nullptr;
+        }
+        ni = NI_PRIMITIVE_ConvertToInteger;
     }
 #endif // TARGET_INTERP
 
@@ -4547,7 +4557,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
             }
 #endif // defined(TARGET_ARM64) || defined(TARGET_RISCV64)
 
-#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_RISCV64) || defined(TARGET_INTERP)
             // TODO-ARM-CQ: reenable treating InterlockedCmpXchg32 operation as intrinsic
             case NI_System_Threading_Interlocked_CompareExchange:
             {
@@ -4642,7 +4652,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                                           callType, op1, op2);
                 break;
             }
-#endif // defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_RISCV64)
+#endif // defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_RISCV64) || defined(TARGET_INTERP)
 
             case NI_System_Threading_Interlocked_MemoryBarrier:
             {
@@ -5294,6 +5304,12 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
             case NI_System_Math_ReciprocalEstimate:
             case NI_System_Math_ReciprocalSqrtEstimate:
             {
+#ifdef TARGET_INTERP
+                if (!mustExpand)
+                {
+                    break; // call the method, see impDependsOnHardware
+                }
+#endif // TARGET_INTERP
                 retNode = impEstimateIntrinsic(method, sig, callJitType, ni);
                 break;
             }
@@ -5889,10 +5905,15 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
 #endif // FEATURE_HW_INTRINSICS
 
 #ifdef TARGET_INTERP
-                if (!isMagnitude && !isNative && !isNumber)
+                // Call MaxNative and MinNative to preserve the platform's choice of operand for zeros and NaNs.
+                // Only their recursive calls need the comparison and selection below, as in tier 0.
+                if (isNative && !mustExpand)
+                {
+                    return nullptr;
+                }
+                if (!isNative && !isMagnitude && !isNumber)
                 {
                     // j.max and j.min return a NaN argument and order the two zeros, like Math.Max and Math.Min.
-                    // MaxNative and MinNative don't on x64.
                     GenTree* op2 = impImplicitR4orR8Cast(impPopStack().val, callType);
                     GenTree* op1 = impImplicitR4orR8Cast(impPopStack().val, callType);
 
@@ -5974,7 +5995,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                 }
 #endif // TARGET_RISCV64
 
-#if !defined(FEATURE_HW_INTRINSICS) && !defined(TARGET_RISCV64) && !defined(TARGET_INTERP)
+#if !defined(FEATURE_HW_INTRINSICS) && !defined(TARGET_RISCV64)
                 if (isNative)
                 {
                     GenTree* op2 = impImplicitR4orR8Cast(impPopStack().val, callType);
@@ -5994,7 +6015,7 @@ GenTree* Compiler::impIntrinsic(CORINFO_CLASS_HANDLE    clsHnd,
                     impStoreToTemp(temp, minMax, CHECK_SPILL_NONE);
                     retNode = gtNewLclvNode(temp, callType);
                 }
-#endif // !FEATURE_HW_INTRINSICS && !TARGET_RISCV64 && !TARGET_INTERP
+#endif // !FEATURE_HW_INTRINSICS && !TARGET_RISCV64
             }
 
             // TODO-CQ: Returning this as an intrinsic blocks inlining and is undesirable
@@ -7013,6 +7034,11 @@ GenTree* Compiler::impPrimitiveNamedIntrinsic(NamedIntrinsic        intrinsic,
                 result = new (this, GT_INTRINSIC) GenTreeIntrinsic(retType, op1, NI_PRIMITIVE_LeadingZeroCount,
                                                                    nullptr R2RARG(CORINFO_CONST_LOOKUP{IAT_VALUE}));
             }
+#elif defined(TARGET_INTERP)
+            impPopStack();
+            result   = new (this, GT_INTRINSIC) GenTreeIntrinsic(TYP_INT, op1, NI_PRIMITIVE_LeadingZeroCount,
+                                                                 nullptr R2RARG(CORINFO_CONST_LOOKUP{IAT_VALUE}));
+            baseType = TYP_INT;
 #elif defined(TARGET_WASMARCH)
             impPopStack();
             result = new (this, GT_INTRINSIC) GenTreeIntrinsic(retType, op1, NI_PRIMITIVE_LeadingZeroCount,
@@ -7267,6 +7293,11 @@ GenTree* Compiler::impPrimitiveNamedIntrinsic(NamedIntrinsic        intrinsic,
                 result = new (this, GT_INTRINSIC) GenTreeIntrinsic(retType, op1, NI_PRIMITIVE_PopCount,
                                                                    nullptr R2RARG(CORINFO_CONST_LOOKUP{IAT_VALUE}));
             }
+#elif defined(TARGET_INTERP)
+            impPopStack();
+            result = new (this, GT_INTRINSIC)
+                GenTreeIntrinsic(TYP_INT, op1, NI_PRIMITIVE_PopCount, nullptr R2RARG(CORINFO_CONST_LOOKUP{IAT_VALUE}));
+            baseType = TYP_INT;
 #elif defined(TARGET_WASMARCH)
             impPopStack();
             result = new (this, GT_INTRINSIC)
@@ -7353,6 +7384,11 @@ GenTree* Compiler::impPrimitiveNamedIntrinsic(NamedIntrinsic        intrinsic,
                 result = new (this, GT_INTRINSIC) GenTreeIntrinsic(retType, op1, NI_PRIMITIVE_TrailingZeroCount,
                                                                    nullptr R2RARG(CORINFO_CONST_LOOKUP{IAT_VALUE}));
             }
+#elif defined(TARGET_INTERP)
+            impPopStack();
+            result   = new (this, GT_INTRINSIC) GenTreeIntrinsic(TYP_INT, op1, NI_PRIMITIVE_TrailingZeroCount,
+                                                                 nullptr R2RARG(CORINFO_CONST_LOOKUP{IAT_VALUE}));
+            baseType = TYP_INT;
 #elif defined(TARGET_WASMARCH)
             impPopStack();
             result = new (this, GT_INTRINSIC) GenTreeIntrinsic(retType, op1, NI_PRIMITIVE_TrailingZeroCount,
@@ -9321,6 +9357,10 @@ bool Compiler::canKeepNonInlineableGdvCandidate(GenTreeCall* call)
 {
     assert(call->IsGuardedDevirtualizationCandidate());
 
+#ifdef TARGET_INTERP
+    // A virtual call remembers its first target, so a check and a direct call aren't faster
+    return false;
+#else
     if (JitConfig.JitGuardedDevirtualizationRequireInlining() != 0)
     {
         return false;
@@ -9348,6 +9388,7 @@ bool Compiler::canKeepNonInlineableGdvCandidate(GenTreeCall* call)
     }
 
     return true;
+#endif // !TARGET_INTERP
 }
 
 //------------------------------------------------------------------------
@@ -9899,9 +9940,15 @@ bool Compiler::IsTargetIntrinsic(NamedIntrinsic intrinsicName)
         case NI_System_Math_Floor:
         case NI_System_Math_MaxNative:
         case NI_System_Math_MinNative:
+        case NI_System_Math_MultiplyAddEstimate:
+        case NI_System_Math_ReciprocalEstimate:
+        case NI_System_Math_ReciprocalSqrtEstimate:
         case NI_System_Math_Round:
         case NI_System_Math_Sqrt:
         case NI_System_Math_Truncate:
+        case NI_PRIMITIVE_LeadingZeroCount:
+        case NI_PRIMITIVE_PopCount:
+        case NI_PRIMITIVE_TrailingZeroCount:
             return true;
 
         default:
@@ -11736,8 +11783,12 @@ bool Compiler::impDependsOnHardware(NamedIntrinsic ni)
         case NI_PRIMITIVE_ConvertToIntegerNative:
         case NI_System_Math_MaxNative:
         case NI_System_Math_MinNative:
+        case NI_System_Math_MultiplyAddEstimate:
+        case NI_System_Math_ReciprocalEstimate:
+        case NI_System_Math_ReciprocalSqrtEstimate:
         case NI_System_Numerics_Intrinsic:
         case NI_System_Runtime_Intrinsics_Intrinsic:
+        case NI_System_Runtime_Intrinsics_PlatformIntrinsic:
             return true;
 
         default:
@@ -12322,17 +12373,21 @@ NamedIntrinsic Compiler::lookupNamedIntrinsic(CORINFO_METHOD_HANDLE method)
         {
             namespaceName += 1;
 
-#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64)
+#if defined(TARGET_XARCH) || defined(TARGET_ARM64) || defined(TARGET_LOONGARCH64) || defined(TARGET_RISCV64) ||        \
+    defined(TARGET_INTERP)
             if (strcmp(namespaceName, "Buffers.Binary") == 0)
             {
                 if (strcmp(className, "BinaryPrimitives") == 0)
                 {
                     if (strcmp(methodName, "ReverseEndianness") == 0)
                     {
-                        RISCV64_ONLY(if (compOpportunisticallyDependsOn(InstructionSet_Zbb)))
-                        {
-                            result = NI_System_Buffers_Binary_BinaryPrimitives_ReverseEndianness;
-                        }
+#if defined(TARGET_INTERP) && defined(DEBUG)
+                        if (JitConfig.JitInterpByteOrder() != 0)
+#endif // TARGET_INTERP && DEBUG
+                            RISCV64_ONLY(if (compOpportunisticallyDependsOn(InstructionSet_Zbb)))
+                            {
+                                result = NI_System_Buffers_Binary_BinaryPrimitives_ReverseEndianness;
+                            }
                     }
                 }
             }
@@ -13711,7 +13766,14 @@ GenTree* Compiler::impUnsupportedNamedIntrinsic(unsigned              helper,
 
 #ifdef TARGET_INTERP
     // Leave the method to the simple interpreter compiler, which has its own list of intrinsics.
-    fatal(CORJIT_SKIPPED);
+    if ((helper != CORINFO_HELP_THROW_PLATFORM_NOT_SUPPORTED) && (helper != CORINFO_HELP_THROW_TYPE_NOT_SUPPORTED))
+    {
+        const char* className = nullptr;
+        const char* name      = info.compCompHnd->getMethodNameFromMetadata(method, &className, nullptr, nullptr, 0);
+        char        reason[256];
+        snprintf(reason, sizeof(reason), "unsupported intrinsic %s.%s", (className != nullptr) ? className : "?", name);
+        interpSkipMethod(this, reason);
+    }
 #endif // TARGET_INTERP
 
     if ((helper == CORINFO_HELP_THROW_TYPE_NOT_SUPPORTED) && IsAot())

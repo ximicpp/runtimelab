@@ -21,8 +21,7 @@ InterpMethodDataBuilder::InterpMethodDataBuilder()
     m_sections[(int)InterpMethodDataSection::AsyncSuspendData].alignment = sizeof(void*);
     m_sections[(int)InterpMethodDataSection::IntervalMaps].alignment = sizeof(uint32_t);
 
-    // Header is always sizeof(InterpMethod*) for the InterpByteCodeStart
-    m_sections[(int)InterpMethodDataSection::Header].size = sizeof(InterpMethod*);
+    m_sections[(int)InterpMethodDataSection::Header].size = sizeof(InterpByteCodeStart);
 }
 
 InterpMethodDataBuilder::~InterpMethodDataBuilder()

@@ -2295,11 +2295,13 @@ public:
         : FramedMethodFrame(FrameIdentifier::InterpreterFrame, pTransitionBlock, NULL),
         m_pTopInterpMethodContextFrame(pContextFrame),
         m_isFaulting(false),
-        m_isPreparingCall(false)
+        m_isPreparingCall(false),
+        m_isResumingAsyncMethod(false)
 #if defined(HOST_AMD64) && defined(HOST_WINDOWS)
         , m_SSP(0)
 #endif
         , m_continuation(NULL)
+        , m_filterVariables((TADDR)NULL)
     {
         WRAPPER_NO_CONTRACT;
         Push(pThread);
@@ -2317,6 +2319,13 @@ public:
         return m_pExceptionClauseArgs;
     }
 
+    // The first interpreted frame runs an exception filter. The filter has its own frame, but uses the variables of its method.
+    void SetFilterVariables(int8_t* pVariables)
+    {
+        LIMITED_METHOD_CONTRACT;
+        m_filterVariables = (TADDR)pVariables;
+    }
+
     void SetTopInterpMethodContextFrame(InterpMethodContextFrame* pTopInterpMethodContextFrame)
     {
         m_pTopInterpMethodContextFrame = pTopInterpMethodContextFrame;
@@ -2324,6 +2333,12 @@ public:
 
     // Make the frame that the execution resumes in after a catch the topmost one. The frames that it called are gone.
     void SetResumeAfterCatchFrame(InterpMethodContextFrame* pResumeFrame, const int32_t* resumeIP);
+
+    TADDR* GetResumeFPAddress()
+    {
+        LIMITED_METHOD_CONTRACT;
+        return &m_resumeFP;
+    }
 
 #endif // DACCESS_COMPILE
 
@@ -2357,6 +2372,9 @@ public:
 
     void SetContextToInterpMethodContextFrame(T_CONTEXT * pContext);
 
+    // The variables of the method of pFrame are relative to this address, also if pFrame runs a filter of the method.
+    static TADDR GetFramePointer(TADDR interpreterFrame, PTR_InterpMethodContextFrame pFrame);
+
 #if defined(HOST_AMD64) && defined(HOST_WINDOWS)
     void SetInterpExecMethodSSP(TADDR ssp)
     {
@@ -2389,6 +2407,18 @@ public:
     {
         LIMITED_METHOD_CONTRACT;
         m_isFaulting = !m_isPreparingCall;
+    }
+
+    void SetIsResumingAsyncMethod()
+    {
+        LIMITED_METHOD_CONTRACT;
+        m_isResumingAsyncMethod = true;
+    }
+
+    bool IsResumingAsyncMethod()
+    {
+        LIMITED_METHOD_CONTRACT;
+        return m_isResumingAsyncMethod;
     }
 
     Interception GetInterception_Impl()
@@ -2427,13 +2457,19 @@ private:
     bool m_isFaulting;
     // Set to true while the target of a call from the topmost interpreted frame is prepared, see PrepareInterpreterCode
     bool m_isPreparingCall;
+    // Set to true if the first interpreted frame resumes an async method
+    bool m_isResumingAsyncMethod;
 #if defined(HOST_AMD64) && defined(HOST_WINDOWS)
     // Saved SSP of the InterpExecMethod for resuming after catch into interpreter frames.
     TADDR m_SSP;
 #endif // HOST_AMD64 && HOST_WINDOWS
     PTR_Object m_continuation;
+    // See SetFilterVariables. NULL if the first interpreted frame doesn't run a filter.
+    TADDR m_filterVariables;
     // Only set if an exception clause is executed
     struct ExceptionClauseArgs* m_pExceptionClauseArgs;
+    // The native frame that InterpResumeAfterCatch returns to, on platforms that don't use a C++ exception for this
+    TADDR m_resumeFP;
 
     friend struct cdac_data<InterpreterFrame>;
 };
@@ -2444,6 +2480,7 @@ struct cdac_data<InterpreterFrame>
     static constexpr size_t TopInterpMethodContextFrame = offsetof(InterpreterFrame, m_pTopInterpMethodContextFrame);
     static constexpr size_t IsFaulting = offsetof(InterpreterFrame, m_isFaulting);
     static constexpr size_t Continuation = offsetof(InterpreterFrame, m_continuation);
+    static constexpr size_t FilterVariables = offsetof(InterpreterFrame, m_filterVariables);
 };
 
 #endif // FEATURE_INTERPRETER

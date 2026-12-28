@@ -69,6 +69,19 @@ struct InterpMethodContextFrame
         this->pStack = pStack;
         this->ip = NULL;
     }
+
+    // Writes null into the slots that hold a dead reference while the frame is at an address, see InterpDeadSlots
+    void ClearDeadSlots(const InterpByteCodeStart* pCode, const int32_t* address)
+    {
+        LIMITED_METHOD_CONTRACT;
+        const bool isInCall = (pNext != NULL) && (pNext->ip != NULL);
+        InterpDeadSlots deadSlots(pCode->Method->pDeadSlots, (int32_t)(address - pCode->GetByteCodes()), isInCall);
+        for (int32_t offset = deadSlots.Next(); offset >= 0; offset = deadSlots.Next())
+        {
+            _ASSERTE(!isInCall || (pStack + offset < pNext->pStack));
+            *(Object**)(pStack + offset) = NULL;
+        }
+    }
 #endif // DACCESS_COMPILE
 };
 
@@ -182,11 +195,17 @@ int32_t InterpEncodeOpcode(InterpOpcode opcode);
 // Encodes the opcodes of bytecode that is about to be published
 void InterpEncodeOpcodes(InterpByteCodeStart* pCode);
 
+InterpByteCodeStart* InterpGetCodeForGuesses(MethodDesc* pMD);
+uint32_t InterpGetGuesses(InterpByteCodeStart* pCode, ICorJitInfo::PgoInstrumentationSchema* pSchema, void** pTargets, uint32_t maxCount);
+
 // Undoes the combination of instructions in published bytecode, so that every instruction can have a breakpoint. Other
 // threads can run the method meanwhile. Has to be called before the method has a breakpoint, and not on two threads at once.
 void InterpSeparateInstructions(InterpByteCodeStart* pCode);
 
 void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs = NULL);
+
+// Leaves all native frames that were called by the InterpExecMethod of pInterpreterFrame, and resumes execution in one of its frames
+DECLSPEC_NORETURN void InterpResumeAfterCatch(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pResumeFrame, const int32_t* resumeIP);
 EXTERN_C FCDECL2(ContinuationObject*, AsyncHelpers_ResumeInterpreterContinuation, ContinuationObject* cont, uint8_t* resultStorage);
 
 extern "C" void LookupUnmanagedCallersOnlyMethodByName(const char* fullQualifiedTypeName, const char* methodName, MethodDesc** ppMD);

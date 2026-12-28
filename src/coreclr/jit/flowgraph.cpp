@@ -1366,11 +1366,13 @@ bool Compiler::fgCastNeeded(GenTree* tree, var_types toType)
 //
 bool Compiler::fgCastRequiresHelper(var_types fromType, var_types toType, bool overflow /* false */)
 {
+#ifndef TARGET_INTERP // which has instructions for all casts
     if (overflow && varTypeIsFloating(fromType))
     {
         assert(varTypeIsIntegral(toType));
         return true;
     }
+#endif // !TARGET_INTERP
 
 #if defined(TARGET_X86) || defined(TARGET_ARM)
     if ((varTypeIsLong(fromType) && varTypeIsFloating(toType)) ||
@@ -2668,11 +2670,13 @@ PhaseStatus Compiler::fgAddInternal()
         madeChanges = true;
     }
 
+#ifndef TARGET_INTERP // the runtime does this for interpreted methods
     if (opts.IsReversePInvoke())
     {
         fgAddReversePInvokeEnterExit();
         madeChanges = true;
     }
+#endif // !TARGET_INTERP
 
 #ifdef DEBUG
     if (verbose)

@@ -9,6 +9,9 @@
 // address: an exception is thrown at the address of the instruction that causes it, a branch can go to the second instruction,
 // and the debugger can split the combination again.
 //
+// The forms in interpregisterforms.def do the same work as the instruction, but take one operand from the register with the result
+// of the instruction before.
+//
 // Instruction_<opcode>::Run does the work of one instruction. It reads all its operands before it writes the result, which may
 // be in the same slot.
 
@@ -76,10 +79,107 @@ enum class InstructionKind
     Return
 };
 
+template <typename T>
+static constexpr InterpResultType GetResultType()
+{
+    if constexpr (std::is_same<T, float>::value)
+    {
+        return INTERP_RESULT_R4;
+    }
+    else if constexpr (std::is_same<T, double>::value)
+    {
+        return INTERP_RESULT_R8;
+    }
+    else if constexpr (std::is_integral<T>::value || std::is_pointer<T>::value)
+    {
+        return (sizeof(T) == 8) ? INTERP_RESULT_I8 : INTERP_RESULT_I4;
+    }
+    else
+    {
+        return INTERP_RESULT_NONE;
+    }
+}
+
+#if USE_HANDLER_FUNCTIONS
+// The registers with the result of the instruction before, see interpexechandlers.h
+struct LastResult
+{
+    typedef double DoubleRegister __attribute__((vector_size(8)));
+
+    uint64_t integer;
+    VectorRegister vector;
+
+    // Type is the one in interpregisterforms.def
+    template <typename T, InterpResultType Type>
+    FORCEINLINE T Get() const
+    {
+        // An instruction can use the lower part of an integer
+        static_assert((GetResultType<T>() == Type) || ((Type == INTERP_RESULT_I8) && (GetResultType<T>() == INTERP_RESULT_I4)),
+            "Wrong type of the operand");
+        if constexpr (Type == INTERP_RESULT_R4)
+        {
+            return vector[0];
+        }
+        else if constexpr (Type == INTERP_RESULT_R8)
+        {
+            return ((DoubleRegister)vector)[0];
+        }
+        else
+        {
+            return (T)integer;
+        }
+    }
+
+    template <typename T>
+    static FORCEINLINE LastResult From(T value)
+    {
+        LastResult result;
+        UNDEFINED_RESULT(result.integer, result.vector);
+        constexpr InterpResultType type = GetResultType<T>();
+        if constexpr (type == INTERP_RESULT_R4)
+        {
+            // The other half stays undefined, that takes no instruction
+            typedef float SingleRegister __attribute__((vector_size(4)));
+            SingleRegister single = { value };
+            result.vector = __builtin_shufflevector(single, single, 0, -1);
+        }
+        else if constexpr (type == INTERP_RESULT_R8)
+        {
+            DoubleRegister both = { value };
+            result.vector = (VectorRegister)both;
+        }
+        else if constexpr (type == INTERP_RESULT_I4)
+        {
+            result.integer = (uint32_t)value;
+        }
+        else if constexpr (type == INTERP_RESULT_I8)
+        {
+            result.integer = (uint64_t)value;
+        }
+        return result;
+    }
+};
+#define LAST_RESULT { lastInteger, lastFloat }
+#else // USE_HANDLER_FUNCTIONS
+// The loop has no handlers for the forms in interpregisterforms.def
+struct LastResult
+{
+    template <typename T, InterpResultType Type>
+    T Get() const = delete;
+
+    template <typename T>
+    static FORCEINLINE LastResult From(T)
+    {
+        return {};
+    }
+};
+#define LAST_RESULT {}
+#endif // USE_HANDLER_FUNCTIONS
+
 // Start is the position of the instruction in the combination, Link the connection of the second instruction to the first one
 // (see InterpCombinationLink), and TInput the type of the result of the first one. Store is false if only the second
-// instruction uses that result.
-template <int Start, int Link, typename TInput, bool Store>
+// instruction uses that result. RegisterOperand is the operand that comes from last instead of its slot, or 0.
+template <int Start, int Link, typename TInput, bool Store, int RegisterOperand = 0, InterpResultType RegisterType = INTERP_RESULT_NONE>
 struct InstructionOperands
 {
     static constexpr int Position = Start;
@@ -88,6 +188,7 @@ struct InstructionOperands
     int8_t* const stack;
     InterpMethodContextFrame* const pFrame;
     const TInput input;
+    const LastResult last;
     int32_t next; // the position of the next instruction, unless a branch is taken
     bool taken;
     char* address; // see CheckIndirect
@@ -95,7 +196,13 @@ struct InstructionOperands
     template <int Operand, typename T>
     FORCEINLINE T Var() const
     {
-        if constexpr ((Link == INTERP_LINK_N) || (Operand != (Link & INTERP_LINK_OPERAND_MASK)))
+        if constexpr (Operand == RegisterOperand)
+        {
+            T value = last.template Get<T, RegisterType>();
+            _ASSERTE(memcmp(&value, stack + ip[Start + Operand], sizeof(T)) == 0);
+            return value;
+        }
+        else if constexpr ((Link == INTERP_LINK_N) || (Operand != (Link & INTERP_LINK_OPERAND_MASK)))
         {
             return *(T*)(stack + ip[Start + Operand]);
         }
@@ -118,6 +225,7 @@ struct InstructionOperands
     template <int Operand>
     FORCEINLINE int8_t* Slot() const
     {
+        static_assert(Operand != RegisterOperand, "Only one slot is in the register");
         static_assert((Link == INTERP_LINK_N) || (Operand != (Link & INTERP_LINK_OPERAND_MASK)), "The result may not have been stored");
         return stack + Imm(Operand);
     }
@@ -208,37 +316,48 @@ struct InstructionOperands
 #define INDIRECT_ADDRESS o.address
 #include "interpinstructionbodies.inl"
 
+// For x64, clang packs the members of a small struct into one register since version 23. Then the handler functions test bits of it,
+// although the members are constants there. The alignment prevents that.
+#if USE_HANDLER_FUNCTIONS && defined(TARGET_AMD64)
+#define IN_OWN_REGISTER alignas(8)
+#else
+#define IN_OWN_REGISTER
+#endif
+
 struct InstructionEnd
 {
     int32_t next; // the position of the next instruction, or of the one that throws
-    bool taken;   // a branch whose last operand is the distance to the next instruction
-    RuntimeExceptionKind exception;
+    IN_OWN_REGISTER bool taken; // a branch whose last operand is the distance to the next instruction
+    IN_OWN_REGISTER RuntimeExceptionKind exception;
+    LastResult result;
 };
 
 // Runs the last or only instruction, except for the change of ip and of the frame
-template <typename Instruction, int Start, int Link, typename TInput>
-static FORCEINLINE InstructionEnd RunLastInstruction(InstructionPointer ip, int8_t* stack, InterpMethodContextFrame* pFrame, TInput input)
+template <typename Instruction, int Start, int Link, int RegisterOperand, InterpResultType RegisterType, typename TInput>
+static FORCEINLINE InstructionEnd RunLastInstruction(InstructionPointer ip, int8_t* stack, InterpMethodContextFrame* pFrame, LastResult last, TInput input)
 {
-    InstructionOperands<Start, Link, TInput, /* Store */ true> operands = { ip, stack, pFrame, input, Start + Instruction::Length, false, nullptr };
+    InstructionOperands<Start, Link, TInput, /* Store */ true, RegisterOperand, RegisterType> operands =
+        { ip, stack, pFrame, input, last, Start + Instruction::Length, false, nullptr };
     RuntimeExceptionKind exception = Instruction::Check(operands);
     if (exception != kNoException)
     {
-        return { Start, false, exception };
+        return { Start, false, exception, last };
     }
-    Instruction::Run(operands);
-    return { operands.next, operands.taken, kNoException };
+    auto result = Instruction::Run(operands);
+    return { operands.next, operands.taken, kNoException, LastResult::From(result) };
 }
 
-template <typename Instruction>
+template <typename Instruction, int RegisterOperand = 0, InterpResultType RegisterType = INTERP_RESULT_NONE>
 struct SingleInstruction
 {
     using First = Instruction;
     using Last = Instruction;
     static constexpr int LastPosition = 0;
+    static constexpr bool UsesLastResult = (RegisterOperand != 0);
 
-    static FORCEINLINE InstructionEnd Run(InstructionPointer ip, int8_t* stack, InterpMethodContextFrame* pFrame)
+    static FORCEINLINE InstructionEnd Run(InstructionPointer ip, int8_t* stack, InterpMethodContextFrame* pFrame, LastResult last)
     {
-        return RunLastInstruction<Instruction, 0, INTERP_LINK_N>(ip, stack, pFrame, NoResult());
+        return RunLastInstruction<Instruction, 0, INTERP_LINK_N, RegisterOperand, RegisterType>(ip, stack, pFrame, last, NoResult());
     }
 };
 
@@ -248,21 +367,29 @@ struct CombinedInstructions
     using First = FirstInstruction;
     using Last = SecondInstruction;
     static constexpr int LastPosition = First::Length;
+    static constexpr bool UsesLastResult = false;
 
-    static FORCEINLINE InstructionEnd Run(InstructionPointer ip, int8_t* stack, InterpMethodContextFrame* pFrame)
+    static FORCEINLINE InstructionEnd Run(InstructionPointer ip, int8_t* stack, InterpMethodContextFrame* pFrame, LastResult last)
     {
         static_assert(First::Kind == InstructionKind::Other, "The first instruction can't be a branch");
         constexpr bool store = (Link == INTERP_LINK_N) || ((Link & INTERP_LINK_KEEP) != 0);
-        InstructionOperands<0, INTERP_LINK_N, NoResult, store> operands = { ip, stack, pFrame, NoResult(), First::Length, false, nullptr };
+        InstructionOperands<0, INTERP_LINK_N, NoResult, store> operands = { ip, stack, pFrame, NoResult(), last, First::Length, false, nullptr };
         RuntimeExceptionKind exception = First::Check(operands);
         if (exception != kNoException)
         {
-            return { 0, false, exception };
+            return { 0, false, exception, last };
         }
         auto result = First::Run(operands);
-        return RunLastInstruction<Last, First::Length, Link>(ip, stack, pFrame, result);
+        return RunLastInstruction<Last, First::Length, Link, 0, INTERP_RESULT_NONE>(ip, stack, pFrame, last, result);
     }
 };
+
+// interpregisterforms.def tells the compiler what is in the registers after an instruction
+#define INTERP_REGISTER_RESULT(name, type) \
+    static_assert(GetResultType<decltype(Instruction_ ## name::Run( \
+        std::declval<InstructionOperands<0, INTERP_LINK_N, NoResult, true>&>()))>() == INTERP_RESULT_ ## type, "Wrong type of the result: " #name);
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_RESULT
 
 #endif // USE_INSTRUCTION_CLASSES
 

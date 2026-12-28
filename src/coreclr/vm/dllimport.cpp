@@ -6323,7 +6323,7 @@ static void GetILStubForVarargPInvoke(VASigCookie* pVASigCookie, MethodDesc* pMD
 // The stub signature is the call site signature with a managed (default) calling convention
 // and an extra trailing native int parameter that carries the unmanaged target. A required
 // SecretStubArgument modifier on that parameter tells the JIT to pass it in the secret stub
-// register.
+// register. The interpreter can't load that register, so the parameter is an ordinary one if it is the caller.
 //
 // The calling convention of the call site is not part of this signature. It does not need to be:
 // the IL stub cache keys on it separately through PInvokeStubHashBlob::m_unmgdCallConv and
@@ -6336,6 +6336,7 @@ static void GetILStubForVarargPInvoke(VASigCookie* pVASigCookie, MethodDesc* pMD
 // call site correctly.
 static void BuildCalliILStubSignature(
     const Signature& calliSignature,
+    bool fSecretStubArgument,
     SigBuilder* pSigBuilder)
 {
     STANDARD_VM_CONTRACT;
@@ -6380,8 +6381,15 @@ static void BuildCalliILStubSignature(
     PCCOR_SIGNATURE pArgsEnd = sigParser.GetPtr();
     pSigBuilder->AppendBlob((PVOID)pArgsStart, (DWORD)(pArgsEnd - pArgsStart));
 
-    // The unmanaged target is marked so the JIT passes it in the secret stub register.
-    AppendSecretStubArgument(pSigBuilder);
+    if (fSecretStubArgument)
+    {
+        // The unmanaged target is marked so the JIT passes it in the secret stub register.
+        AppendSecretStubArgument(pSigBuilder);
+    }
+    else
+    {
+        pSigBuilder->AppendElementType(ELEMENT_TYPE_I);
+    }
 }
 
 // A failure detected while classifying an unmanaged CALLI call site. It is reported when the stub
@@ -6513,7 +6521,8 @@ MethodDesc* PInvoke::CreateCalliILStub(
     Module* pModule,
     const Signature& calliSignature,
     const SigTypeContext* pTypeContext,
-    bool fMustCreate)
+    bool fMustCreate,
+    bool fSecretStubArgument)
 {
     CONTRACTL
     {
@@ -6545,7 +6554,7 @@ MethodDesc* PInvoke::CreateCalliILStub(
     }
 
     SigBuilder sigBuilder;
-    BuildCalliILStubSignature(calliSignature, &sigBuilder);
+    BuildCalliILStubSignature(calliSignature, fSecretStubArgument, &sigBuilder);
 
     DWORD cbStubSig;
     PCCOR_SIGNATURE pStubSig = (PCCOR_SIGNATURE)sigBuilder.GetSignature(&cbStubSig);

@@ -5,12 +5,18 @@
 #define _INTOPSSHARED_H_
 
 // Whether the interpreter runs each instruction in a function of its own, see interpexechandlers.h. Otherwise, one function has
-// the handlers of all instructions. The combinations in interpcombinations.def don't exist then: every handler ends with a jump
-// to any of the others, so the time to compile that function grows with the square of their number.
-// Without optimizations (Debug builds), the functions are too large for the positions in the bytecode, see InitializeOpcodeSlots.
+// the handlers of all instructions. The combinations in interpcombinations.def and the forms in interpregisterforms.def don't exist
+// then: every handler ends with a jump to any of the others, so the time to compile that function grows with the square of their
+// number.
+// Without optimizations (Debug builds) or with the undefined behavior sanitizer, the functions are too large for the positions in
+// the bytecode, see InitializeOpcodeSlots. On x64, they don't compile with the address sanitizer.
+// On x64, it costs too much to save the frame pointer in each function. Clang can leave that out without breaking profilers since
+// version 22, see vm/wks/CMakeLists.txt.
 #ifndef INTERP_USE_HANDLER_FUNCTIONS
-#if defined(HOST_ARM64) && defined(__clang__) && defined(__OPTIMIZE__) && !defined(TARGET_WINDOWS)
-#if __has_attribute(preserve_none) && __has_cpp_attribute(clang::musttail)
+#if defined(__clang__) && defined(__OPTIMIZE__) && !defined(TARGET_WINDOWS)
+#if (defined(HOST_ARM64) || \
+     (defined(HOST_AMD64) && defined(__linux__) && (__clang_major__ >= 22) && !__has_feature(address_sanitizer))) && \
+    !__has_feature(undefined_behavior_sanitizer) && __has_attribute(preserve_none) && __has_cpp_attribute(clang::musttail)
 #define INTERP_USE_HANDLER_FUNCTIONS 1
 #endif
 #endif
@@ -43,6 +49,16 @@ enum InterpCombinationLink
     INTERP_LINK_K2 = INTERP_LINK_KEEP | 2,
     INTERP_LINK_K3 = INTERP_LINK_KEEP | 3,
     INTERP_LINK_K4 = INTERP_LINK_KEEP | 4
+};
+
+// What a register with the last result has, see interpregisterforms.def
+enum InterpResultType
+{
+    INTERP_RESULT_NONE = 0,
+    INTERP_RESULT_I4,
+    INTERP_RESULT_I8, // or a pointer
+    INTERP_RESULT_R4,
+    INTERP_RESULT_R8
 };
 
 // In published bytecode, the lower bits of the slot are the opcode. The runtime can use the other bits, see InterpEncodeOpcode.

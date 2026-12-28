@@ -9,6 +9,7 @@
 #include "interpreter.h"
 #endif
 #include "stackmap.h"
+#include "patchpointinfo.h"
 
 #include <algorithm>
 #include <inttypes.h>
@@ -920,8 +921,8 @@ int32_t InterpCompiler::GetLiveEndOffset(int32_t var)
 
 static uint32_t ConvertOffset(int32_t offset)
 {
-    // FIXME Once the VM moved the InterpMethod* to code header, we don't need to add a pointer size to the offset
-    return offset * sizeof(int32_t) + sizeof(void*);
+    // FIXME Once the VM moved the InterpMethod* to code header, we don't need to add the size of the header to the offset
+    return offset * sizeof(int32_t) + sizeof(InterpByteCodeStart);
 }
 
 int32_t* InterpCompiler::EmitCodeIns(int32_t *ip, InterpInst *ins, TArray<Reloc*, MemPoolAllocator> *relocs)
@@ -2027,6 +2028,12 @@ void InterpCompiler::PrepareInterpMethod()
         m_methodDataBuilder.AllocateInSection(InterpMethodDataSection::IntervalMaps,
             (uint32_t)m_asyncSuspendDataItems.GetSize() * (uint32_t)sizeof(int32_t));
     }
+
+    if (m_hasPatchpoints && !m_isThisModified && !m_isTempExposed)
+    {
+        m_methodDataBuilder.AllocateInSection(InterpMethodDataSection::PatchpointInfo,
+            PatchpointInfo::ComputeSize(m_numILVars), alignof(PatchpointInfo));
+    }
 }
 
 int32_t* InterpCompiler::GetCode(int32_t *pCodeSize)
@@ -2091,6 +2098,13 @@ InterpMethod* InterpCompiler::FinalizeMethodData(void* baseAddressRW, void* base
     assert(m_pEntrySafepointIns != nullptr);
     pMethodRW->auxiliaryEntryOpcodeIndex = m_pEntrySafepointIns->nativeOffset;
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES
+
+    if (m_methodDataBuilder.GetSectionSize(InterpMethodDataSection::PatchpointInfo) != 0)
+    {
+        uint32_t patchpointInfoOffset = m_methodDataBuilder.GetSectionOffset(InterpMethodDataSection::PatchpointInfo);
+        BuildPatchpointInfo((PatchpointInfo*)(rwBase + patchpointInfoOffset));
+        pMethodRW->pPatchpointInfo = (PatchpointInfo*)(rxBase + patchpointInfoOffset);
+    }
 
     // Copy async suspend data and fix up pointers
     uint32_t currentAsyncOffset = asyncSuspendDataOffset;
@@ -2234,6 +2248,7 @@ InterpCompiler::InterpCompiler(COMP_HANDLE compHnd,
     , m_hiddenArgumentVar(-1)
     , m_nextCallGenericContextVar(-1)
     , m_nextCallAsyncContinuationVar(-1)
+    , m_backEdgeCounts(GetMemPoolAllocator(IMK_BasicBlock))
     , m_leavesTable(GetMemPoolAllocator(IMK_EHClause))
     , m_dataItems(GetMemPoolAllocator(IMK_DataItem))
     , m_asyncSuspendDataItems(GetMemPoolAllocator(IMK_DataItem))
@@ -2373,6 +2388,8 @@ bool InterpCompiler::CompileMethod()
 
     if (m_hasLocalloc)
         FixLocallocRet();
+
+    RemoveDoubleCounts();
 
 #ifdef DEBUG
     if (IsInterpDumpActive())
@@ -2870,6 +2887,7 @@ void InterpCompiler::CreateBasicBlocks(CORINFO_METHOD_INFO* methodInfo)
             if (target >= codeSize)
                 BADCODE("ShortInlineBrTarget out of bounds");
             pTargetBB = GetBB(target);
+            pTargetBB->isLoopHead |= (target <= insOffset);
             if (opcode == CEE_LEAVE_S)
             {
                 CreateLeaveChainIslandBasicBlocks(methodInfo, insOffset, pTargetBB);
@@ -2882,6 +2900,7 @@ void InterpCompiler::CreateBasicBlocks(CORINFO_METHOD_INFO* methodInfo)
             if (target >= codeSize)
                 BADCODE("Branch target out of bounds");
             pTargetBB = GetBB(target);
+            pTargetBB->isLoopHead |= (target <= insOffset);
             if (opcode == CEE_LEAVE)
             {
                 CreateLeaveChainIslandBasicBlocks(methodInfo, insOffset, pTargetBB);
@@ -2902,7 +2921,7 @@ void InterpCompiler::CreateBasicBlocks(CORINFO_METHOD_INFO* methodInfo)
                 target = insOffset + getI4LittleEndian(ip);
                 if (target >= codeSize)
                     BADCODE("Switch target out of bounds");
-                GetBB(target);
+                GetBB(target)->isLoopHead |= (target < insOffset);
                 ip += 4;
             }
             GetBB((int32_t)(ip - codeStart));
@@ -3051,14 +3070,79 @@ void InterpCompiler::EmitTierCount(int32_t weight)
 }
 
 // Emit a loop safepoint and, when enabled, a profiler sampling point
-void InterpCompiler::EmitLoopSafepoint()
+void InterpCompiler::EmitLoopSafepoint(InterpBasicBlock *pTargetBB)
 {
     AddIns(INTOP_SAFEPOINT);
     EmitTierCount(INTERP_TIER_COUNT_LOOP);
+    if (m_pLastNewIns->opcode == INTOP_TIER_COUNT)
+        m_backEdgeCounts.Add({m_pLastNewIns, pTargetBB});
 #ifdef PERFTRACING_DISABLE_THREADS
     if (m_emitSamplingProfiler)
         AddIns(INTOP_PROF_SAMPLEPOINT);
 #endif // PERFTRACING_DISABLE_THREADS
+}
+
+// The patchpoint at the start of a loop counts the iterations. The code of a loop can come after a branch to it, so what
+// the back edges count can only be removed when all code has been generated.
+void InterpCompiler::RemoveDoubleCounts()
+{
+    for (int32_t i = 0; i < m_backEdgeCounts.GetSize(); i++)
+    {
+        InterpBasicBlock *pTargetBB = m_backEdgeCounts.Get(i).pTargetBB;
+        if ((pTargetBB != NULL) && pTargetBB->hasPatchpoint)
+            ClearIns(m_backEdgeCounts.Get(i).pIns);
+    }
+}
+
+// Whether a frame of this method can continue with the bytecode of the optimizing compiler in the middle of a loop
+// (on-stack replacement). See INTOP_PATCHPOINT.
+bool InterpCompiler::CanHavePatchpoints()
+{
+    // Synchronized methods have state of their own in the frame
+    return m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0) &&
+           !m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_DEBUG_CODE) &&
+           !m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_REVERSE_PINVOKE) && !m_isSynchronized &&
+           !m_methodInfo->args.isVarArg();
+}
+
+// Called at the start of a basic block. At the start of a loop, the only values that are live are in arguments and IL
+// locals, if the IL stack is empty. Both have a fixed place in the frame. The code of handlers runs in another frame.
+void InterpCompiler::EmitPatchpoint()
+{
+    if (!m_pCBB->isLoopHead || (m_pStackPointer != m_pStackBase) || !CanHavePatchpoints())
+        return;
+
+    for (unsigned int i = 0; i < getEHcount(m_methodInfo); i++)
+    {
+        CORINFO_EH_CLAUSE clause;
+        getEHinfo(m_methodInfo, i, &clause);
+        uint32_t start = (clause.Flags == CORINFO_EH_CLAUSE_FILTER) ? clause.FilterOffset : clause.HandlerOffset;
+        if (((uint32_t)m_pCBB->ilOffset >= start) &&
+            ((uint32_t)m_pCBB->ilOffset < clause.HandlerOffset + clause.HandlerLength))
+            return;
+    }
+
+    AddIns(INTOP_PATCHPOINT);
+    m_pLastNewIns->data[0] = m_pCBB->ilOffset;
+    m_pCBB->hasPatchpoint = true;
+    m_hasPatchpoints = true;
+}
+
+// Describe the frame at the patchpoints. The locals are numbered as in the IL, with the arguments first.
+void InterpCompiler::BuildPatchpointInfo(PatchpointInfo* pInfo)
+{
+    pInfo->Initialize(m_numILVars, m_ILLocalsOffset + m_ILLocalsSize);
+    for (int32_t i = 0; i < m_numILVars; i++)
+    {
+        // The optimizing compiler finds out itself which locals other code can have the address of
+        pInfo->SetOffsetAndExposure(i, m_pVars[i].offset, false);
+    }
+    if (m_isAsyncMethodWithContextSaveRestore)
+    {
+        pInfo->SetAsyncThreadOffset(m_pVars[m_threadObjVarIndex].offset);
+        pInfo->SetAsyncExecutionContextOffset(m_pVars[m_execContextVarIndex].offset);
+        pInfo->SetAsyncSynchronizationContextOffset(m_pVars[m_syncContextVarIndex].offset);
+    }
 }
 
 // ilOffset represents relative branch offset
@@ -3068,13 +3152,13 @@ void InterpCompiler::EmitBranch(InterpOpcode opcode, int32_t ilOffset)
     if (target < 0 || target >= m_ILCodeSize)
         BADCODE("code jumps to outer space");
 
-    // Back edge, including a branch to itself, emit safepoint
-    if (ilOffset <= 0)
-        EmitLoopSafepoint();
-
     InterpBasicBlock *pTargetBB = m_ppOffsetToBB[target];
     if (pTargetBB == NULL)
         BADCODE("code jumps to invalid offset");
+
+    // Back edge, including a branch to itself, emit safepoint
+    if (ilOffset <= 0)
+        EmitLoopSafepoint(pTargetBB);
 
     if (ilOffset <= 0)
         pTargetBB->isBackwardBranchTarget = true;
@@ -3234,6 +3318,7 @@ void InterpCompiler::EmitStoreVar(int32_t var)
     {
         m_shadowCopyOfThisPointerActuallyNeeded = true;
     }
+    m_isThisModified |= (var == 0) && m_methodInfo->args.hasThis();
 
     InterpType interpType = m_pVars[var].interpType;
     CHECK_STACK(1);
@@ -3279,7 +3364,7 @@ void InterpCompiler::EmitLeave(int32_t ilOffset, int32_t target)
         pTargetBB->isBackwardBranchTarget = true;
 
     if (target <= ilOffset)
-        EmitLoopSafepoint();
+        EmitLoopSafepoint(pTargetBB);
 
     m_pStackPointer = m_pStackBase;
 
@@ -3541,6 +3626,27 @@ void* InterpCompiler::GetAddrOfDataItemAtIndex(int32_t index)
 int32_t InterpCompiler::GetMethodDataItemIndex(CORINFO_METHOD_HANDLE mHandle)
 {
     return GetDataItemIndex((void*)mHandle);
+}
+
+// See InterpCallTarget
+int32_t InterpCompiler::GetCallTargetDataItemIndex(CORINFO_METHOD_HANDLE mHandle)
+{
+    InterpCallTarget target = {};
+    target.methodHnd = mHandle;
+    return m_genericLookupToDataItemIndex.GetDataItemIndex(target);
+}
+
+// Data items for one of the call sites in interpmethod.h. The runtime fills in the ones between the first and guessILOffset.
+int32_t InterpCompiler::GetNewCallSiteDataItemIndex(void* first, size_t size, bool isTailCall)
+{
+    int32_t index = GetNewDataItemIndex(first);
+    for (size_t i = 2; i < size / sizeof(void*); i++)
+    {
+        GetNewDataItemIndex(nullptr);
+    }
+    const bool canGuess = m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0) && !isTailCall;
+    GetNewDataItemIndex((void*)(canGuess ? (size_t)m_currentILOffset : INTERP_NO_GUESS));
+    return index;
 }
 
 int32_t InterpCompiler::GetDataForHelperFtn(CorInfoHelpFunc ftn)
@@ -4081,6 +4187,12 @@ bool InterpCompiler::EmitNamedIntrinsicCall(NamedIntrinsic ni, bool nonVirtualCa
                     break;
                 case InterpTypeI8:
                     opcode = INTOP_COMPARE_EXCHANGE_I8;
+                    // IL can pass an int32 as a native int without a conversion.
+                    for (int i = 1; i <= 2; i++)
+                    {
+                        if (m_pStackPointer[-i].GetStackType() == StackTypeI4)
+                            EmitConv(m_pStackPointer - i, StackTypeI8, INTOP_CONV_I8_I4);
+                    }
                     break;
                 default:
                     goto FAIL_TO_EXPAND_INTRINSIC;
@@ -4135,6 +4247,9 @@ bool InterpCompiler::EmitNamedIntrinsicCall(NamedIntrinsic ni, bool nonVirtualCa
                     break;
                 case InterpTypeI8:
                     opcode = INTOP_EXCHANGE_I8;
+                    // IL can pass an int32 as a native int without a conversion.
+                    if (m_pStackPointer[-1].GetStackType() == StackTypeI4)
+                        EmitConv(m_pStackPointer - 1, StackTypeI8, INTOP_CONV_I8_I4);
                     break;
                 default:
                     goto FAIL_TO_EXPAND_INTRINSIC;
@@ -4623,7 +4738,7 @@ void InterpCompiler::EmitPushLdvirtftn(int thisVar, CORINFO_RESOLVED_TOKEN* pRes
     callArgs[3] = CALL_ARGS_TERMINATOR;
 
     AddIns(INTOP_CALL);
-    m_pLastNewIns->data[0] = GetMethodDataItemIndex(getVirtualFunctionPtrHelper);
+    m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(getVirtualFunctionPtrHelper);
     m_pLastNewIns->SetDVar(dVar);
     m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
     m_pLastNewIns->flags |= INTERP_INST_FLAG_CALL;
@@ -4664,7 +4779,7 @@ bool InterpCompiler::DisallowTailCall(CORINFO_SIG_INFO* callerSig, CORINFO_SIG_I
     return false;
 }
 
-void InterpCompiler::EmitCalli(bool isTailCall, void* calliCookie, int callIFunctionPointerVar, CORINFO_SIG_INFO* callSiteSig)
+void InterpCompiler::EmitCalli(bool isTailCall, void* calliCookie, int callIFunctionPointerVar, CORINFO_SIG_INFO* callSiteSig, bool isVirtual)
 {
     AddIns(isTailCall ? INTOP_CALLI_TAIL : INTOP_CALLI);
     m_pLastNewIns->data[0] = GetDataItemIndex(calliCookie);
@@ -4684,6 +4799,11 @@ void InterpCompiler::EmitCalli(bool isTailCall, void* calliCookie, int callIFunc
     }
     m_pLastNewIns->data[1] = (suppressGCTransition ? (int32_t)CalliFlags::SuppressGCTransition : 0) |
                              (isPInvoke ? (int32_t)CalliFlags::PInvoke : 0);
+    if (isVirtual && m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0) && !isTailCall)
+    {
+        m_pLastNewIns->data[0] = GetNewCallSiteDataItemIndex(calliCookie, sizeof(InterpVirtualCalliSite), isTailCall);
+        m_pLastNewIns->data[1] |= (int32_t)CalliFlags::Virtual;
+    }
     m_pLastNewIns->SetSVars2(CALL_ARGS_SVAR, callIFunctionPointerVar);
 }
 
@@ -5179,7 +5299,7 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
         m_compHnd->getAsyncInfo(&asyncInfo);
 
         AddIns(INTOP_CALL);
-        m_pLastNewIns->data[0] = GetMethodDataItemIndex(asyncInfo.restoreContextsMethHnd);
+        m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(asyncInfo.restoreContextsMethHnd);
         m_pLastNewIns->SetDVar(dVar);
         m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
 
@@ -5815,7 +5935,18 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
                     }
                 }
                 AddIns(opcode);
-                m_pLastNewIns->data[0] = GetMethodDataItemIndex(callInfo.hMethod);
+                if (opcode == INTOP_CALL || opcode == INTOP_CALL_NULLCHECK)
+                {
+                    m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(callInfo.hMethod);
+                }
+                else if (isDelegateInvoke)
+                {
+                    m_pLastNewIns->data[0] = GetNewCallSiteDataItemIndex(callInfo.hMethod, sizeof(InterpDelegateCallSite), tailcall);
+                }
+                else
+                {
+                    m_pLastNewIns->data[0] = GetMethodDataItemIndex(callInfo.hMethod);
+                }
                 if (isPInvoke && !isMarshaledPInvoke)
                 {
                     CORINFO_CONST_LOOKUP lookup;
@@ -5879,12 +6010,7 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
             // Traditional virtual call. In theory we could optimize this to using the vtable
             AddIns(tailcall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT);
             m_pLastNewIns->data[0] = GetDataItemIndex(callInfo.hMethod);
-            // Reserved slots for caching DispatchToken and its hash
-            m_pLastNewIns->data[1] = GetNewDataItemIndex(nullptr);
-            int32_t secondCache = GetNewDataItemIndex(nullptr);
-#ifdef DEBUG
-            assert(secondCache == (m_pLastNewIns->data[1] + 1));
-#endif
+            m_pLastNewIns->data[1] = GetNewCallSiteDataItemIndex(nullptr, sizeof(InterpVirtualCallSite), tailcall);
             break;
         }
         case CORINFO_VIRTUALCALL_LDVIRTFTN:
@@ -5915,17 +6041,13 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
                 calliCookie = m_compHnd->GetCookieForInterpreterCalliSig(&callInfo.sig);
 #endif
 
-                EmitCalli(tailcall, calliCookie, synthesizedLdvirtftnPtrVar, &callInfo.sig);
+                EmitCalli(tailcall, calliCookie, synthesizedLdvirtftnPtrVar, &callInfo.sig, /* isVirtual */ true);
             }
             else
             {
                 AddIns(tailcall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT);
                 m_pLastNewIns->data[0] = GetDataItemIndex(callInfo.hMethod);
-                m_pLastNewIns->data[1] = GetNewDataItemIndex(nullptr);
-                int32_t secondCache = GetNewDataItemIndex(nullptr);
-#ifdef DEBUG
-                assert(secondCache == (m_pLastNewIns->data[1] + 1));
-#endif
+                m_pLastNewIns->data[1] = GetNewCallSiteDataItemIndex(nullptr, sizeof(InterpVirtualCallSite), tailcall);
             }
             break;
 
@@ -6217,7 +6339,7 @@ void InterpCompiler::WrapTopOfStackInAwait()
     }
 
     AddIns(INTOP_CALL);
-    m_pLastNewIns->data[0] = GetMethodDataItemIndex(awaitMethod);
+    m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(awaitMethod);
     m_pLastNewIns->SetDVar(dVar);
     m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
     m_pLastNewIns->flags |= INTERP_INST_FLAG_CALL;
@@ -6370,6 +6492,14 @@ void InterpCompiler::EmitSuspend(CorInfoType callRetType, ContinuationContextHan
     // Fill in the GC reference map
     int32_t currentOffset = 0;
     int32_t returnValueDataStartOffset = 0;
+
+    if (CanHavePatchpoints())
+    {
+        // If the frame switches after it has been resumed, the new bytecode gets this continuation, but can't use it. A
+        // continuation of its own has the "OSR address" here (AsyncTransformation::FillInDataOnSuspension), others have 0.
+        INTERP_DUMP("Allocate OSR address at offset %d\n", currentOffset);
+        currentOffset += sizeof(void*);
+    }
 
     uint32_t flags = 0;
     auto encodeIndex = [&flags](unsigned offset, unsigned firstBit, unsigned numBits) {
@@ -7250,6 +7380,7 @@ void InterpCompiler::EmitLdLocA(int32_t var)
     {
         m_shadowCopyOfThisPointerActuallyNeeded = true;
     }
+    m_isThisModified |= (var == 0) && m_methodInfo->args.hasThis();
 
     if (m_pCBB->clauseType == BBClauseFilter)
     {
@@ -9279,7 +9410,7 @@ void InterpCompiler::GenerateCode(CORINFO_METHOD_INFO* methodInfo)
         int32_t dVar = m_pStackPointer[0].var;
 
         AddIns(INTOP_CALL);
-        m_pLastNewIns->data[0] = GetMethodDataItemIndex(asyncInfo.captureContextsMethHnd);
+        m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(asyncInfo.captureContextsMethHnd);
         m_pLastNewIns->SetDVar(dVar);
         m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
 
@@ -9434,6 +9565,10 @@ retry_emit:
                     m_pLastNewIns->SetDVar(m_paramArgIndex);
                     m_pLastNewIns->data[0] = m_pVars[m_paramArgIndex].offset;
                 }
+            }
+            if (m_pCBB->emitState == BBStateEmitting)
+            {
+                EmitPatchpoint();
             }
         }
 
@@ -10547,6 +10682,7 @@ retry_emit:
                 InterpBasicBlock **targetBBTable = getAllocator(IMK_SwitchTable).allocate<InterpBasicBlock*>(n);
                 uint32_t *targetOffsets = getAllocator(IMK_SwitchTable).allocate<uint32_t>(n);
                 bool hasBackwardTarget = false;
+                InterpBasicBlock *pBackwardTargetBB = NULL;
 
                 for (uint32_t i = 0; i < n; i++)
                 {
@@ -10559,6 +10695,8 @@ retry_emit:
                     if (offset < 0)
                     {
                         targetBB->isBackwardBranchTarget = true;
+                        // With more than one loop, the count stays: one of them may have no patchpoint
+                        pBackwardTargetBB = (!hasBackwardTarget || (pBackwardTargetBB == targetBB)) ? targetBB : NULL;
                         hasBackwardTarget = true;
                     }
                     targetOffsets[i] = target;
@@ -10589,7 +10727,7 @@ retry_emit:
                 }
 
                 if (hasBackwardTarget)
-                    EmitLoopSafepoint();
+                    EmitLoopSafepoint(pBackwardTargetBB);
 
 #ifdef TARGET_64BIT
                 if (m_pStackPointer->GetStackType() == StackTypeI)
@@ -11284,7 +11422,7 @@ retry_emit:
                 callArgs[2] = CALL_ARGS_TERMINATOR;
 
                 AddIns(INTOP_CALL);
-                m_pLastNewIns->data[0] = GetMethodDataItemIndex(getRefAnyHelper);
+                m_pLastNewIns->data[0] = GetCallTargetDataItemIndex(getRefAnyHelper);
                 m_pLastNewIns->SetDVar(dVar);
                 m_pLastNewIns->SetSVar(CALL_ARGS_SVAR);
                 m_pLastNewIns->flags |= INTERP_INST_FLAG_CALL;
@@ -11631,6 +11769,7 @@ retry_emit:
                         EmitPushUnboxAnyNullable(embedInfo, m_pStackPointer[0].var, g_stackTypeFromInterpType[GetInterpType(m_compHnd->asCorInfoType(resolvedToken.hClass))], resolvedToken.hClass);
                         m_pStackPointer--;
                         EmitLdLocA(m_pStackPointer[0].var);
+                        m_isTempExposed = true;
                     }
                 }
                 else
@@ -11695,6 +11834,12 @@ retry_emit:
                 CORINFO_CLASS_HANDLE arrayClsHnd = resolvedToken.hClass;
                 CorInfoHelpFunc helpFunc = m_compHnd->getNewArrHelper(arrayClsHnd);
                 DeclarePointerIsClass(arrayClsHnd);
+
+                // INTOP_NEWARR takes an int32 length
+                if (m_pStackPointer[-1].GetStackType() == StackTypeI8)
+                {
+                    EmitConv(m_pStackPointer - 1, StackTypeI4, INTOP_CONV_OVF_I4_I8);
+                }
 
                 m_pStackPointer--;
                 int newArrLenVar = m_pStackPointer[0].var;
@@ -11857,6 +12002,11 @@ retry_emit:
                     case InterpTypeVT:
                     {
                         int size = m_compHnd->getClassSize(elemClsHnd);
+                        // handle nint index case
+                        if (m_pStackPointer[-1].GetStackType() == StackTypeI8)
+                        {
+                            EmitNintIndexCheck(m_pStackPointer - 2, m_pStackPointer - 1);
+                        }
                         m_pStackPointer -= 2;
                         AddIns(INTOP_LDELEM_VT);
                         m_pLastNewIns->SetSVars2(m_pStackPointer[0].var, m_pStackPointer[1].var);
@@ -12031,6 +12181,11 @@ retry_emit:
                     {
                         int size = m_compHnd->getClassSize(elemClsHnd);
                         bool hasRefs = GetInterpreterStackMap(elemClsHnd)->m_slotCount > 0;
+                        // handle nint index case
+                        if (m_pStackPointer[-2].GetStackType() == StackTypeI8)
+                        {
+                            EmitNintIndexCheck(m_pStackPointer - 3, m_pStackPointer - 2);
+                        }
                         m_pStackPointer -= 3;
                         if (hasRefs)
                         {

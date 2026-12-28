@@ -1258,8 +1258,11 @@ void Compiler::fgMorphCallInlineHelper(GenTreeCall* call, InlineResult* result, 
 
 #ifdef TARGET_INTERP
     // More is inlined than for native targets. Without a lower limit, a few methods need so much memory that it
-    // determines the footprint of the process, but they don't get faster.
-    const float maxLocals = 0.2f;
+    // determines the footprint of the process, but they don't get faster. Small methods can use what larger ones leave:
+    // the call is the most expensive part of them.
+    const unsigned smallILSize = 32;
+    const bool     isSmall     = call->GetSingleInlineCandidateInfo()->methInfo.ILCodeSize <= smallILSize;
+    const float    maxLocals   = isSmall ? 0.5f : 0.2f;
 #else
     const float maxLocals = 0.9f;
 #endif // TARGET_INTERP

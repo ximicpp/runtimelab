@@ -4890,6 +4890,15 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
                 DoPhase(this, PHASE_OPTIMIZE_INDUCTION_VARIABLES, &Compiler::optInductionVariables);
             }
 
+#ifdef TARGET_INTERP
+            if (doValueNum)
+            {
+                // Replace neighboring byte loads by one load, while the value numbers are valid
+                //
+                DoPhase(this, PHASE_COMBINE_BYTE_LOADS, &Compiler::optCombineByteLoads);
+            }
+#endif // TARGET_INTERP
+
             fgInvalidateDfsTree();
 
             if (doVNBasedDeadStoreRemoval)
@@ -6887,6 +6896,7 @@ int Compiler::compCompileHelper(CORINFO_MODULE_HANDLE classPtr,
 
     info.compIsStatic = (info.compFlags & CORINFO_FLG_STATIC) != 0;
 
+#ifndef TARGET_INTERP // interpreted methods are always called in the same way
     if (opts.IsReversePInvoke())
     {
         bool unused;
@@ -6894,6 +6904,7 @@ int Compiler::compCompileHelper(CORINFO_MODULE_HANDLE classPtr,
         info.compArgOrder = Target::g_tgtUnmanagedArgOrder;
     }
     else
+#endif // !TARGET_INTERP
     {
         info.compCallConv = CorInfoCallConvExtension::Managed;
         info.compArgOrder = Target::g_tgtArgOrder;

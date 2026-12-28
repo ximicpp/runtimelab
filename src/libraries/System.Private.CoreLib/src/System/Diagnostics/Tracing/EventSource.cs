@@ -3752,6 +3752,10 @@ namespace System.Diagnostics.Tracing
             // type initializer (holding the type-init lock) and then tries to take EventListenersLock, a deadlock can occur.
             // See https://github.com/dotnet/runtime/issues/119014. We avoid that by pre-creating ArrayPoolEventSource here.
             _ = System.Buffers.ArrayPoolEventSource.Log;
+            // A thread that loads an assembly while assembly loads are traced sets its activity ID, which accesses TplEventSource.Log.
+            // EventPipeEventDispatcher starts its task, which accesses it too, while it holds EventListener.EventListenersLock. If the
+            // first thread runs TplEventSource's type initializer, it waits for that lock: a deadlock. Pre-creating it here avoids that.
+            _ = TplEventSource.Log;
 #if !TARGET_BROWSER
             _ = RuntimeEventSource.Log;
 #endif

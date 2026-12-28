@@ -4396,6 +4396,13 @@ bool Compiler::fgCanFastTailCall(GenTreeCall* callee, const char** failReason)
         return false;
     }
 
+#ifdef TARGET_INTERP
+    // The interpreter copies the arguments to their final place after it has computed all of them, and calls compiled
+    // methods in the usual way.
+    reportFastTailCallDecision(nullptr);
+    return true;
+#endif // TARGET_INTERP
+
     if (callee->IsStressTailCall())
     {
         reportFastTailCallDecision("Fast tail calls are not performed under tail call stress");
@@ -4821,12 +4828,6 @@ GenTree* Compiler::fgMorphPotentialTailCall(GenTreeCall* call)
                 "Method with non-standard args passed in callee trash register cannot be tail called via helper");
             return nullptr;
         }
-
-#ifdef TARGET_INTERP
-        // The helpers find the caller by the address of its return address, which an interpreted method doesn't have.
-        // Leave the method to the simple interpreter compiler, which has instructions for tail calls.
-        fatal(CORJIT_SKIPPED);
-#endif // TARGET_INTERP
 
         // On x86 we have a faster mechanism than the general one which we use
         // in almost all cases. See fgCanTailCallViaJitHelper for more information.

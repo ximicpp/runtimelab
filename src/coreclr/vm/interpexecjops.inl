@@ -12,6 +12,23 @@
                     INTOP_NEXT;
                 }
 
+                INTOP_CASE(INTOP_J_RET_SUSPEND)
+                {
+                    ClearResultOnSuspension(pThreadContext, pFrame, ip[1]);
+                    INTOP_EXIT_FRAME;
+                }
+
+                INTOP_CASE(INTOP_J_THROW_EXACT) // the exception of an async call after its resumption
+                {
+                    pFrame->ip = ip;
+                    OBJECTREF throwable = LOCAL_VAR_OBJREF(ip[1]);
+                    _ASSERTE(throwable != NULL);
+                    pInterpreterFrame->SetIsFaulting(true);
+                    DispatchManagedException(throwable, ExKind::RethrowFlag);
+                    UNREACHABLE();
+                    INTOP_NEXT;
+                }
+
                 INTOP_CASE(INTOP_J_CPOBJ)
                 {
                     char* dst = LOCAL_VAR(ip[1], char*);

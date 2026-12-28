@@ -12,16 +12,38 @@
 
 #define HANDLER_FUNCTION __attribute__((preserve_none)) void
 
-// loopStart is the last target of a loop, see INTOP_LOOP. words1 and words2 are the first four slots of the instruction, or what
+// loopStart is the last target of a loop, see INTOP_LOOP. words1 and words2 are the first slots of the instruction, or what
 // INTOP_GOTO passes to a shared part of several handlers.
 #define HANDLER_PARAMETERS \
     const int32_t* currentIp, int8_t* stack, const char* firstHandler, InterpMethodContextFrame* pFrame, InterpMethod* pMethod, \
-    InterpThreadContext* pThreadContext, InterpreterFrame* pInterpreterFrame, const int32_t* loopStart, uint64_t words1, uint64_t words2
-#define HANDLER_ARGUMENTS ip, stack, firstHandler, pFrame, pMethod, pThreadContext, pInterpreterFrame, loopStart, words1, words2
+    InterpThreadContext* pThreadContext, InterpreterFrame* pInterpreterFrame, const int32_t* loopStart, uint64_t words1, uint64_t words2, \
+    uint64_t lastInteger, VectorRegister lastFloat
+#define HANDLER_ARGUMENTS \
+    ip, stack, firstHandler, pFrame, pMethod, pThreadContext, pInterpreterFrame, loopStart, words1, words2, lastInteger, lastFloat
+
+// The result of the instruction before is not only in its slot, but also in lastInteger or lastFloat, for the forms in
+// interpregisterforms.def. Both are undefined unless the handler before has passed them with INTOP_NEXT_WITH_RESULT.
+typedef float VectorRegister __attribute__((vector_size(8)));
+#if defined(HOST_ARM64) && !defined(_DEBUG)
+#define UNDEFINED_RESULT(integer, vector) __asm__("" : "=r"(integer), "=w"(vector)) // takes no instruction
+#elif defined(HOST_AMD64) && !defined(_DEBUG)
+// Takes no instruction, either. Clang has no constraint for a vector of 8 bytes, but a double is in the same registers.
+#define UNDEFINED_RESULT(integer, vector) \
+    do \
+    { \
+        double undefined; \
+        __asm__("" : "=r"(integer), "=x"(undefined)); \
+        (vector) = __builtin_bit_cast(VectorRegister, undefined); \
+    } while (0)
+#else
+#define UNDEFINED_RESULT(integer, vector) do { (integer) = 0xCDCDCDCDCDCDCDCD; (vector) = (VectorRegister)(integer); } while (0)
+#endif
 
 typedef HANDLER_FUNCTION Handler(HANDLER_PARAMETERS);
 
-// ip in a handler. Two loads for the opcode and three operands take less time than one load for each of them.
+// ip in a handler. Arm64 has the opcode and three operands in words1 and words2 when a handler starts. It loads them with one
+// instruction, which takes less time than one load for each of them. x64 has the opcode in words1, and the handler loads its first
+// operand to words2, see READ_FIRST_OPERAND.
 class HandlerIP
 {
     const int32_t* m_ip;
@@ -39,10 +61,17 @@ public:
 
     FORCEINLINE int32_t operator[](int index) const
     {
+#ifdef TARGET_ARM64
         if (__builtin_constant_p(index) && (index >= 0) && (index < 4) && !m_moved)
         {
             return (int32_t)(((index < 2) ? m_words1 : m_words2) >> ((index & 1) * 32));
         }
+#else
+        if (__builtin_constant_p(index) && (index >= 0) && (index < 2) && !m_moved)
+        {
+            return (int32_t)((index == 0) ? m_words1 : m_words2);
+        }
+#endif
         return m_ip[index];
     }
 
@@ -56,12 +85,37 @@ public:
     FORCEINLINE void operator++(int) { *this = m_ip + 1; }
 };
 
+#ifdef TARGET_ARM64
 FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 {
     uint64_t words;
     memcpy(&words, ip, sizeof(words));
     return words;
 }
+#define READ_WORDS2 words2 = ReadBytecodeWords(ip + 2)
+#define READ_FIRST_OPERAND(op)
+#define KEEP_JUMPS_APART(handler)
+#else
+FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
+{
+    return (uint32_t)*ip;
+}
+#define READ_WORDS2 __asm__("" : "=r"(words2)) // not used, so any value will do
+
+// The first instruction of a handler loads the first operand, which is the position of the result in most instructions. Intel
+// processors use the lowest bits of the address of a load instruction to remember whether it has to wait for the addresses of all
+// earlier stores. Loads of local variables often have to. If the one of this operand had the same bits as one of them, it would
+// wait too, and each result for the one before. But such loads are rarely at a multiple of 64 bytes, where the handlers start, see
+// HANDLER_ALIGNMENT. The asm keeps the compiler from moving other loads up.
+#define READ_FIRST_OPERAND(op) \
+        if constexpr (s_instructionLengths[op] != 1) \
+        { \
+            words2 = (uint64_t)(int64_t)currentIp[1]; \
+            __asm__ volatile("" : : "r"(words2) : "memory"); \
+        }
+// Without the asm, clang can use one jump for both ways of a conditional branch. The processor predicts two of them better.
+#define KEEP_JUMPS_APART(handler) __asm__("" : "+r"(handler))
+#endif
 
 #define HANDLER_LOCALS \
     [[maybe_unused]] HandlerIP ip(currentIp, words1, words2); \
@@ -71,20 +125,39 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
     [[maybe_unused]] ExceptionClauseArgs* const pExceptionClauseArgs = pInterpreterFrame->GetExceptionClauseArgs(); \
     [[maybe_unused]] const TADDR frameListEnd = (TADDR)pInterpreterFrame - INTERP_FRAME_LIST_SIZE;
 
-#define JUMP_TO_HANDLER(handler) [[clang::musttail]] return (handler)(HANDLER_ARGUMENTS)
+#define JUMP_TO_HANDLER_WITH_RESULT(handler) [[clang::musttail]] return (handler)(HANDLER_ARGUMENTS)
+#define JUMP_TO_HANDLER(handler) \
+    do \
+    { \
+        UNDEFINED_RESULT(lastInteger, lastFloat); \
+        JUMP_TO_HANDLER_WITH_RESULT(handler); \
+    } while (0)
 
 #define INTOP_CASE(op) \
     } \
     static HANDLER_FUNCTION Handler_ ## op(HANDLER_PARAMETERS) \
     { \
+        READ_FIRST_OPERAND(op) \
         HANDLER_LOCALS
 
-#define INTOP_NEXT \
+#define INTOP_NEXT_USING(jump) \
     do \
     { \
         words1 = ReadBytecodeWords(ip); \
-        words2 = ReadBytecodeWords(ip + 2); \
-        JUMP_TO_HANDLER((Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS))); \
+        READ_WORDS2; \
+        Handler* nextHandler = (Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS)); \
+        KEEP_JUMPS_APART(nextHandler); \
+        jump(nextHandler); \
+    } while (0)
+#define INTOP_NEXT INTOP_NEXT_USING(JUMP_TO_HANDLER)
+
+// The next instruction can take the result from a register, see LastResult
+#define INTOP_NEXT_WITH_RESULT(result) \
+    do \
+    { \
+        lastInteger = (result).integer; \
+        lastFloat = (result).vector; \
+        INTOP_NEXT_USING(JUMP_TO_HANDLER_WITH_RESULT); \
     } while (0)
 
 // Runs the instruction at ip with a different opcode
@@ -93,7 +166,7 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
     { \
         uint32_t opcode = (uint32_t)(op); \
         words1 = (ReadBytecodeWords(ip) >> 32 << 32) | opcode; \
-        words2 = ReadBytecodeWords(ip + 2); \
+        READ_WORDS2; \
         JUMP_TO_HANDLER((Handler*)(firstHandler + (opcode >> INTERP_OPCODE_BITS))); \
     } while (0)
 
@@ -204,10 +277,16 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 #else
 #define HANDLER_SECTION __attribute__((section(".text.interp")))
 #endif
-#define OPDEF(a,b,c,d,e,f) HANDLER_SECTION static Handler Handler_ ## a;
+// On x64, most handlers fit into one cache line. This keeps them in one, see also READ_FIRST_OPERAND.
+#ifdef TARGET_AMD64
+#define HANDLER_ALIGNMENT __attribute__((aligned(64)))
+#else
+#define HANDLER_ALIGNMENT
+#endif
+#define OPDEF(a,b,c,d,e,f) HANDLER_SECTION HANDLER_ALIGNMENT static Handler Handler_ ## a;
 #include "intops.def"
 #undef OPDEF
-static Handler CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallVirt, CallI, CallDelegate, HandleContinuation;
+HANDLER_ALIGNMENT static Handler CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallVirt, CallI, CallDelegate, HandleContinuation;
 
 // A handler that needs another InterpMethodContextFrame returns to InterpExecMethod, which adds one and calls the handler again
 #define INTOP_ENSURE_CHILD_FRAME(handler) \
@@ -219,7 +298,9 @@ static Handler CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallVirt, C
 
 static NOINLINE HANDLER_FUNCTION ThrowException(HANDLER_PARAMETERS)
 {
-    InterpThrow(pFrame, currentIp, (RuntimeExceptionKind)words1);
+    pFrame->ip = currentIp;
+    pInterpreterFrame->SetIsFaulting(true);
+    DispatchManagedException((RuntimeExceptionKind)words1);
 }
 
 static NOINLINE HANDLER_FUNCTION PollThread(HANDLER_PARAMETERS)

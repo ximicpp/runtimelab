@@ -461,6 +461,7 @@ OPDEF(INTOP_HALT, "halt", 1, 0, 0, InterpOpNoArgs)
 OPDEF(INTOP_THROW, "throw", 4, 0, 1, InterpOpInt)
 OPDEF(INTOP_RETHROW, "rethrow", 1, 0, 0, InterpOpInt)
 OPDEF(INTOP_TIER_COUNT, "tier.count", 2, 0, 0, InterpOpInt)
+OPDEF(INTOP_PATCHPOINT, "patchpoint", 2, 0, 0, InterpOpInt) // the IL offset of a loop head where a frame can switch to optimized bytecode
 OPDEF(INTOP_LEAVE_FILTER, "leavefilter", 2, 0, 1, InterpOpNoArgs)
 OPDEF(INTOP_LEAVE_CATCH, "leavecatch", 2, 0, 0, InterpOpBranch)
 OPDEF(INTOP_LOAD_EXCEPTION, "load.exception", 2, 1, 0, InterpOpNoArgs)
@@ -565,6 +566,11 @@ OPDEF(INTOP_J_RSUB_I4_IMM, "j.rsub.i4.imm", 4, 1, 1, InterpOpInt)
 OPDEF(INTOP_J_MULADD_I4, "j.muladd.i4", 5, 1, 3, InterpOpNoArgs)
 OPDEF(INTOP_J_ROL_I4, "j.rol.i4", 4, 1, 2, InterpOpNoArgs)
 OPDEF(INTOP_J_ROR_I4, "j.ror.i4", 4, 1, 2, InterpOpNoArgs)
+OPDEF(INTOP_J_LZCNT_I4, "j.lzcnt.i4", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_TZCNT_I4, "j.tzcnt.i4", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_POPCNT_I4, "j.popcnt.i4", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_BSWAP_I4, "j.bswap.i4", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_BSWAP_U2, "j.bswap.u2", 3, 1, 1, InterpOpNoArgs)
 OPDEF(INTOP_J_MUL_I8_IMM, "j.mul.i8.imm", 4, 1, 1, InterpOpInt)
 OPDEF(INTOP_J_AND_I8_IMM, "j.and.i8.imm", 4, 1, 1, InterpOpInt)
 OPDEF(INTOP_J_OR_I8_IMM, "j.or.i8.imm", 4, 1, 1, InterpOpInt)
@@ -576,6 +582,10 @@ OPDEF(INTOP_J_RSUB_I8_IMM, "j.rsub.i8.imm", 4, 1, 1, InterpOpInt)
 OPDEF(INTOP_J_MULADD_I8, "j.muladd.i8", 5, 1, 3, InterpOpNoArgs)
 OPDEF(INTOP_J_ROL_I8, "j.rol.i8", 4, 1, 2, InterpOpNoArgs)
 OPDEF(INTOP_J_ROR_I8, "j.ror.i8", 4, 1, 2, InterpOpNoArgs)
+OPDEF(INTOP_J_LZCNT_I8, "j.lzcnt.i8", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_TZCNT_I8, "j.tzcnt.i8", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_POPCNT_I8, "j.popcnt.i8", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_BSWAP_I8, "j.bswap.i8", 3, 1, 1, InterpOpNoArgs)
 OPDEF(INTOP_J_MULADD_R4, "j.muladd.r4", 5, 1, 3, InterpOpNoArgs)
 OPDEF(INTOP_J_MULSUB_R4, "j.mulsub.r4", 5, 1, 3, InterpOpNoArgs)
 OPDEF(INTOP_J_MULRSUB_R4, "j.mulrsub.r4", 5, 1, 3, InterpOpNoArgs)
@@ -667,6 +677,8 @@ OPDEF(INTOP_J_HELPER_3, "j.helper.3", 6, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_HELPER_4, "j.helper.4", 7, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_HELPER_5, "j.helper.5", 8, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_RET_4, "j.ret.4", 2, 0, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_RET_SUSPEND, "j.ret.suspend", 2, 0, 0, InterpOpInt)
+OPDEF(INTOP_J_THROW_EXACT, "j.throw.exact", 2, 0, 1, InterpOpNoArgs)
 
 // IROPS, instructions that are not emitted/executed. An exception is INTOP_NOP, which the optimizing compiler emits.
 OPDEF(INTOP_NOP, "nop", 1, 0, 0, InterpOpNoArgs)
@@ -674,9 +686,16 @@ OPDEF(INTOP_DEF, "def", 2, 1, 0, InterpOpNoArgs)
 OPDEF(INTOP_MOV_SRC_OFF, "mov.src.off", 6, 1, 1, InterpOpThreeInts)
 OPDEF(INTOP_LDIND_THIS_OFFSET, "ldind.this.off", 4, 1, 1, InterpOpNoArgs)
 
-// Two instructions with one handler, see interpcombinations.def. They come last because not every build has them. So all other
-// opcodes have the same numbers everywhere, and a Checked runtime can use the optimizing compiler of a Debug build.
+// The rest comes last because not every build has it. So all other opcodes have the same numbers everywhere, and a Checked runtime
+// can use the optimizing compiler of a Debug build.
+// Two instructions with one handler, see interpcombinations.def
 #define INTERP_COMBINATION(length, first, link, second) \
     OPDEF(INTOP_C_ ## first ## _ ## link ## _ ## second, #first "+" #second "." #link, length, 0, 0, InterpOpNoArgs)
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
+
+// Instructions that take an operand from a register, see interpregisterforms.def
+#define INTERP_REGISTER_FORM(length, name, operand, type) \
+    OPDEF(INTOP_R_ ## name ## _ ## operand, #name ".r" #operand, length, 0, 0, InterpOpNoArgs)
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM

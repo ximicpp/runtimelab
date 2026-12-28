@@ -2593,6 +2593,8 @@ public class InterpreterTest
         if (!TestObjectArray()) return false;
         if (!TestStructArray()) return false;
         if (!TestStructRefArray()) return false;
+        if (!TestNativeIntIndex()) return false;
+        if (!TestNativeIntLength()) return false;
         if (!ArrayJagged(1)) return false;
         if (!ArrayMD1()) return false;
         if (!ArrayObj(1)) return false;
@@ -2801,6 +2803,65 @@ public class InterpreterTest
         DummyClass d = new DummyClass(42);
         array[0] = new DummyStructRef(d);
         return array[0].field.field == 42;
+    }
+
+    public static bool TestNativeIntIndex()
+    {
+        if (IntPtr.Size == 4)
+            return true;
+
+        // The lower 32 bits are a valid index
+        nint index = unchecked((nint)0x100000001);
+        DummyStruct[] array = new DummyStruct[10];
+        DummyStructRef[] refArray = new DummyStructRef[10];
+
+        try
+        {
+            DummyStruct element = array[index];
+            return false;
+        }
+        catch (IndexOutOfRangeException)
+        {
+        }
+
+        try
+        {
+            array[index] = new DummyStruct(42);
+            return false;
+        }
+        catch (IndexOutOfRangeException)
+        {
+        }
+
+        try
+        {
+            refArray[index] = new DummyStructRef(new DummyClass(42));
+            return false;
+        }
+        catch (IndexOutOfRangeException)
+        {
+        }
+
+        return true;
+    }
+
+    public static bool TestNativeIntLength()
+    {
+        if (IntPtr.Size == 4)
+            return true;
+
+        // The lower 32 bits are a valid length
+        nint length = unchecked((nint)0x100000001);
+
+        try
+        {
+            int[] array = new int[length];
+            return false;
+        }
+        catch (OverflowException)
+        {
+            return true;
+        }
     }
 
     public static bool ArrayJagged(int i)
