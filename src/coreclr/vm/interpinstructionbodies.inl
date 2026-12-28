@@ -257,9 +257,9 @@ CHECKED_INSTRUCTION(J_BOUNDS, THROW_IF(VAR(1, uint32_t) >= VAR(2, uint32_t), kIn
 CHECKED_INSTRUCTION(J_BOUNDS_ARR, ELEMENT(2, 1), NO_RESULT)
 CHECKED_VALUE(J_LDELEM_U1, int32_t, ELEMENT(2, 3), *ELEMENT_ADDRESS(2, 3, uint8_t))
 CHECKED_VALUE(J_LDELEM_4, int32_t, ELEMENT(2, 3), *ELEMENT_ADDRESS(2, 3, int32_t))
-CHECKED_VALUE(J_LDELEM_8, int64_t, ELEMENT(2, 3), *ELEMENT_ADDRESS(2, 3, int64_t))
+CHECKED_VALUE(J_LDELEM_8, int64_t, ELEMENT(2, 3), MEMORY(int64_t, ELEMENT_ADDRESS(2, 3, int64_t)))
 CHECKED_INSTRUCTION(J_STELEM_4, ELEMENT(1, 2), *ELEMENT_ADDRESS(1, 2, int32_t) = VAR(3, int32_t); NO_RESULT)
-CHECKED_INSTRUCTION(J_STELEM_8, ELEMENT(1, 2), *ELEMENT_ADDRESS(1, 2, int64_t) = VAR(3, int64_t); NO_RESULT)
+CHECKED_INSTRUCTION(J_STELEM_8, ELEMENT(1, 2), MEMORY(int64_t, ELEMENT_ADDRESS(1, 2, int64_t)) = VAR(3, int64_t); NO_RESULT)
 
 // Branches. J_BL* is the back edge of a loop.
 #define INSTRUCTION_BRANCH(name, ...) INSTRUCTION_OF_KIND(Branch, name, NO_CHECK, BRANCH_IF(__VA_ARGS__))
@@ -348,9 +348,9 @@ INSTRUCTION_OF_KIND(Branch, SWITCH, NO_CHECK,
     CONTINUE_AT(3 + (int32_t)((value < count) ? value + (uint32_t)IMM(3 + (int)value) : count)))
 
 // Returns. The handler does the rest of the work.
-INSTRUCTION_OF_KIND(Return, RET, NO_CHECK, *(int64_t*)METHOD_FRAME->pRetVal = VAR(1, int64_t); NO_RESULT)
+INSTRUCTION_OF_KIND(Return, RET, NO_CHECK, MEMORY(int64_t, METHOD_FRAME->pRetVal) = VAR(1, int64_t); NO_RESULT)
 // The value was often just written. Reading 8 bytes of which 4 are still on the way to the cache makes some CPUs wait.
-INSTRUCTION_OF_KIND(Return, J_RET_4, NO_CHECK, *(int64_t*)METHOD_FRAME->pRetVal = VAR(1, uint32_t); NO_RESULT)
+INSTRUCTION_OF_KIND(Return, J_RET_4, NO_CHECK, MEMORY(int64_t, METHOD_FRAME->pRetVal) = VAR(1, uint32_t); NO_RESULT)
 INSTRUCTION_OF_KIND(Return, RET_VOID, NO_CHECK, NO_RESULT)
 
 #undef INSTRUCTION

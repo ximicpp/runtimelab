@@ -1085,8 +1085,8 @@ static NOINLINE void InterpBreakpoint(const int32_t *ip, InterpMethodContextFram
 #endif // DEBUGGING_SUPPORTED
 
 // A value at an address that can be unaligned: IL allows that for the "unaligned." prefix, and the frame contains the fields of
-// packed structs. For 32-bit Arm, the C++ compiler would access an int64_t or a float with an instruction that needs an aligned
-// address.
+// packed structs, which can also be the place for the result of a call. For 32-bit Arm, the C++ compiler would access an int64_t
+// or a float with an instruction that needs an aligned address.
 #ifdef TARGET_ARM
 template <typename T>
 struct __attribute__((packed)) MemoryValue
@@ -1329,7 +1329,7 @@ static void ClearResultOnSuspension(InterpThreadContext* pThreadContext, InterpM
         }
         else
         {
-            *(int64_t*)pFrame->pRetVal = 0;
+            MEMORY(int64_t, pFrame->pRetVal) = 0;
         }
     }
 }
@@ -2695,25 +2695,25 @@ SWITCH_OPCODE:
                     INTOP_NEXT;
                 INTOP_CASE(INTOP_RET_I1)
                     // Return int8 value
-                    *(int64_t*)pFrame->pRetVal = (int8_t)LOCAL_VAR(ip[1], int32_t);
+                    MEMORY(int64_t, pFrame->pRetVal) = (int8_t)LOCAL_VAR(ip[1], int32_t);
                     INTOP_EXIT_FRAME;
                 INTOP_CASE(INTOP_RET_U1)
                     // Return uint8 value
-                    *(int64_t*)pFrame->pRetVal = (uint8_t)LOCAL_VAR(ip[1], int32_t);
+                    MEMORY(int64_t, pFrame->pRetVal) = (uint8_t)LOCAL_VAR(ip[1], int32_t);
                     INTOP_EXIT_FRAME;
                 INTOP_CASE(INTOP_RET_I2)
                     // Return int16 value
-                    *(int64_t*)pFrame->pRetVal = (int16_t)LOCAL_VAR(ip[1], int32_t);
+                    MEMORY(int64_t, pFrame->pRetVal) = (int16_t)LOCAL_VAR(ip[1], int32_t);
                     INTOP_EXIT_FRAME;
                 INTOP_CASE(INTOP_RET_U2)
                     // Return uint16 value
-                    *(int64_t*)pFrame->pRetVal = (uint16_t)LOCAL_VAR(ip[1], int32_t);
+                    MEMORY(int64_t, pFrame->pRetVal) = (uint16_t)LOCAL_VAR(ip[1], int32_t);
                     INTOP_EXIT_FRAME;
                 INTOP_CASE(INTOP_RET_VT)
                     memmove(pFrame->pRetVal, LOCAL_VAR_ADDR(ip[1], void), ip[2]);
                     INTOP_EXIT_FRAME_NO_LOCALLOC;
                 INTOP_CASE(INTOP_RET_LOCALLOC)
-                    *(int64_t*)pFrame->pRetVal = LOCAL_VAR(ip[1], int64_t);
+                    MEMORY(int64_t, pFrame->pRetVal) = LOCAL_VAR(ip[1], int64_t);
                     INTOP_EXIT_FRAME;
                 INTOP_CASE(INTOP_RET_VOID_LOCALLOC)
                     INTOP_EXIT_FRAME;
@@ -5165,7 +5165,7 @@ do                                                                      \
                     INTOP_NEXT;
                 }
                 INTOP_CASE(INTOP_LEAVE_FILTER)
-                    *(int64_t*)pFrame->pRetVal = LOCAL_VAR(ip[1], int32_t);
+                    MEMORY(int64_t, pFrame->pRetVal) = LOCAL_VAR(ip[1], int32_t);
                     INTOP_EXIT_FRAME_NO_LOCALLOC;
                 INTOP_CASE(INTOP_LEAVE_CATCH)
                     *(const int32_t**)pFrame->pRetVal = ip + ip[1];
