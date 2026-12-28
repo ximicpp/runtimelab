@@ -2663,6 +2663,14 @@ SWITCH_OPCODE:
                     minipal_memory_barrier();
                     ip++;
                     INTOP_NEXT;
+                INTOP_CASE(INTOP_MEMBAR_ACQUIRE)
+                    std::atomic_thread_fence(std::memory_order_acquire);
+                    ip++;
+                    INTOP_NEXT;
+                INTOP_CASE(INTOP_MEMBAR_RELEASE)
+                    std::atomic_thread_fence(std::memory_order_release);
+                    ip++;
+                    INTOP_NEXT;
 #ifndef FEATURE_PORTABLE_ENTRYPOINTS
                 INTOP_CASE(INTOP_STORESTUBCONTEXT)
                 {

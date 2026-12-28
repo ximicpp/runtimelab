@@ -4128,14 +4128,20 @@ bool InterpCompiler::EmitNamedIntrinsicCall(NamedIntrinsic ni, bool nonVirtualCa
             m_pLastNewIns->SetDVar(m_pStackPointer[-1].var);
 
             // Acquire barrier after the load
-            AddIns(INTOP_MEMBAR);
+            AddIns(INTOP_MEMBAR_ACQUIRE);
             return true;
         }
 
         case NI_System_Threading_Interlocked_MemoryBarrier:
-        case NI_System_Threading_Volatile_ReadBarrier:
-        case NI_System_Threading_Volatile_WriteBarrier:
             AddIns(INTOP_MEMBAR);
+            return true;
+
+        case NI_System_Threading_Volatile_ReadBarrier:
+            AddIns(INTOP_MEMBAR_ACQUIRE);
+            return true;
+
+        case NI_System_Threading_Volatile_WriteBarrier:
+            AddIns(INTOP_MEMBAR_RELEASE);
             return true;
 
         case NI_System_Runtime_CompilerServices_RuntimeHelpers_GetMethodTable:
@@ -9780,7 +9786,7 @@ retry_emit:
                     if (volatile_)
                     {
                         // Acquire memory barrier
-                        AddIns(INTOP_MEMBAR);
+                        AddIns(INTOP_MEMBAR_ACQUIRE);
                         volatile_ = false;
                     }
                 }
@@ -9789,7 +9795,7 @@ retry_emit:
                     if (volatile_)
                     {
                         // Release memory barrier
-                        AddIns(INTOP_MEMBAR);
+                        AddIns(INTOP_MEMBAR_RELEASE);
                         volatile_ = false;
                     }
                     EmitStind(interpType, resolvedToken.hClass, 0, false);
@@ -11138,7 +11144,7 @@ retry_emit:
                 if (volatile_)
                 {
                     // Acquire membar
-                    AddIns(INTOP_MEMBAR);
+                    AddIns(INTOP_MEMBAR_ACQUIRE);
                     volatile_ = false;
                 }
                 break;
@@ -11162,7 +11168,7 @@ retry_emit:
                 if (volatile_)
                 {
                     // Release memory barrier
-                    AddIns(INTOP_MEMBAR);
+                    AddIns(INTOP_MEMBAR_RELEASE);
                     volatile_ = false;
                 }
 
@@ -11227,7 +11233,7 @@ retry_emit:
                 if (volatile_)
                 {
                     // Acquire memory barrier
-                    AddIns(INTOP_MEMBAR);
+                    AddIns(INTOP_MEMBAR_ACQUIRE);
                     volatile_ = false;
                 }
                 m_ip += 5;
@@ -11251,7 +11257,7 @@ retry_emit:
                 if (volatile_)
                 {
                     // Release memory barrier
-                    AddIns(INTOP_MEMBAR);
+                    AddIns(INTOP_MEMBAR_RELEASE);
                     volatile_ = false;
                 }
 
@@ -11312,7 +11318,7 @@ retry_emit:
                 if (volatile_)
                 {
                     // Acquire memory barrier
-                    AddIns(INTOP_MEMBAR);
+                    AddIns(INTOP_MEMBAR_ACQUIRE);
                     volatile_ = false;
                 }
                 m_ip++;
@@ -11361,7 +11367,7 @@ retry_emit:
                 if (volatile_)
                 {
                     // Release memory barrier
-                    AddIns(INTOP_MEMBAR);
+                    AddIns(INTOP_MEMBAR_RELEASE);
                     volatile_ = false;
                 }
                 EmitStind(interpType, NULL, 0, false);
@@ -11640,7 +11646,8 @@ retry_emit:
                     {
                         if (volatile_)
                         {
-                            AddIns(INTOP_MEMBAR);
+                            // Release memory barrier
+                            AddIns(INTOP_MEMBAR_RELEASE);
                             volatile_ = false;
                         }
 
@@ -11656,7 +11663,7 @@ retry_emit:
                         if (volatile_)
                         {
                             // Release memory barrier for the writes
-                            AddIns(INTOP_MEMBAR);
+                            AddIns(INTOP_MEMBAR_RELEASE);
                         }
                         AddIns(INTOP_CPBLK);
                         m_pStackPointer -= 3;
@@ -11664,7 +11671,7 @@ retry_emit:
                         if (volatile_)
                         {
                             // Acquire memory barrier for the reads
-                            AddIns(INTOP_MEMBAR);
+                            AddIns(INTOP_MEMBAR_ACQUIRE);
                             volatile_ = false;
                         }
                         m_ip++;

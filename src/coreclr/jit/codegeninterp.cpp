@@ -3785,7 +3785,7 @@ void InterpCodeGen::EmitNode(int32_t index)
 
     if (IsVolatileAccess(node) && node->OperIsStore())
     {
-        Op(INTOP_MEMBAR);
+        Op(INTOP_MEMBAR_RELEASE);
     }
     if (m_inFilter && node->OperIsLocalStore())
     {
@@ -3819,7 +3819,9 @@ void InterpCodeGen::EmitNode(int32_t index)
             break;
 
         case GT_MEMORYBARRIER:
-            Op(INTOP_MEMBAR);
+            Op((node->gtFlags & GTF_MEMORYBARRIER_LOAD)    ? INTOP_MEMBAR_ACQUIRE
+               : (node->gtFlags & GTF_MEMORYBARRIER_STORE) ? INTOP_MEMBAR_RELEASE
+                                                           : INTOP_MEMBAR);
             break;
 
         case GT_STORE_LCL_VAR:
@@ -4049,7 +4051,7 @@ void InterpCodeGen::EmitNode(int32_t index)
     }
     if (IsVolatileAccess(node) && !node->OperIsStore())
     {
-        Op(INTOP_MEMBAR);
+        Op(INTOP_MEMBAR_ACQUIRE);
     }
     ReleaseConsumed();
 }

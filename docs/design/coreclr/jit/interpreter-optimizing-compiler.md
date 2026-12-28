@@ -437,7 +437,8 @@ calls with a strict comparison that selects the second operand on equality or an
 
 ### Memory model
 
-A barrier follows volatile loads and precedes volatile stores. `Interlocked` methods use the existing opcodes.
+A barrier follows volatile loads (acquire) and precedes volatile stores (release). On x64, these two only stop the C++ compiler. The
+full barrier is for `Interlocked.MemoryBarrier`. `Interlocked` methods use the existing opcodes.
 
 ### GC information
 
