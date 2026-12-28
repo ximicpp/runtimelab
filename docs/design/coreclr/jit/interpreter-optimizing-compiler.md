@@ -144,7 +144,7 @@ If tiering for interpreted methods becomes permanent, the two workers could shar
   with one of them. They are not inlined into optimized methods either. What counts is the assembly that contains the IL: generic
   methods of other assemblies are optimized, even if they are instantiated over types of a listed one.
 - All methods, if a profiler has disabled tiered compilation.
-- Methods that become hot while a debugger is attached. Breakpoints are patched into the bytecode.
+- Methods that become hot while a debugger is attached, until it is detached. Breakpoints are patched into the bytecode.
 
 ### On-stack replacement
 

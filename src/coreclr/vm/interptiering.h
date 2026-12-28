@@ -96,23 +96,26 @@ private:
     struct WorkItem
     {
         WorkItem* pNext;
-        MethodDesc* pMD;
-        InterpMethod* pOsrMethod; // for on-stack replacement, otherwise NULL
-        int32_t osrILOffset;
-        OBJECTHANDLE hOwner; // weak handle for dynamic methods and collectible assemblies, otherwise NULL
+        InterpMethod* pMethod; // the first version
+        int32_t osrILOffset;   // or NoOsr
+        OBJECTHANDLE hOwner;   // weak handle for dynamic methods and collectible assemblies, otherwise NULL
     };
 
     static const int MaxOsrVersions = 4;
+    static const int32_t NoOsr = -1;
+
+    // See GetNextCount
+    static const int32_t NextCallCount = 1000 * INTERP_TIER_COUNT_CALL;
 
     static int32_t GetNextCount(InterpMethod* pMethod);
     static InterpByteCodeStart* FindOsrVersion(InterpMethod* pMethod, int32_t ilOffset);
-    static void Enqueue(MethodDesc* pMD, InterpMethod* pOsrMethod = NULL, int32_t osrILOffset = 0);
+    static void Enqueue(InterpMethod* pMethod, int32_t osrILOffset = NoOsr);
     static void CreateBackgroundWorker();
     static DWORD WINAPI BackgroundWorkerStart(LPVOID args);
     static void BackgroundWorkerMain(LPVOID args);
     static WorkItem* TakeWork();
     static void ProcessWorkItem(WorkItem* pItem);
-    static void Optimize(MethodDesc* pMD, InterpMethod* pOsrMethod = NULL, int32_t osrILOffset = 0);
+    static void Optimize(InterpMethod* pMethod, int32_t osrILOffset = NoOsr);
     static void ReportFallbackWorker(MethodDesc* pMD, const char* reason);
 
     static Mode s_mode;

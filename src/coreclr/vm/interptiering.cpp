@@ -217,12 +217,12 @@ void InterpreterTieringManager::ReportFallbackWorker(MethodDesc* pMD, const char
     }
 }
 
-// The number of calls and iterations until the bytecode of the method, which has reported that it runs often, tells the
-// tiering manager again that a frame is still using it.
+// The number of calls and iterations until the bytecode of the method, which runs often, tells the tiering manager again
+// that it is still used: a frame can be in a loop, or a debugger was attached when the method should have been optimized.
 int32_t InterpreterTieringManager::GetNextCount(InterpMethod* pMethod)
 {
     LIMITED_METHOD_CONTRACT;
-    return ((pMethod->pPatchpointInfo != NULL) && (s_osrLimit > 0)) ? s_osrLimit : INT32_MAX;
+    return ((pMethod->pPatchpointInfo != NULL) && (s_osrLimit > 0)) ? s_osrLimit : NextCallCount;
 }
 
 bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod, bool isResumed)
@@ -243,6 +243,12 @@ bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod, bool isResume
     {
         pMethod->tierCounter = 1; // for the next patchpoint, a loop that often suspends would never get to zero there
     }
+#ifdef DEBUGGING_SUPPORTED
+    if (CORDebuggerAttached())
+    {
+        return false; // breakpoints are in the bytecode that the method has, it asks again
+    }
+#endif
     if ((s_osrStress != 0) || (InterlockedExchange((LONG*)&pMethod->isTierCountReported, 1) != 0))
     {
         return false; // several threads can reach the count, and patchpoints count on
@@ -257,13 +263,13 @@ bool InterpreterTieringManager::OnMethodHot(InterpMethod* pMethod, bool isResume
     if (s_mode == Mode::Synchronous)
     {
         GCX_PREEMP();
-        Optimize(pMD);
+        Optimize(pMethod);
         return true;
     }
 
     EX_TRY
     {
-        Enqueue(pMD);
+        Enqueue(pMethod);
     }
     EX_CATCH
     {
@@ -349,7 +355,7 @@ InterpByteCodeStart* InterpreterTieringManager::OnLoopHot(InterpMethod* pMethod,
         {
             EX_TRY
             {
-                Enqueue(pMD, pMethod, ilOffset);
+                Enqueue(pMethod, ilOffset);
             }
             EX_CATCH
             {
@@ -361,7 +367,7 @@ InterpByteCodeStart* InterpreterTieringManager::OnLoopHot(InterpMethod* pMethod,
 
         {
             GCX_PREEMP();
-            Optimize(pMD, pMethod, ilOffset);
+            Optimize(pMethod, ilOffset);
         }
         pCode = FindOsrVersion(pMethod, ilOffset);
     }
@@ -378,7 +384,7 @@ void InterpreterTieringManager::AddOsrVersion(InterpMethod* pMethod, InterpByteC
     VolatileStore(&pMethod->pOsrCode, pNewCode);
 }
 
-void InterpreterTieringManager::Enqueue(MethodDesc* pMD, InterpMethod* pOsrMethod, int32_t osrILOffset)
+void InterpreterTieringManager::Enqueue(InterpMethod* pMethod, int32_t osrILOffset)
 {
     CONTRACTL
     {
@@ -390,13 +396,13 @@ void InterpreterTieringManager::Enqueue(MethodDesc* pMD, InterpMethod* pOsrMetho
 
     NewHolder<WorkItem> pItem(new WorkItem());
     pItem->pNext = NULL;
-    pItem->pMD = pMD;
-    pItem->pOsrMethod = pOsrMethod;
+    pItem->pMethod = pMethod;
     pItem->osrILOffset = osrILOffset;
     pItem->hOwner = NULL;
 
     // Waiting for its optimization does not keep a dynamic method or a collectible assembly alive. The resolver of a dynamic
     // method keeps the assembly alive.
+    MethodDesc* pMD = pMethod->methodHnd;
     LoaderAllocator* pLoaderAllocator = pMD->GetLoaderAllocator();
     if (pMD->IsLCGMethod())
     {
@@ -552,11 +558,11 @@ void InterpreterTieringManager::ProcessWorkItem(WorkItem* pItem)
 
     if (pItem->hOwner == NULL)
     {
-        Optimize(pItem->pMD, pItem->pOsrMethod, pItem->osrILOffset);
+        Optimize(pItem->pMethod, pItem->osrILOffset);
         return;
     }
 
-    // The MethodDesc is valid while this object is alive
+    // The method is valid while this object is alive
     GCX_COOP();
     OBJECTREF owner = ObjectFromHandle(pItem->hOwner);
     DestroyShortWeakHandle(pItem->hOwner);
@@ -565,13 +571,13 @@ void InterpreterTieringManager::ProcessWorkItem(WorkItem* pItem)
         GCPROTECT_BEGIN(owner);
         {
             GCX_PREEMP();
-            Optimize(pItem->pMD, pItem->pOsrMethod, pItem->osrILOffset);
+            Optimize(pItem->pMethod, pItem->osrILOffset);
         }
         GCPROTECT_END();
     }
 }
 
-void InterpreterTieringManager::Optimize(MethodDesc* pMD, InterpMethod* pOsrMethod, int32_t osrILOffset)
+void InterpreterTieringManager::Optimize(InterpMethod* pMethod, int32_t osrILOffset)
 {
     CONTRACTL
     {
@@ -581,22 +587,27 @@ void InterpreterTieringManager::Optimize(MethodDesc* pMD, InterpMethod* pOsrMeth
     }
     CONTRACTL_END;
 
+    MethodDesc* pMD = pMethod->methodHnd;
+    const bool isOsr = osrILOffset != NoOsr;
+
 #ifdef DEBUGGING_SUPPORTED
     if (CORDebuggerAttached())
     {
-        return; // breakpoints are in the bytecode that the method has
+        // It has attached while the method was in the queue. Let the method ask again.
+        VolatileStore(isOsr ? &pMethod->isOsrRequested : &pMethod->isTierCountReported, 0);
+        return;
     }
 #endif
 
     HRESULT hr = S_OK;
     EX_TRY
     {
-        if (pOsrMethod != NULL)
+        if (isOsr)
         {
-            InterpreterOsrCodeConfig config(pMD, pOsrMethod, osrILOffset);
+            InterpreterOsrCodeConfig config(pMD, pMethod, osrILOffset);
             pMD->JitCompileCode(&config);
-            VolatileStore(&pOsrMethod->isOsrRequested, 0); // if it fails, there are no more attempts
-            pOsrMethod->tierCounter = 1;                   // let the frame look for the new version soon
+            VolatileStore(&pMethod->isOsrRequested, 0); // if it fails, there are no more attempts
+            pMethod->tierCounter = 1;                   // let the frame look for the new version soon
         }
         else
         {
