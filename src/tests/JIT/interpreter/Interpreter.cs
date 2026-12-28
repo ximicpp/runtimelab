@@ -2594,6 +2594,7 @@ public class InterpreterTest
         if (!TestStructArray()) return false;
         if (!TestStructRefArray()) return false;
         if (!TestNativeIntIndex()) return false;
+        if (!TestNativeIntLength()) return false;
         if (!ArrayJagged(1)) return false;
         if (!ArrayMD1()) return false;
         if (!ArrayObj(1)) return false;
@@ -2842,6 +2843,25 @@ public class InterpreterTest
         }
 
         return true;
+    }
+
+    public static bool TestNativeIntLength()
+    {
+        if (IntPtr.Size == 4)
+            return true;
+
+        // The lower 32 bits are a valid length
+        nint length = unchecked((nint)0x100000001);
+
+        try
+        {
+            int[] array = new int[length];
+            return false;
+        }
+        catch (OverflowException)
+        {
+            return true;
+        }
     }
 
     public static bool ArrayJagged(int i)

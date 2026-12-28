@@ -11835,6 +11835,12 @@ retry_emit:
                 CorInfoHelpFunc helpFunc = m_compHnd->getNewArrHelper(arrayClsHnd);
                 DeclarePointerIsClass(arrayClsHnd);
 
+                // INTOP_NEWARR takes an int32 length
+                if (m_pStackPointer[-1].GetStackType() == StackTypeI8)
+                {
+                    EmitConv(m_pStackPointer - 1, StackTypeI4, INTOP_CONV_OVF_I4_I8);
+                }
+
                 m_pStackPointer--;
                 int newArrLenVar = m_pStackPointer[0].var;
                 PushInterpType(InterpTypeO, NULL);
