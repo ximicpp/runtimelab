@@ -4101,6 +4101,75 @@ public unsafe class InterpreterOptimizer
     }
 
     // ------------------------------------------------------------------------------------------------------------
+    // A local that only passes a value on isn't needed, unless something reads a part of it before
+
+    [MethodImpl(NoInlining)]
+    private static long UseUpperHalfFirst(long a, long b)
+    {
+        long value = a * b;
+        int upper = Unsafe.Add(ref Unsafe.As<long, int>(ref value), 1);
+        return upper ^ value;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static int UseOneByteFirst(int a, int b)
+    {
+        int value = a * b;
+        int part = Unsafe.Add(ref Unsafe.As<int, byte>(ref value), 1);
+        return part + value;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static double UseBitsFirst(double a, double b)
+    {
+        double value = a * b;
+        int part = Unsafe.Add(ref Unsafe.As<double, int>(ref value), 1);
+        return part + value;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static long UseInLoop(int[] array, int count)
+    {
+        long sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int element = array[i];
+            long wide = element;
+            long product = wide * i;
+            sum += product - i;
+        }
+        return sum;
+    }
+
+    // The use comes after an instruction that can change what the value was computed from
+    [MethodImpl(NoInlining)]
+    private static int UseAfterStore(int[] array, int value)
+    {
+        int old = array[1];
+        array[1] = value;
+        int other = array[2];
+        return old - other;
+    }
+
+    [Fact]
+    public static void LocalsThatPassValuesOn()
+    {
+        int[] array = { 5, 7, 11, 13 };
+        for (int i = 0; i < WarmUp; i++)
+        {
+            long a = 0x123456789 + i, product = a * 77777;
+            Assert.Equal((product >> 32) ^ product, UseUpperHalfFirst(a, 77777));
+            int number = (1234 + i) * 5678;
+            Assert.Equal((byte)(number >> 8) + number, UseOneByteFirst(1234 + i, 5678));
+            double real = (1.1 + i) * 3.7;
+            Assert.Equal((int)(BitConverter.DoubleToInt64Bits(real) >> 32) + real, UseBitsFirst(1.1 + i, 3.7));
+            Assert.Equal(7 - 1 + 22 - 2 + 39 - 3, UseInLoop(array, 4));
+            Assert.Equal(7 - 11, UseAfterStore(array, 100));
+            Assert.Equal(100 - 11, UseAfterStore(array, 7));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
     // Neighbouring fields are loaded and stored together
 
     private sealed class FieldsNextToEachOther

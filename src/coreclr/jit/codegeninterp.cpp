@@ -6096,6 +6096,90 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
 }
 
 //------------------------------------------------------------------------
+// ForwardLocals: Remove locals that only take a value from one node to a later one in the same block.
+//
+// Notes:
+//    The value is in a temp then. CombineInstructions knows that nothing else reads a temp, but not that for a local.
+//    Such locals remain when other code between the two nodes goes away late. An example is the result of a call that
+//    was a candidate for guarded devirtualization until its exact target was known.
+//
+//    The value is still computed at the same place, so nothing changes its order.
+//
+void InterpCodeGen::ForwardLocals()
+{
+    // The temp shouldn't be in use for long
+    const int maxDistance = 8;
+
+    for (BasicBlock* const block : m_compiler->Blocks())
+    {
+        if (m_compiler->bbInFilterBBRange(block))
+        {
+            continue; // A filter accesses the locals of the method in another way.
+        }
+        LIR::Range& range = LIR::AsRange(block);
+        GenTree*    next  = nullptr;
+        for (GenTree* node = range.FirstNode(); node != nullptr; node = next)
+        {
+            next = node->gtNext;
+            if (!node->OperIs(GT_STORE_LCL_VAR))
+            {
+                continue;
+            }
+            const unsigned   lclNum = node->AsLclVar()->GetLclNum();
+            const LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+            GenTree* const   data   = node->AsLclVar()->Data();
+            if (!varDsc->lvTracked || varDsc->IsAddressExposed() || varDsc->IsLiveInOutOfHandler() || varDsc->lvPinned ||
+                varDsc->lvImplicitlyReferenced || varDsc->lvIsStructField || data->OperIsLocalRead() ||
+                varTypeIsStruct(varDsc) || varTypeIsSmall(varDsc) || varTypeIsStruct(data) ||
+                (genActualType(data) != varDsc->TypeGet()))
+            {
+                continue;
+            }
+
+            // Find the last use. Nodes in between can only read locals and compute values.
+            GenTree* use = next;
+            for (int distance = 0; use != nullptr; use = use->gtNext)
+            {
+                if (use->OperIs(GT_IL_OFFSET))
+                {
+                    continue;
+                }
+                if (use->OperIsAnyLocal() && (use->AsLclVarCommon()->GetLclNum() == lclNum))
+                {
+                    break; // Also stop at a read of a part of the local
+                }
+                if (use->OperIsLocalStore() || use->IsCall() || ((use->gtFlags & GTF_ALL_EFFECT) != 0) ||
+                    (++distance > maxDistance))
+                {
+                    use = nullptr;
+                    break;
+                }
+            }
+            LIR::Use user;
+            if ((use == nullptr) || !use->OperIs(GT_LCL_VAR) || ((use->gtFlags & GTF_VAR_DEATH) == 0) ||
+                !use->TypeIs(varDsc->TypeGet()) || !range.TryGetUse(use, &user))
+            {
+                continue;
+            }
+            // LocalCoalescer is better at copies between two locals. Loads into the locals of a field list can be joined.
+            // An address is only computed by one instruction if it is stored to a local or used for an access.
+            if (user.User()->OperIsLocalStore() || (user.User()->OperIs(GT_FIELD_LIST) && data->OperIs(GT_IND)) ||
+                (user.User()->IsCall() && data->OperIs(GT_ADD) && data->TypeIs(TYP_BYREF)))
+            {
+                continue;
+            }
+
+            JITDUMP("Use [%06u] directly instead of V%02u in [%06u]\n", Compiler::dspTreeID(data), lclNum,
+                    Compiler::dspTreeID(user.User()));
+            user.ReplaceWith(data);
+            next = (next == use) ? use->gtNext : next;
+            range.Remove(use);
+            range.Remove(node);
+        }
+    }
+}
+
+//------------------------------------------------------------------------
 // CompileMethod: Translate the method's LIR into interpreter bytecode and publish it.
 //
 void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize)
@@ -6118,6 +6202,7 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
         comp->fgLateLiveness();
         if (!comp->compJmpOpUsed) // GT_JMP uses all parameters
         {
+            ForwardLocals();
             LocalCoalescer(comp).Run();
         }
         m_lclRanges = new (comp, CMK_Codegen) LiveRange[comp->lvaCount + 1];

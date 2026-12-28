@@ -312,7 +312,8 @@ Slots have eight bytes, and structs take as many as they need. Fields of promote
 parent if the promotion is dependent. Temporaries are assigned while code is generated, but the layout needs to know their number.
 The code is therefore generated twice: the first pass counts, and the second pass uses the final offsets.
 
-Locals share a slot if they are not live at the same time and are of the same kind for the GC (`InterpCodeGen::ComputeLiveRanges`).
+A local that only passes a value on to a later node of its block becomes a temporary (`InterpCodeGen::ForwardLocals`). The other
+locals share a slot if they are not live at the same time and are of the same kind for the GC (`InterpCodeGen::ComputeLiveRanges`).
 Frames can still be larger than in tier 0, because they contain the locals of inlined methods. A recursion that fits into the
 interpreter stack should not overflow it when the method becomes hot. On 64-bit platforms, a thread therefore reserves 8 MB instead
 of 1 MB. On Windows, it commits 1 MB at first and more when a frame does not fit. Each interpreted call also takes 48 bytes of the

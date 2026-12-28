@@ -270,6 +270,7 @@ class InterpCodeGen
     void ContainAddr(GenTree* addr, GenTree* user, int32_t root);
 
     // Nodes
+    void    ForwardLocals();
     void    EmitBlock(BasicBlock* block);
     void    EmitNode(int32_t index);
     int32_t DestFor(int32_t index);
