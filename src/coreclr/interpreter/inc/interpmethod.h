@@ -69,6 +69,9 @@ struct InterpMethod
     int32_t numSuspensionPoints;
     int32_t* suspensionPointIPOffsets;
 
+    // Slots with references that are dead during some calls, see InterpDeadSlots. NULL if there are none.
+    const uint8_t* pDeadSlots;
+
 #ifdef INTERPRETER_COMPILER_INTERNAL
     InterpMethod(
         CORINFO_METHOD_HANDLE methodHnd, int32_t argsSize, int32_t allocaSize,
@@ -101,6 +104,7 @@ struct InterpMethod
 #endif // FEATURE_READYTORUN_AUXILIARY_MODULES
         this->numSuspensionPoints = 0;
         this->suspensionPointIPOffsets = NULL;
+        this->pDeadSlots = NULL;
         pCallStub = NULL;
     }
 #endif
@@ -113,6 +117,77 @@ struct InterpMethod
         return true;
 #endif
     }
+};
+
+// Iterates over the slots of optimized bytecode that hold a dead reference at an address. The GC clears them.
+//
+// The table consists of numbers with 7 bits in each byte, the lowest ones first. It starts with the first slot. Each entry is:
+//   - its start minus the one of the entry before, plus one (0 is the end of the table)
+//   - twice its length, plus one if there is a count
+//   - its slot minus the first one
+//   - the number of slots, if it is more than one
+//
+// The start and the length are in halves of a bytecode slot. The return address of a call is also the address of the next
+// instruction. While an interpreted callee runs, the address counts as half a slot before that, which is still in the call.
+class InterpDeadSlots
+{
+public:
+    InterpDeadSlots(const uint8_t* pTable, int32_t ipSlot, bool isInCall)
+        : m_pNext(pTable)
+        , m_address(2 * ipSlot - (isInCall ? 1 : 0))
+        , m_start(0)
+        , m_firstSlot((pTable != NULL) ? Decode() : 0)
+        , m_slot(0)
+        , m_count(0)
+    {
+    }
+
+    // The offset of the next slot in the frame, or -1
+    int32_t Next()
+    {
+        while ((m_count == 0) && (m_pNext != NULL))
+        {
+            const int32_t distance = Decode();
+            if ((distance == 0) || (m_start + distance - 1 > m_address))
+            {
+                m_pNext = NULL;
+                break;
+            }
+            m_start += distance - 1;
+            const int32_t length = Decode();
+            m_slot               = m_firstSlot + Decode();
+            const int32_t count  = ((length & 1) != 0) ? Decode() : 1;
+            m_count              = (m_address <= m_start + length / 2) ? count : 0;
+        }
+        if (m_count == 0)
+        {
+            return -1;
+        }
+        m_count--;
+        return m_slot++ * INTERP_STACK_SLOT_SIZE;
+    }
+
+private:
+    int32_t Decode()
+    {
+        uint32_t value = 0;
+        int      shift = 0;
+        uint8_t  byte;
+        do
+        {
+            byte = *m_pNext++;
+            value |= (uint32_t)(byte & 0x7F) << shift;
+            shift += 7;
+        } while (byte >= 0x80);
+        return (int32_t)value;
+    }
+
+    const uint8_t* m_pNext;
+    int32_t        m_address;
+    int32_t        m_start;
+    int32_t        m_firstSlot;
+    int32_t        m_slot;
+    int32_t        m_count;
 };
 
 // InterpByteCodeStart::callFrameSize if call sites must not remember the bytecode. No frame of this size fits on the stack.

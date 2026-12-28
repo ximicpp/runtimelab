@@ -2297,6 +2297,32 @@ bool InterpreterCodeManager::IsGcSafe(EECodeInfo *pCodeInfo,
     return true;
 }
 
+#ifndef DACCESS_COMPILE
+// All slots with references are reported for the whole method. The optimizer knows which of them hold a reference that is not
+// needed any more while the frame is at its current address. Those are set to null here, before the slots are reported in the
+// marking phase of a GC. So a slot always holds null or an object that is alive, also if a later GC reports it again.
+static void ClearDeadSlots(InterpMethodContextFrame* pFrame, EECodeInfo* pCodeInfo, Thread* pThread)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    const InterpByteCodeStart* pCode = (const InterpByteCodeStart*)pCodeInfo->GetStartAddress();
+    if (pCode->Method->pDeadSlots == NULL)
+    {
+        return;
+    }
+
+    // When a catch block has returned, the frame still has the address of the call that has thrown until the thread
+    // continues behind the catch block. A local that the catch block has stored can be dead at the call.
+    PTR_ExInfo pTracker = pThread->GetExceptionState()->GetCurrentExceptionTracker();
+    if ((pTracker != NULL) && ((TADDR)pFrame >= dac_cast<TADDR>(pTracker)))
+    {
+        return;
+    }
+
+    pFrame->ClearDeadSlots(pCode, (const int32_t*)((TADDR)pCode + pCodeInfo->GetRelOffset()));
+}
+#endif // !DACCESS_COMPILE
+
 bool InterpreterCodeManager::EnumGcRefs(PREGDISPLAY     pContext,
                                         EECodeInfo     *pCodeInfo,
                                         unsigned        flags,
@@ -2366,12 +2392,19 @@ bool InterpreterCodeManager::EnumGcRefs(PREGDISPLAY     pContext,
     if ((flags & GcRootScan) != 0)
     {
         GCCONTEXT* gcctx = static_cast<GCCONTEXT*>(hCallBack);
-        if (gcctx->sc->promotion &&
-            (gcInfoDecoder.HasMethodDescGenericsInstContext() || gcInfoDecoder.HasMethodTableGenericsInstContext()))
+        if (gcctx->sc->promotion)
         {
             PTR_InterpMethodContextFrame frame = dac_cast<PTR_InterpMethodContextFrame>(GetSP(pContext->pCurrentContext));
-            TADDR baseStackSlot = dac_cast<TADDR>((uintptr_t)frame->pStack);
-            ReportGenericsContext(gcInfoDecoder, baseStackSlot, pCodeInfo, gcctx);
+            // A funclet uses the slots of its parent
+            if (((flags & (ParentOfFuncletStackFrame | NoReportUntracked)) == 0) && (relOffsetOverride == NO_OVERRIDE_OFFSET))
+            {
+                ClearDeadSlots(frame, pCodeInfo, gcctx->sc->thread_under_crawl);
+            }
+            if (gcInfoDecoder.HasMethodDescGenericsInstContext() || gcInfoDecoder.HasMethodTableGenericsInstContext())
+            {
+                TADDR baseStackSlot = dac_cast<TADDR>((uintptr_t)frame->pStack);
+                ReportGenericsContext(gcInfoDecoder, baseStackSlot, pCodeInfo, gcctx);
+            }
         }
     }
 #endif // !DACCESS_COMPILE

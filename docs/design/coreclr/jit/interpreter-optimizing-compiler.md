@@ -428,23 +428,30 @@ The information uses the existing encoder and decoder, with offsets relative to 
 
 An object can stay alive until the method that used it returns. That is allowed, and the JIT does the same without optimizations.
 Inlining makes it more visible, because the references of the inlined method then belong to its caller. Some tests expect that an
-object is collected earlier. They can fail if their methods are optimized, and pass with the default threshold.
-Known so far:
+object is collected earlier. The optimizer therefore gives the GC a table of the slots whose reference is dead during a call
+(`InterpCodeGen::BuildDeadRefTable`, `InterpDeadSlots`). In its marking phase, the GC writes null into the slots that are dead at the
+address of a frame before it reports them, so the method itself has no instructions for it, and a slot always holds null or an object
+that is alive:
 
-- `JIT/Methodical/Arrays/misc/arrres_il_r`
-- `GC/API/GC/Finalize`, `GC/API/GC/GetGenerationWR` and `GC/API/GC/KeepAliveNull`
-- `GC/API/GCHandle/HandleCopy` and `GC/API/GCHandle/Weak`
-- `GC/API/WeakReference/Finalize`
-- `GC/Features/Finalizer/finalizeio/finalizeio` and `GC/Features/KeepAlive/keepaliveother/keepalivescope`
-- `GC/Scenarios/DoublinkList/doublinknoleak`, `GC/Scenarios/Dynamo/dynamo`, `GC/Scenarios/FinalNStruct/nstructtun` and
-  `GC/Scenarios/Samples/gc`
-- `Interop/GCBridge/BridgeTest`
+- The slot of a local is dead between its last use and the start of the next local in this slot. In a loop, it is also dead between
+  two parts of the live range of the same local.
+- The slot of a temporary is dead while it is on the free list.
+- Only calls of methods are in the table. A reference can stay alive while a method allocates or waits at a GC poll in a loop.
+- An entry never includes a filter or a handler, because other code of the method can be waiting for the same slot.
 
-All except `arrres_il_r` pass without inlining (`DOTNET_JitNoInline=1` in checked builds).
+A frame that waits for a callee has the same address as the instruction after the call. The destination of the call has no valid value
+at the first time and can hold a live reference at the second. The table therefore counts in halves of a bytecode slot. While an
+interpreted callee is active, the frame counts as half a slot before the return address. Without an interpreted callee, the frame can
+be at either of the two, so the return address of a call only belongs to an entry if the slot is dead at the next instruction as well.
 
-The JIT already computes the lifetimes, and reporting them would also save zeroing the slots. The difficulty is that an interpreter
-frame that waits for a callee has the same code offset as the instruction after the call. The destination of the call has no valid
-value at the first time, and must be reported at the second. The stack walk would have to tell the two apart.
+When a catch block has returned, the frame still has the address of the call that has thrown, until the thread continues behind the
+catch block. A local that the catch block has stored can be dead at this call. Therefore, the GC writes nothing into the frames above
+an exception that is being handled.
+
+Pinned and address-exposed locals, byrefs, structs, filters and handlers are left alone, so some objects still live until the method
+returns. The first version of a method has no table. The test `InterpreterGcLifetime` checks that dead objects are collected and that
+live ones survive. In Checked builds of the optimizer, `CheckDeadRefTable` proves for each method from the final bytecode that no
+slot in the table is read before it is written again.
 
 ### Exceptions
 

@@ -394,6 +394,52 @@ public unsafe class InterpreterOsr
         }
     }
 
+    private static object s_strong;
+
+    [MethodImpl(NoInlining)]
+    private static void CollectStrong(int i)
+    {
+        if (i >= Count)
+        {
+            s_strong = null;
+            GC.Collect();
+        }
+    }
+
+    // Two references of the last iteration are dead at the start of the loop. So they don't keep the object alive.
+    [Fact]
+    public static void ReferenceOfLastIterationIsCollected()
+    {
+        s_strong = new object();
+        GCHandle weak = GCHandle.Alloc(s_strong, GCHandleType.Weak);
+        int i = 0;
+        for (;;)
+        {
+            CollectStrong(i);
+            i++;
+            object first = weak.Target;
+            object second = weak.Target;
+            if (first == null || second == null)
+            {
+                break;
+            }
+            if (i >= Count + 5)
+            {
+                break;
+            }
+            if (first != second)
+            {
+                i = 0;
+            }
+        }
+        AssertSwitched(Switched());
+        weak.Free();
+        if (s_mode == "2")
+        {
+            Assert.Equal(Count + 1, i);
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------------------
     // Locals that other code has the address of stay where they are
 

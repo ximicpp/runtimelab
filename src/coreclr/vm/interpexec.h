@@ -69,6 +69,19 @@ struct InterpMethodContextFrame
         this->pStack = pStack;
         this->ip = NULL;
     }
+
+    // Writes null into the slots that hold a dead reference while the frame is at an address, see InterpDeadSlots
+    void ClearDeadSlots(const InterpByteCodeStart* pCode, const int32_t* address)
+    {
+        LIMITED_METHOD_CONTRACT;
+        const bool isInCall = (pNext != NULL) && (pNext->ip != NULL);
+        InterpDeadSlots deadSlots(pCode->Method->pDeadSlots, (int32_t)(address - pCode->GetByteCodes()), isInCall);
+        for (int32_t offset = deadSlots.Next(); offset >= 0; offset = deadSlots.Next())
+        {
+            _ASSERTE(!isInCall || (pStack + offset < pNext->pStack));
+            *(Object**)(pStack + offset) = NULL;
+        }
+    }
 #endif // DACCESS_COMPILE
 };
 
