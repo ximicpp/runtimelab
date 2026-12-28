@@ -6253,9 +6253,16 @@ void InterpCodeGen::CheckDeadRefTable()
         }
     } while (changed);
 
+    // With the reduced phases for large methods, loops can remain that nothing enters. Their code never runs, and the
+    // stores that they need can be gone.
+    FlowGraphDfsTree* const dfsTree = comp->fgComputeDfs();
     jitstd::vector<int32_t> starts(comp->getAllocator(CMK_Codegen));
     for (BasicBlock* const block : comp->Blocks())
     {
+        if (!dfsTree->Contains(block))
+        {
+            continue;
+        }
         starts.clear();
         for (int32_t start = m_blockOffset[block->bbNum]; start < endOf(block);)
         {

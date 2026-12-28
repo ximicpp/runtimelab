@@ -1938,13 +1938,19 @@ private:
                 lclNodeFlags |= GTF_VAR_USEASG;
             }
 
-            // A store to a small-typed local through a LCL_FLD writes no more than the size of the local
-            // and can leave upper bits in an incorrect state. Address-expose such locals to make them
+            // A partial def of a small-typed local can leave upper bits in an
+            // incorrect state, and so can a def with a struct in a register or
+            // with a block init. Address-expose such locals to make them
             // normalize-on-load, ensuring correct upper bits on every read.
+            // Full defs with a load or zero turn into a normal store in morph.
             LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
-            if (indir->OperIs(GT_STORE_LCL_FLD) && varTypeIsSmall(varDsc->TypeGet()) && !varDsc->lvIsStructField)
+            if (indir->OperIs(GT_STORE_LCL_FLD) && varTypeIsSmall(varDsc) && !varDsc->lvIsStructField)
             {
-                m_compiler->lvaSetVarAddrExposed(lclNum DEBUGARG(AddressExposedReason::SMALL_TYPE_PARTIAL_DEF));
+                GenTree* value = indir->AsLclFld()->Data();
+                if (indir->IsPartialLclFld(m_compiler) || (!value->OperIsIndir() && !value->IsIntegralConst(0)))
+                {
+                    m_compiler->lvaSetVarAddrExposed(lclNum DEBUGARG(AddressExposedReason::SMALL_TYPE_PARTIAL_DEF));
+                }
             }
         }
 

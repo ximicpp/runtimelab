@@ -5653,6 +5653,8 @@ static void InitializeOpcodeSlots()
 // The assembly helper CallInterpExecLoop has the arguments of InterpExecLoop in its frame, at this distance from its frame pointer
 #ifdef TARGET_ARM64
 #define INTERP_EXEC_LOOP_ARGUMENTS_OFFSET 160
+#elif defined(TARGET_AMD64)
+#define INTERP_EXEC_LOOP_ARGUMENTS_OFFSET (-9 * 8)
 #endif
 
 struct InterpExecLoopArguments
