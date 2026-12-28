@@ -11510,6 +11510,23 @@ uint32_t CInterpreterJitInfo::getMethodAttribs(CORINFO_METHOD_HANDLE ftn)
     return CEEInfo::getMethodAttribs(ftn) | GetCompiledAttrib(ftn);
 }
 
+// Interpreted code can only call the entry points of methods that have machine code. The address is NULL if the method has
+// bytecode, or if nothing has called it yet and it's not known what it will have.
+void CInterpreterJitInfo::getFunctionEntryPoint(CORINFO_METHOD_HANDLE ftn, CORINFO_CONST_LOOKUP* pResult, CORINFO_ACCESS_FLAGS accessFlags)
+{
+    STANDARD_VM_CONTRACT;
+
+#ifndef FEATURE_PORTABLE_ENTRYPOINTS
+    if (GetMethod(ftn)->IsKnownToRunMachineCode())
+    {
+        CEEInfo::getFunctionEntryPoint(ftn, pResult, accessFlags);
+        return;
+    }
+#endif // !FEATURE_PORTABLE_ENTRYPOINTS
+    pResult->accessType = IAT_VALUE;
+    pResult->addr = NULL;
+}
+
 void CInterpreterJitInfo::getCallInfo(CORINFO_RESOLVED_TOKEN* pResolvedToken, CORINFO_RESOLVED_TOKEN* pConstrainedResolvedToken, CORINFO_METHOD_HANDLE callerHandle, CORINFO_CALLINFO_FLAGS flags, CORINFO_CALL_INFO* pResult)
 {
     CONTRACTL {

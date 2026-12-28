@@ -352,6 +352,18 @@ it is called in the normal way. Other calls before a `ret` stay normal calls.
 Helpers of the runtime are called through a function pointer that takes up to five slots and returns one. Some helpers have a struct
 as a parameter or as the result. These are managed methods, and are called like any other method.
 
+The same instructions call other methods that have machine code (`InterpCodeGen::TryEmitDirectCall`), because this saves the call
+stub and the copy of the arguments. The conditions are:
+
+- At most five arguments, all integers or references. The result is an integer, a reference or nothing.
+- The target is known. Virtual calls, delegate calls, P/Invoke methods and async methods use the ordinary instructions.
+- The method has been called before and has no bytecode (`MethodDesc::IsKnownToRunMachineCode`), so its precompiled code has not
+  been rejected.
+
+The address comes from `getFunctionEntryPoint`, as for calls between native methods. Usually it is a cell that always contains the
+current entry point, so the call follows tiering of the callee. A debugger steps over such a call instead of into it, as with an
+inlined method.
+
 P/Invoke methods without marshalling are called with `INTOP_CALL_PINVOKE`, and all others through their IL stub. The two compilers
 have to make the same choice, because the call stub of a method remembers its target.
 

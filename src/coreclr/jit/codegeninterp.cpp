@@ -169,10 +169,8 @@ int32_t InterpCodeGen::DataItem(void* value)
     return NewDataItem(value);
 }
 
-int32_t InterpCodeGen::HelperData(CorInfoHelpFunc helper)
+int32_t InterpCodeGen::HelperData(const CORINFO_CONST_LOOKUP& lookup)
 {
-    CORINFO_CONST_LOOKUP lookup;
-    m_compiler->info.compCompHnd->getHelperFtn(helper, &lookup, nullptr);
     InterpHelperDataBits bits;
     bits.accessType           = lookup.accessType;
     bits.addressDataItemIndex = (uint32_t)DataItem(lookup.addr);
@@ -2664,7 +2662,7 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
                 (!varTypeIsStruct(call) || (m_compiler->typGetObjLayout(call->gtRetClsHnd)->GetSize() == 8));
     for (CallArg& arg : call->gtArgs.Args())
     {
-        fits &= (count < 5) && !varTypeIsStruct(arg.GetNode()) && !varTypeIsFloating(arg.GetNode());
+        fits &= (count < MaxHelperArgs) && !varTypeIsStruct(arg.GetNode()) && !varTypeIsFloating(arg.GetNode());
         count++;
     }
     if (!fits)
@@ -2672,7 +2670,7 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
         return false;
     }
 
-    int32_t args[5];
+    int32_t args[MaxHelperArgs];
     count = 0;
     for (CallArg& arg : call->gtArgs.Args())
     {
@@ -2688,13 +2686,98 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
         }
         args[count++] = src;
     }
+    CORINFO_CONST_LOOKUP lookup;
+    m_compiler->info.compCompHnd->getHelperFtn(helper, &lookup, nullptr);
+    EmitHelperCall(dst, lookup, args, count);
+    return true;
+}
+
+// EmitHelperCall: Call machine code with integer arguments. The handler loads them from their slots into registers.
+void InterpCodeGen::EmitHelperCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const int32_t* args, int count)
+{
     static const InterpOpcode ops[] = {INTOP_J_HELPER_0, INTOP_J_HELPER_1, INTOP_J_HELPER_2,
                                        INTOP_J_HELPER_3, INTOP_J_HELPER_4, INTOP_J_HELPER_5};
-    Emit(ops[count], dst, HelperData(helper));
+    static_assert(ArrLen(ops) == MaxHelperArgs + 1);
+    Emit(ops[count], dst, HelperData(target));
     for (int i = 0; i < count; i++)
     {
         Emit(args[i]);
     }
+}
+
+//------------------------------------------------------------------------
+// TryEmitDirectCall: Call a method that has machine code in the same way as a helper. This saves the call stub and the
+// copy of the arguments, about half of the instructions of such a call.
+//
+// The arguments have to be integers or references, and the result can't be a struct or a floating-point number. Other
+// calls use INTOP_CALL. So do calls of a method that nothing has called yet: it may turn out that its precompiled code
+// can't be used, and a call of its entry point would then enter the interpreter again.
+//
+bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
+{
+    if (INDEBUG((JitConfig.JitInterpDirectCalls() == 0) ||)(call->gtCallType != CT_USER_FUNC) ||
+        (call->gtControlExpr != nullptr) || call->IsVirtual() || call->IsDelegateInvoke() || call->IsPInvoke() ||
+        call->IsAsync() || call->IsTailCall() || varTypeIsStruct(call) || varTypeIsFloating(call) ||
+        call->gtArgs.HasRetBuffer())
+    {
+        return false;
+    }
+    int count = 0;
+    for (CallArg& arg : call->gtArgs.Args())
+    {
+        switch (arg.GetWellKnownArg())
+        {
+            case WellKnownArg::None:
+            case WellKnownArg::ThisPointer:
+            case WellKnownArg::InstParam:
+                break;
+            default:
+                return false;
+        }
+        if ((count == MaxHelperArgs) || varTypeIsStruct(arg.GetSignatureType()) || varTypeIsStruct(arg.GetNode()) ||
+            varTypeIsFloating(arg.GetSignatureType()))
+        {
+            return false;
+        }
+        count++;
+    }
+
+    CORINFO_CONST_LOOKUP target;
+    m_compiler->info.compCompHnd->getFunctionEntryPoint(call->gtCallMethHnd, &target);
+    if (target.addr == nullptr)
+    {
+        return false;
+    }
+
+    int32_t args[MaxHelperArgs];
+    int32_t next = m_callArgs;
+    count        = 0;
+    for (CallArg& arg : call->gtArgs.Args())
+    {
+        GenTree*  node = arg.GetNode();
+        var_types type = arg.GetSignatureType();
+        int32_t   src  = UseAs(type, node);
+        if (varTypeIsSmall(type) && !node->IsCnsIntOrI())
+        {
+            // The callee expects small integers to be extended to 32 bits. The upper half of the register is undefined
+            // on x64 and Arm64. RISC-V and LoongArch would need an extension to 64 bits here.
+            int32_t temp = AllocTemp(TK_Other);
+            m_toRelease.push_back(EncodeRelease(TK_Other, temp));
+            Emit(LocalLoadOp(type), temp, src);
+            src = temp;
+        }
+        args[count++] = src;
+        PlaceArg(&next, nullptr);
+    }
+    // The values of the arguments can be in the slots of the outgoing arguments, see ArgumentSlot.
+    m_maxCallArgs = max(m_maxCallArgs, next - m_callArgs);
+
+    if (call->NeedsNullCheck())
+    {
+        Emit(INTOP_J_NULLCHECK, args[0]);
+    }
+    // Managed methods return small integers extended to 32 bits. FCalls return 32 bits (FC_BOOL_RET and similar types).
+    EmitHelperCall(dst, target, args, count);
     return true;
 }
 
@@ -2782,6 +2865,10 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         {
             Bailout("helper signature");
         }
+    }
+    else if (TryEmitDirectCall(call, dst))
+    {
+        return;
     }
 
     // The target of an indirect call must be computed before the arguments are moved.

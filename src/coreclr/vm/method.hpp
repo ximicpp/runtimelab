@@ -2059,6 +2059,7 @@ public:
     }
 
     bool IsExpectedToRunMachineCode();
+    bool IsKnownToRunMachineCode();
 
     bool IsInterpreterCodePoisoned() const
     {
