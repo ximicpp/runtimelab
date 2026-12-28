@@ -329,11 +329,12 @@ class InterpCodeGen
 #ifdef DEBUG
     void PoisonOsrSlots();
 #endif
-    void EmitAll();
-    void PatchBranches();
-    void CombineInstructions();
-    void BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize);
-    void BuildEHInfo();
+    void         EmitAll();
+    void         PatchBranches();
+    void         CombineInstructions();
+    void         BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize);
+    void         BuildEHInfo();
+    InterpOpcode SelectRegisterForm(int32_t previous, int32_t start);
     void BuildAsyncInfo(InterpByteCodeStart* start, InterpAsyncSuspendData* data, uint8_t* dataExec, void** dataItems);
     void AddILMapping(IPmappingDscKind kind, const DebugInfo& di);
     void BuildILMappings();

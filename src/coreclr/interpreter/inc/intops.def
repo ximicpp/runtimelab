@@ -683,9 +683,16 @@ OPDEF(INTOP_DEF, "def", 2, 1, 0, InterpOpNoArgs)
 OPDEF(INTOP_MOV_SRC_OFF, "mov.src.off", 6, 1, 1, InterpOpThreeInts)
 OPDEF(INTOP_LDIND_THIS_OFFSET, "ldind.this.off", 4, 1, 1, InterpOpNoArgs)
 
-// Two instructions with one handler, see interpcombinations.def. They come last because not every build has them. So all other
-// opcodes have the same numbers everywhere, and a Checked runtime can use the optimizing compiler of a Debug build.
+// The rest comes last because not every build has it. So all other opcodes have the same numbers everywhere, and a Checked runtime
+// can use the optimizing compiler of a Debug build.
+// Two instructions with one handler, see interpcombinations.def
 #define INTERP_COMBINATION(length, first, link, second) \
     OPDEF(INTOP_C_ ## first ## _ ## link ## _ ## second, #first "+" #second "." #link, length, 0, 0, InterpOpNoArgs)
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
+
+// Instructions that take an operand from a register, see interpregisterforms.def
+#define INTERP_REGISTER_FORM(length, name, operand, type) \
+    OPDEF(INTOP_R_ ## name ## _ ## operand, #name ".r" #operand, length, 0, 0, InterpOpNoArgs)
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM

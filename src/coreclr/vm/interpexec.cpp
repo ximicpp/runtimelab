@@ -1212,6 +1212,7 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
 #define INTOP_DISPATCH(op) opcode = (uint32_t)(op); goto SWITCH_OPCODE
 #endif // USE_COMPUTED_GOTO
 #define INTOP_NEXT INTOP_DISPATCH(ip[0])
+#define INTOP_NEXT_WITH_RESULT(result) INTOP_NEXT
 #define INTOP_RETURN goto EXIT_FRAME
 #define INTOP_JUMP(offset) do { ip += (offset); INTOP_NEXT; } while (0)
 #define INTOP_LOOP(offset) INTOP_JUMP(offset)
@@ -2227,6 +2228,11 @@ static InterpOpcode GetFirstInstruction(InterpOpcode opcode)
             return INTOP_ ## first;
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
+#define INTERP_REGISTER_FORM(length, name, operand, type) \
+        case INTOP_R_ ## name ## _ ## operand: \
+            return INTOP_ ## name;
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM
         default:
             return opcode;
     }
@@ -2244,7 +2250,7 @@ void InterpSeparateInstructions(InterpByteCodeStart* pCode)
     }
 
     // Only the first opcode of a combination differs from the separate instructions, and both ways do the same. So it
-    // doesn't matter which of them a thread sees.
+    // doesn't matter which of them a thread sees. The same is true for an instruction that takes an operand from a register.
     int32_t* ip = const_cast<int32_t*>(pCode->GetByteCodes());
     const int32_t* end = ip + pCode->Method->codeSize;
     while (ip < end)
@@ -5496,11 +5502,12 @@ INTOP_LABEL(HANDLE_CONTINUATION)
                 { \
                     typedef __VA_ARGS__ Instructions; \
                     static_assert(s_instructionLengths[opcode] == Instructions::First::Length, "The length of a combination is the one of its first instruction"); \
+                    static_assert((Instructions::Last::Kind != InstructionKind::Loop) || !Instructions::UsesLastResult, "The poll loses the registers"); \
                     if constexpr (Instructions::Last::Kind == InstructionKind::Loop) \
                     { \
                         INTOP_POLL(); \
                     } \
-                    InstructionEnd end = Instructions::Run(ip, stack, pFrame); \
+                    InstructionEnd end = Instructions::Run(ip, stack, pFrame, LAST_RESULT); \
                     if (UNLIKELY(end.exception != kNoException)) \
                     { \
                         ip += end.next; \
@@ -5523,7 +5530,7 @@ INTOP_LABEL(HANDLE_CONTINUATION)
                         INTOP_EXIT_FRAME_NO_LOCALLOC; \
                     } \
                     ip += (Instructions::Last::Length != 0) ? Instructions::LastPosition + Instructions::Last::Length : end.next; \
-                    INTOP_NEXT; \
+                    INTOP_NEXT_WITH_RESULT(end.result); \
                 }
 #define INTERP_INSTRUCTION(name) RUN_INSTRUCTIONS(INTOP_ ## name, SingleInstruction<Instruction_ ## name>)
 #include "interpinstructions.def"
@@ -5533,6 +5540,10 @@ INTOP_LABEL(HANDLE_CONTINUATION)
                     CombinedInstructions<Instruction_ ## first, INTERP_LINK_ ## link, Instruction_ ## second>)
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
+#define INTERP_REGISTER_FORM(length, name, operand, type) \
+                RUN_INSTRUCTIONS(INTOP_R_ ## name ## _ ## operand, SingleInstruction<Instruction_ ## name, operand, INTERP_RESULT_ ## type>)
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM
 #undef RUN_INSTRUCTIONS
 #else // USE_INSTRUCTION_CLASSES
 #define INSTRUCTION_OF_KIND(kind, name, check, ...) \
@@ -5689,6 +5700,8 @@ static DISABLE_ASAN HANDLER_FUNCTION InterpExecLoop()
     const int32_t* loopStart = NULL;
     uint64_t words1 = ReadBytecodeWords(ip);
     uint64_t words2 = ReadBytecodeWords(ip + 2);
+    uint64_t lastInteger = 0;
+    VectorRegister lastFloat = {};
     Handler* pHandler = (Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS));
     while (true)
     {

@@ -45,7 +45,7 @@ struct InterpMethod
     bool unmanagedCallersOnly;
     bool publishSecretStubParam;
     bool isOptimized; // Made by the JIT, not by the interpreter's own compiler
-    bool hasCombinedInstructions; // See interpcombinations.def. Breakpoints need separate instructions.
+    bool hasCombinedInstructions; // See interpcombinations.def and interpregisterforms.def. Breakpoints need separate instructions.
     int32_t codeSize; // size in int32_t slots
     // Counts down with calls and loop iterations; at zero the runtime is told that the method runs often. Several
     // threads update it without synchronization, so that some counts can get lost.

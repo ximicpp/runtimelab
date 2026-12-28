@@ -5489,29 +5489,63 @@ static constexpr InterpCombination s_combinations[] = {
 #include "interpcombinations.def"
 #undef INTERP_COMBINATION
 };
-static_assert(s_combinations[0].opcode + ArrLen(s_combinations) == INTOP_LAST,
-              "The combinations have to be the last opcodes");
 
-// For each opcode, the position of the first combination in s_combinations that starts with it or with a later opcode
-struct InterpCombinationIndex
+// An opcode that takes an operand of the first instruction from the register with the last result
+struct InterpRegisterForm
+{
+    uint16_t opcode;
+    uint16_t first;
+    uint8_t  operand;
+    uint8_t  type; // InterpResultType
+};
+
+static constexpr InterpRegisterForm s_registerForms[] = {
+#define INTERP_REGISTER_FORM(length, name, operand, type)                                                              \
+    {INTOP_R_##name##_##operand, INTOP_##name, operand, INTERP_RESULT_##type},
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_FORM
+};
+static_assert((s_combinations[0].opcode + ArrLen(s_combinations) == s_registerForms[0].opcode) &&
+                  (s_registerForms[0].opcode + ArrLen(s_registerForms) == INTOP_LAST),
+              "The combinations and the register forms have to be the last opcodes");
+
+// For each opcode, the position of the first entry in a table that starts with it or with a later opcode
+struct InterpOpcodeIndex
 {
     uint16_t first[INTOP_LAST + 1];
 
-    constexpr InterpCombinationIndex()
+    template <typename T, size_t Count>
+    constexpr InterpOpcodeIndex(const T (&table)[Count])
         : first()
     {
-        size_t combination = 0;
+        size_t entry = 0;
         for (int op = 0; op <= INTOP_LAST; op++)
         {
-            while ((combination < ArrLen(s_combinations)) && (s_combinations[combination].first < op))
+            while ((entry < Count) && (table[entry].first < op))
             {
-                combination++;
+                entry++;
             }
-            first[op] = (uint16_t)combination;
+            first[op] = (uint16_t)entry;
         }
     }
 };
-static constexpr InterpCombinationIndex s_combinationIndex;
+static constexpr InterpOpcodeIndex s_combinationIndex(s_combinations);
+static constexpr InterpOpcodeIndex s_registerFormIndex(s_registerForms);
+
+// The InterpResultType of each instruction
+struct InterpResultTypes
+{
+    uint8_t type[INTOP_LAST + 1];
+
+    constexpr InterpResultTypes()
+        : type()
+    {
+#define INTERP_REGISTER_RESULT(name, resultType) type[INTOP_##name] = INTERP_RESULT_##resultType;
+#include "interpregisterforms.def"
+#undef INTERP_REGISTER_RESULT
+    }
+};
+static constexpr InterpResultTypes s_resultTypes;
 
 //------------------------------------------------------------------------
 // CombineInstructions: Replace opcodes with ones that also do the work of the next instruction.
@@ -5522,6 +5556,8 @@ static constexpr InterpCombinationIndex s_combinationIndex;
 //
 //    A combination that does not store the result of an instruction needs a temp that only the next instruction reads.
 //    Temps are not used across blocks.
+//
+//    An instruction that isn't combined with the next one gets an opcode for an operand in a register, if possible.
 //
 void InterpCodeGen::CombineInstructions()
 {
@@ -5642,7 +5678,7 @@ void InterpCodeGen::CombineInstructions()
             return (index < (int32_t)instrs.size()) ? instrs[index].gain : 0;
         };
         instr.gain = gainFrom(i + 1);
-        if (i + 1 == (int32_t)instrs.size())
+        if ((i + 1 == (int32_t)instrs.size()) INDEBUG(|| (JitConfig.JitInterpCombine() == 0)))
         {
             continue;
         }
@@ -5676,11 +5712,75 @@ void InterpCodeGen::CombineInstructions()
         }
     }
 
+    if (JitConfig.JitInterpLastResult() != 0)
+    {
+        // If other code has the address of a local, another thread can change it between two instructions
+        BitVecTraits slotTraits((unsigned)(m_callArgs + m_maxCallArgs) / 8 + 1, m_compiler);
+        BitVec       exposedSlots = BitVecOps::MakeEmpty(&slotTraits);
+        for (unsigned lclNum = 0; lclNum < m_compiler->lvaCount; lclNum++)
+        {
+            if (m_compiler->lvaGetDesc(lclNum)->IsAddressExposed() && (m_lclOffset[lclNum] >= 0))
+            {
+                const unsigned start = (unsigned)m_lclOffset[lclNum];
+                const unsigned end   = start + m_compiler->lvaLclValueSize(lclNum).GetExact();
+                for (unsigned slot = start / 8; slot * 8 < end; slot++)
+                {
+                    BitVecOps::AddElemD(&slotTraits, exposedSlots, slot);
+                }
+            }
+        }
+
+        for (size_t i = 1; i < instrs.size(); i++)
+        {
+            // Nothing jumps to an instruction in the middle of a block, so it always follows the one before
+            const int32_t previous = instrs[i - 1].start;
+            if (!instrs[i].startsBlock && (instrs[i].opcode == code[instrs[i].start]) &&
+                (s_resultTypes.type[code[previous]] != INTERP_RESULT_NONE) &&
+                !BitVecOps::IsMember(&slotTraits, exposedSlots, (unsigned)code[previous + 1] / 8))
+            {
+                instrs[i].opcode = SelectRegisterForm(previous, instrs[i].start);
+            }
+        }
+    }
+
     for (size_t i = 0; i < instrs.size(); i++)
     {
         m_hasCombinedInstructions |= (m_code[instrs[i].start] != (int32_t)instrs[i].opcode);
         m_code[instrs[i].start] = (int32_t)instrs[i].opcode;
     }
+}
+
+//------------------------------------------------------------------------
+// SelectRegisterForm: Get the opcode for an instruction that can take the result of the one before from a register.
+//
+// Arguments:
+//    previous - Position of the instruction before in the bytecode, which has to run before this one each time
+//    start    - Position of the instruction
+//
+// Return Value:
+//    An opcode from interpregisterforms.def, or that of the instruction itself.
+//
+// Notes:
+//    The result is in its slot too, so the instruction itself stays valid: the debugger puts it back.
+//
+InterpOpcode InterpCodeGen::SelectRegisterForm(int32_t previous, int32_t start)
+{
+    const int32_t* const code       = m_code.data();
+    const InterpOpcode   opcode     = (InterpOpcode)code[start];
+    const uint8_t        resultType = s_resultTypes.type[code[previous]];
+    const int32_t        result     = code[previous + 1];
+    for (unsigned n = s_registerFormIndex.first[opcode]; n < s_registerFormIndex.first[opcode + 1]; n++)
+    {
+        const InterpRegisterForm& form = s_registerForms[n];
+        // The lower half of an integer is one too
+        const bool fits =
+            (form.type == resultType) || ((form.type == INTERP_RESULT_I4) && (resultType == INTERP_RESULT_I8));
+        if (fits && (code[start + form.operand] == result))
+        {
+            return (InterpOpcode)form.opcode;
+        }
+    }
+    return opcode;
 }
 #endif // INTERP_USE_HANDLER_FUNCTIONS
 
@@ -6223,7 +6323,7 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
     CheckFrameSize(m_callArgs + m_maxCallArgs);
     CheckFrameGrowth();
 #if INTERP_USE_HANDLER_FUNCTIONS
-    if (comp->opts.OptimizationEnabled() INDEBUG(&&(JitConfig.JitInterpCombine() != 0)))
+    if (comp->opts.OptimizationEnabled())
     {
         CombineInstructions();
     }

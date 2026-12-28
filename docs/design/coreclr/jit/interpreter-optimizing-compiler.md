@@ -555,6 +555,20 @@ The pairs only exist where each instruction runs in a function of its own (`INTE
 all handlers, and each of them ends with a jump to any other. With 800 more handlers, that function would take far too long to compile,
 for example with clang 18.
 
+### The last result in a register
+
+An instruction often uses the result of the one before. The value has just been written to its slot, and the processor needs a few
+cycles until it can be read again, which is longer than the work of most instructions. So a handler passes its result to the next
+one in a register too: `x1` for integers and pointers, `d0` for floating-point numbers.
+
+`interpregisterforms.def` lists the instructions that leave their result there, and second opcodes for instructions that can take an
+operand from there. `CombineInstructions` uses such an opcode if the instruction before has written the operand and nothing can jump
+in between. As for the pairs, only the opcode changes. The result is always in its slot as well, so the ordinary opcode does the same
+work, and the debugger can put it back at any time.
+
+The registers are undefined after all other handlers, for example calls, and after a poll. A Checked build fills them with a pattern
+then, and compares the register with the slot at each use.
+
 Instructions that only access locals and memory are defined once, in `interpinstructionbodies.inl`. `interpexecinstructions.h` makes a
 class of each of them, and their own handlers and those of the pairs are generated from these classes. The compiler checks that the
 types of a result and of its use fit together.

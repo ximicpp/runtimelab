@@ -4445,6 +4445,181 @@ public unsafe class InterpreterOptimizer
     }
 
     // ------------------------------------------------------------------------------------------------------------
+    // An instruction can take the result of the one before from a register
+
+    private struct NumericFields
+    {
+        public int A;
+        public float X;
+        public long B;
+        public double Y;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static int ReadAndIncrement(ref int value) => value++;
+
+    [MethodImpl(NoInlining)]
+    private static long IntegersInRegisters(int a, long b, int[] values, NumericFields[] fields, ref int location)
+    {
+        long wide = (b * 3) ^ a;
+        int half = (int)wide + 1; // the lower half of the last result
+        long extended = (long)(half - 7) * 5;
+        uint unsigned = (uint)extended >> 3;
+        values[(int)(unsigned & 3)] = (int)unsigned - a;
+        int index = values[(int)(unsigned & 3)] & 1;
+        fields[index].A = (byte)(half * 3);
+        fields[index].B = fields[index].A - (short)half;
+        location = (int)fields[index].B;
+        int exposed = a * 9;
+        location += ReadAndIncrement(ref exposed);
+        exposed = location + 1;
+        int copy = exposed;
+        long result = ~fields[index].B << (copy & 31);
+        return result >= 0 ? -result : result >>> 7;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static double NumbersInRegisters(int a, float x, double y, NumericFields[] fields)
+    {
+        float f = a + x;
+        double d = f * x;
+        d = Math.Sqrt(d + y) - y;
+        fields[a & 1].X = (float)d;
+        fields[a & 1].Y = fields[a & 1].X * 0.5f;
+        f = fields[a & 1].X;
+        int i = (int)(f * 100);
+        d += i;
+        if (d - 3 > fields[a & 1].Y)
+        {
+            d = -d;
+        }
+        return (d < 0 ? d / x : d) + BitConverter.SingleToInt32Bits(f - 1);
+    }
+
+    // The registers are lost after a call and in a catch
+    [MethodImpl(NoInlining)]
+    private static string ResultsAroundCalls(int a, string s, int[] values)
+    {
+        int sum = 0;
+        for (int i = 0; i < values.Length + 1; i++)
+        {
+            try
+            {
+                int next = values[i] + a;
+                sum += next * next;
+                int length = (s + next).Length + sum;
+                sum ^= length;
+            }
+            catch (IndexOutOfRangeException)
+            {
+                int last = sum * 2;
+                sum = last + i;
+            }
+        }
+        return s.Substring(sum & 1) + sum;
+    }
+
+    private unsafe struct SharedVariables
+    {
+        public int* Int32;
+        public long* Int64;
+        public float* Single;
+        public double* Double;
+    }
+
+    // Another thread changes the variables between two instructions, so these must not take them from a register. A Checked
+    // build of the runtime notices that.
+    [MethodImpl(NoInlining)]
+    private static unsafe int ChangedByOtherThread(int count, nint* location)
+    {
+        int valueI4 = 0;
+        long valueI8 = 0;
+        float valueR4 = 0;
+        double valueR8 = 0;
+        SharedVariables variables = new SharedVariables { Int32 = &valueI4, Int64 = &valueI8, Single = &valueR4, Double = &valueR8 };
+        Volatile.Write(ref *location, (nint)(&variables));
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            valueI4 = i * 3;
+            sum += valueI4 > 7 ? 1 : 0;
+            valueI8 = i ^ 5L;
+            sum += valueI8 > 7 ? 1 : 0;
+            valueR4 = i * 3f;
+            sum += valueR4 > 7 ? 1 : 0;
+            valueR8 = i * 0.5;
+            sum += valueR8 > 7 ? 1 : 0;
+        }
+        // The other thread takes the address before it writes and puts it back afterwards
+        while (Interlocked.CompareExchange(ref *location, 0, (nint)(&variables)) != (nint)(&variables))
+        {
+            Thread.Yield();
+        }
+        return sum;
+    }
+
+    [Fact]
+    public static unsafe void VariablesOfOtherThreads()
+    {
+        if (OperatingSystem.IsBrowser() || OperatingSystem.IsWasi())
+        {
+            return;
+        }
+
+        nint shared = 0;
+        nint* location = &shared;
+        bool stop = false;
+        using ManualResetEventSlim started = new ManualResetEventSlim();
+        Thread writer = new Thread(() =>
+        {
+            started.Set();
+            while (!Volatile.Read(ref stop))
+            {
+                SharedVariables* variables = (SharedVariables*)Interlocked.Exchange(ref *location, 0);
+                if (variables != null)
+                {
+                    for (int i = 0; i < 20; i++)
+                    {
+                        Volatile.Write(ref *variables->Int32, i);
+                        Volatile.Write(ref *variables->Int64, i);
+                        Volatile.Write(ref *variables->Single, i);
+                        Volatile.Write(ref *variables->Double, i);
+                    }
+                    Volatile.Write(ref *location, (nint)variables);
+                }
+            }
+        });
+        writer.Start();
+        started.Wait();
+        for (int i = 0; i < WarmUp; i++)
+        {
+            Assert.InRange(ChangedByOtherThread(5000, location), 0, 4 * 5000);
+        }
+        Volatile.Write(ref stop, true);
+        writer.Join();
+    }
+
+    [Fact]
+    public static void ResultsInRegisters()
+    {
+        for (int i = 0; i < WarmUp; i++)
+        {
+            NumericFields[] fields = new NumericFields[2];
+            int location = 0;
+            Assert.Equal(144114926091239424, IntegersInRegisters(1234567, -98765432109, new int[4], fields, ref location));
+            Assert.Equal(11142333, location);
+            Assert.Equal(-1069918957.1645844, NumbersInRegisters(6, 2.5f, 7.25, fields));
+            Assert.Equal("b127", ResultsAroundCalls(3, "ab", new[] { 1, 20, -300 }));
+
+            fields = new NumericFields[2];
+            Assert.Equal(-1254465994752, IntegersInRegisters(-89, long.MaxValue / 7, new int[4], fields, ref location));
+            Assert.Equal(-19495, location);
+            Assert.Equal(-2090605712.089383, NumbersInRegisters(-4, 2.5f, 1e9, fields));
+            Assert.Equal("b119", ResultsAroundCalls(-200, "ab", new[] { 1, 20, -300 }));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
     // Calls with the prefix tail., which the C# compiler doesn't emit
 
     [Fact]
