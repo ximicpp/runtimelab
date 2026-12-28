@@ -9777,9 +9777,21 @@ retry_emit:
                 if (*m_ip == CEE_LDOBJ)
                 {
                     EmitLdind(interpType, resolvedToken.hClass, 0);
+                    if (volatile_)
+                    {
+                        // Acquire memory barrier
+                        AddIns(INTOP_MEMBAR);
+                        volatile_ = false;
+                    }
                 }
                 else
                 {
+                    if (volatile_)
+                    {
+                        // Release memory barrier
+                        AddIns(INTOP_MEMBAR);
+                        volatile_ = false;
+                    }
                     EmitStind(interpType, resolvedToken.hClass, 0, false);
                 }
                 m_ip += 5;
@@ -11643,12 +11655,18 @@ retry_emit:
                         CHECK_STACK(3);
                         if (volatile_)
                         {
+                            // Release memory barrier for the writes
                             AddIns(INTOP_MEMBAR);
-                            volatile_ = false;
                         }
                         AddIns(INTOP_CPBLK);
                         m_pStackPointer -= 3;
                         m_pLastNewIns->SetSVars3(m_pStackPointer[0].var, m_pStackPointer[1].var, m_pStackPointer[2].var);
+                        if (volatile_)
+                        {
+                            // Acquire memory barrier for the reads
+                            AddIns(INTOP_MEMBAR);
+                            volatile_ = false;
+                        }
                         m_ip++;
                         break;
                     default:
