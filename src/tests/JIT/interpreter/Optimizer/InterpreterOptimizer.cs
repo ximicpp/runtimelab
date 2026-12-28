@@ -5073,6 +5073,58 @@ public unsafe class InterpreterOptimizer
         Assert.Throws<NullReferenceException>(() => BigInt32(null, 0));
     }
 
+    private struct OneUInt16
+    {
+        public ushort Value;
+    }
+
+    private struct OneByte
+    {
+        public byte Value;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static void FillStack(int value)
+    {
+        Span<int> memory = stackalloc int[64];
+        memory.Fill(value);
+        GC.KeepAlive(memory[value & 63].GetType());
+    }
+
+    // The JIT reads x and y as int32, but the stores write only one or two bytes
+    [MethodImpl(NoInlining)]
+    private static int StoreStructToSmallLocal(int value)
+    {
+        OneUInt16 field;
+        field.Value = (ushort)value;
+        short x = 0;
+        Unsafe.As<short, OneUInt16>(ref x) = field;
+        return x;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static unsafe bool StoreStructToSmallLocalPointer(int value)
+    {
+        OneByte field;
+        field.Value = (byte)value;
+        sbyte y;
+        *(OneByte*)&y = field;
+        return y < 0;
+    }
+
+    [Fact]
+    public static void SmallLocalsFromStructs()
+    {
+        for (int i = 0; i < WarmUp; i++)
+        {
+            int value = i * 0x1235;
+            FillStack(i * 0x1234567);
+            Assert.Equal((value << 16) >> 16, StoreStructToSmallLocal(value));
+            FillStack(i * -0x1234567);
+            Assert.Equal((value & 0x80) != 0, StoreStructToSmallLocalPointer(value));
+        }
+    }
+
     [Fact]
     public static void DynamicMethodsAreOptimized()
     {
