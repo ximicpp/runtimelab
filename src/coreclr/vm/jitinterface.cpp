@@ -11495,6 +11495,28 @@ uint32_t CInterpreterJitInfo::GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn)
     return result;
 }
 
+// Without code versioning, as on iOS, a method has another entry point before its first call than after it. The delegates of an
+// interpreted method should have the same one, because call sites compare it (see InterpDelegateCallSite). Bytecode always uses
+// the first one, which stays valid.
+void CInterpreterJitInfo::getFunctionFixedEntryPoint(CORINFO_METHOD_HANDLE ftn, bool isUnsafeFunctionPointer, CORINFO_CONST_LOOKUP* pResult)
+{
+    STANDARD_VM_CONTRACT;
+
+    CEECodeGenInfo::getFunctionFixedEntryPoint(ftn, isUnsafeFunctionPointer, pResult);
+
+#ifndef FEATURE_PORTABLE_ENTRYPOINTS
+    JIT_TO_EE_TRANSITION();
+
+    MethodDesc* pMD = GetMethod(ftn);
+    if ((pMD->GetInterpreterCode() != NULL) && !pMD->IsVersionable() && !pMD->RequiresStableEntryPoint() && !pMD->HasUnmanagedCallersOnlyAttribute())
+    {
+        pResult->addr = (void*)pMD->GetTemporaryEntryPoint();
+    }
+
+    EE_TO_JIT_TRANSITION();
+#endif // !FEATURE_PORTABLE_ENTRYPOINTS
+}
+
 PatchpointInfo* CInterpreterJitInfo::getOSRInfo(unsigned* ilOffset)
 {
     LIMITED_METHOD_CONTRACT;

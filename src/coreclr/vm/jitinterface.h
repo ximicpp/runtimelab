@@ -1044,6 +1044,8 @@ public:
 
     void reportMetadata(const char* key, const void* value, size_t length) CORINFO_OVERRIDE_FINAL;
 
+    void getFunctionFixedEntryPoint(CORINFO_METHOD_HANDLE ftn, bool isUnsafeFunctionPointer, CORINFO_CONST_LOOKUP* pResult) CORINFO_OVERRIDE_FINAL;
+
     CORINFO_VIRTUAL PatchpointInfo* getOSRInfo(unsigned* ilOffset) CORINFO_OVERRIDE_FINAL;
 
     CORINFO_VIRTUAL bool convertPInvokeCalliToCall(CORINFO_RESOLVED_TOKEN* pResolvedToken, bool fMustConvert) CORINFO_OVERRIDE_FINAL;
