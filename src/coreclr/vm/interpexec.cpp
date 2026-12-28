@@ -2019,12 +2019,14 @@ static void InitializeOpcodeSlots();
 #endif // USE_HANDLER_FUNCTIONS
 
 static bool s_rememberTargets;
+static bool s_guessTargets;
 
 void InterpInitialize()
 {
     WRAPPER_NO_CONTRACT;
 
     s_rememberTargets = CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpRememberTargets) != 0;
+    s_guessTargets = s_rememberTargets && (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_InterpGuessTargets) != 0);
 
 #if USE_HANDLER_FUNCTIONS
     InitializeOpcodeSlots();
@@ -2077,6 +2079,129 @@ static bool CanRememberTarget(LoaderAllocator* pLoaderAllocator, InterpMethod* p
     WRAPPER_NO_CONTRACT;
 
     return s_rememberTargets && (!pLoaderAllocator->IsCollectible() || (pLoaderAllocator == pCaller->methodHnd->GetLoaderAllocator()));
+}
+
+// The call site has another target than the first one
+static FORCEINLINE void DontGuess(size_t* pGuessILOffset)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    if (VolatileLoadWithoutBarrier(pGuessILOffset) != INTERP_NO_GUESS)
+    {
+        VolatileStoreWithoutBarrier(pGuessILOffset, INTERP_NO_GUESS);
+    }
+}
+
+// The first call of a call site stores its target. pTarget is NULL if it can't be remembered, see CanRememberTarget.
+static void SetFirstTarget(void** ppFirstTarget, void* pTarget, size_t* pGuessILOffset)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    void* pFirstTarget = (pTarget != NULL) ? InterlockedCompareExchangeT(ppFirstTarget, pTarget, (void*)NULL) : NULL;
+    if ((pTarget == NULL) || ((pFirstTarget != NULL) && (pFirstTarget != pTarget)))
+    {
+        DontGuess(pGuessILOffset);
+    }
+}
+
+// The first version of a method, or NULL if there is none or its calls tell nothing about the IL that the optimizer compiles
+InterpByteCodeStart* InterpGetCodeForGuesses(MethodDesc* pMD)
+{
+    STANDARD_VM_CONTRACT;
+
+    if (!s_guessTargets)
+    {
+        return NULL;
+    }
+#ifdef FEATURE_CODE_VERSIONING
+    if (pMD->GetCodeVersionManager()->HasNonDefaultILVersions())
+    {
+        return NULL;
+    }
+#endif // FEATURE_CODE_VERSIONING
+#ifdef FEATURE_METADATA_UPDATER
+    if (pMD->InEnCEnabledModule())
+    {
+        return NULL;
+    }
+#endif // FEATURE_METADATA_UPDATER
+
+    InterpByteCodeStart* pCode = pMD->GetInterpreterCode();
+    if ((pCode != NULL) && pCode->Method->isOptimized)
+    {
+        pCode = pCode->Method->pReplacedCode;
+    }
+    return pCode;
+}
+
+// Finds the calls in the first version of a method that have had only one target. pTargets gets the type of the object for a
+// virtual call and the method for a delegate call. Returns their number. Without pSchema it is the largest possible number.
+uint32_t InterpGetGuesses(InterpByteCodeStart* pCode, ICorJitInfo::PgoInstrumentationSchema* pSchema, void** pTargets, uint32_t maxCount)
+{
+    CONTRACTL
+    {
+        NOTHROW;
+        GC_NOTRIGGER;
+        MODE_ANY;
+    }
+    CONTRACTL_END;
+
+    uint32_t count = 0;
+    const int32_t* ip = pCode->GetByteCodes();
+    const int32_t* end = ip + pCode->Method->codeSize;
+    while (ip < end)
+    {
+        InterpOpcode opcode = InterpGetOpcode(*ip);
+        if (opcode == INTOP_BREAKPOINT)
+        {
+            break; // The length of the original instruction isn't known here
+        }
+
+        void** pDataItems = pCode->Method->pDataItems;
+        void* target = NULL;
+        size_t ilOffset = INTERP_NO_GUESS;
+        if (opcode == INTOP_CALLVIRT)
+        {
+            const InterpVirtualCallSite* pSite = (const InterpVirtualCallSite*)&pDataItems[ip[4]];
+            target = VolatileLoadWithoutBarrier(&pSite->firstType);
+            ilOffset = VolatileLoadWithoutBarrier(&pSite->guessILOffset);
+        }
+        else if ((opcode == INTOP_CALLI) && ((ip[5] & (int32_t)CalliFlags::Virtual) != 0))
+        {
+            const InterpVirtualCalliSite* pSite = (const InterpVirtualCalliSite*)&pDataItems[ip[4]];
+            target = VolatileLoadWithoutBarrier(&pSite->firstType);
+            ilOffset = VolatileLoadWithoutBarrier(&pSite->guessILOffset);
+        }
+        else if (opcode == INTOP_CALLDELEGATE)
+        {
+            const InterpDelegateCallSite* pSite = (const InterpDelegateCallSite*)&pDataItems[ip[3]];
+            size_t entryPoint = VolatileLoadWithoutBarrier(&pSite->firstEntryPoint);
+            ilOffset = VolatileLoadWithoutBarrier(&pSite->guessILOffset);
+            if ((pSchema != NULL) && (ilOffset != INTERP_NO_GUESS) && (entryPoint != 0) && (entryPoint != INTERP_UNKNOWN_ENTRY_POINT))
+            {
+                // The optimizer can't inline IL stubs, and it passes the target object of the delegate as `this`
+                MethodDesc* pMD = NonVirtualEntry2MethodDesc((PCODE)entryPoint);
+                target = ((pMD != NULL) && !pMD->IsDynamicMethod() && !pMD->IsStatic()) ? pMD : NULL;
+            }
+        }
+
+        if (pSchema == NULL)
+        {
+            count += (ilOffset != INTERP_NO_GUESS) ? 1 : 0;
+        }
+        else if ((ilOffset != INTERP_NO_GUESS) && (target != NULL) && (count < maxCount))
+        {
+            pSchema[count].Offset = count * sizeof(void*);
+            pSchema[count].InstrumentationKind = (opcode == INTOP_CALLDELEGATE) ? ICorJitInfo::PgoInstrumentationKind::GetLikelyMethod : ICorJitInfo::PgoInstrumentationKind::GetLikelyClass;
+            pSchema[count].ILOffset = (int32_t)ilOffset;
+            pSchema[count].Count = 1;
+            pSchema[count].Other = (1 << 8) | 100; // One target, in 100 % of the calls
+            pTargets[count] = target;
+            count++;
+        }
+        ip += (opcode == INTOP_SWITCH) ? 3 + ip[2] : s_instructionLengths[opcode];
+    }
+    return count;
 }
 
 // Lets a call site remember the bytecode of its target, unless there is none yet, or the call has to ask the MethodDesc each time
@@ -3634,6 +3759,10 @@ SWITCH_OPCODE:
                         size_t dispatchToken = VolatileLoadWithoutBarrier(&pSite->dispatchToken);
                         if (LIKELY(dispatchToken != 0))
                         {
+                            if (!isFirstType)
+                            {
+                                DontGuess(&pSite->guessILOffset);
+                            }
                             size_t dispatchTokenHash = VolatileLoadWithoutBarrier(&pSite->dispatchTokenHash);
                             InterpDispatchCacheEntry* pCacheEntry = g_InterpDispatchCache.Find(dispatchToken, pObjMT, (uint16_t)dispatchTokenHash);
                             if (LIKELY(pCacheEntry != NULL && pCacheEntry->unboxedThis == UnboxedThis::No))
@@ -3672,12 +3801,10 @@ INTOP_LABEL(CALLVIRT_OR_TAIL)
                     if (dispatchToken == 0)
                     {
                         dispatchToken = CreateDispatchTokenForMethod(pMD);
-                        VolatileStoreWithoutBarrier(&pSite->dispatchToken, dispatchToken);
                         // This is the first call
-                        if (CanRememberTarget(pObjMT->GetLoaderAllocator(), pMethod))
-                        {
-                            InterlockedCompareExchangeT(&pSite->firstType, pObjMT, (MethodTable*)NULL);
-                        }
+                        bool canRemember = CanRememberTarget(pObjMT->GetLoaderAllocator(), pMethod);
+                        SetFirstTarget((void**)&pSite->firstType, canRemember ? pObjMT : NULL, &pSite->guessILOffset);
+                        VolatileStore(&pSite->dispatchToken, dispatchToken);
                     }
                     size_t dispatchTokenHash = VolatileLoadWithoutBarrier(&pSite->dispatchTokenHash);
                     if (dispatchTokenHash == 0)
@@ -3741,6 +3868,17 @@ INTOP_LABEL(CALLI_OR_TAIL)
 
                     PCODE calliFunctionPointer = LOCAL_VAR(calliFunctionPointerVar, PCODE);
                     _ASSERTE(calliFunctionPointer);
+
+                    if (flags & (int32_t)CalliFlags::Virtual)
+                    {
+                        MethodTable* pObjMT = (*(Object**)callArgsAddress)->GetMethodTable();
+                        InterpVirtualCalliSite* pSite = (InterpVirtualCalliSite*)&pMethod->pDataItems[calliCookie];
+                        if (VolatileLoadWithoutBarrier(&pSite->firstType) != pObjMT)
+                        {
+                            bool canRemember = CanRememberTarget(pObjMT->GetLoaderAllocator(), pMethod);
+                            SetFirstTarget((void**)&pSite->firstType, canRemember ? pObjMT : NULL, &pSite->guessILOffset);
+                        }
+                    }
 
                     if (flags & (int32_t)CalliFlags::PInvoke)
                     {
@@ -3880,6 +4018,10 @@ INTOP_LABEL(CALLI_OR_TAIL)
                                 LOCAL_VAR(callArgsOffset, DelegateObject*) = pDelegate;
                             }
                         }
+                        else
+                        {
+                            DontGuess(&pSite->guessILOffset);
+                        }
                         DelegateEEClass* pClass = (DelegateEEClass*)pDelegate->GetMethodTable()->GetClass();
                         InterpDispatchCacheEntry* pCacheEntry = FindEntryPointInCache(targetAddress);
                         if (LIKELY(pCacheEntry != NULL && pCacheEntry->pTargetMD != NULL && pClass->m_pStaticCallStub != targetAddress && pClass->m_pInstRetBuffCallStub != targetAddress))
@@ -3919,6 +4061,9 @@ INTOP_LABEL(CALLDELEGATE_OR_TAIL)
                     const bool isShuffleThunk = (pDelClass->m_pInstRetBuffCallStub == targetAddress) || (pDelClass->m_pStaticCallStub == targetAddress);
                     if (isShuffleThunk)
                     {
+                        // The optimizer can only guess a method that gets the target object of the delegate
+                        DontGuess(&((InterpDelegateCallSite*)&pMethod->pDataItems[methodSlot])->guessILOffset);
+
                         // This implies that we're using a delegate shuffle thunk to strip off the first parameter to the method
                         // and call the actual underlying method. We allow for tail-calls to work and for greater efficiency in the
                         // interpreter by skipping the shuffle thunk and calling the actual target method directly.
@@ -3989,8 +4134,9 @@ INTOP_LABEL(CALLDELEGATE_OR_TAIL)
                         InterpDelegateCallSite* pSite = (InterpDelegateCallSite*)&pMethod->pDataItems[methodSlot];
                         if (!isShuffleThunk && (VolatileLoadWithoutBarrier(&pSite->firstEntryPoint) == 0))
                         {
-                            bool canRemember = CanRememberTarget(targetMethod->GetLoaderAllocator(), pMethod);
-                            InterlockedCompareExchangeT(&pSite->firstEntryPoint, canRemember ? (size_t)targetAddress : INTERP_UNKNOWN_ENTRY_POINT, (size_t)0);
+                            // A DynamicMethod is freed on its own, and its entry point can't be used afterwards
+                            bool canRemember = !targetMethod->IsLCGMethod() && CanRememberTarget(targetMethod->GetLoaderAllocator(), pMethod);
+                            SetFirstTarget((void**)&pSite->firstEntryPoint, (void*)(canRemember ? targetAddress : INTERP_UNKNOWN_ENTRY_POINT), &pSite->guessILOffset);
                         }
                         INTOP_GOTO(CALL_OR_TAILCALL_INTERP_METHOD);
                     }

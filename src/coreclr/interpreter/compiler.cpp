@@ -3630,25 +3630,16 @@ int32_t InterpCompiler::GetCallTargetDataItemIndex(CORINFO_METHOD_HANDLE mHandle
     return m_genericLookupToDataItemIndex.GetDataItemIndex(target);
 }
 
-// See InterpVirtualCallSite
-int32_t InterpCompiler::GetNewVirtualCallSiteDataItemIndex()
+// Data items for one of the call sites in interpmethod.h. The runtime fills in the ones between the first and guessILOffset.
+int32_t InterpCompiler::GetNewCallSiteDataItemIndex(void* first, size_t size, bool isTailCall)
 {
-    int32_t index = GetNewDataItemIndex(nullptr);
-    for (size_t i = 1; i < sizeof(InterpVirtualCallSite) / sizeof(void*); i++)
+    int32_t index = GetNewDataItemIndex(first);
+    for (size_t i = 2; i < size / sizeof(void*); i++)
     {
         GetNewDataItemIndex(nullptr);
     }
-    return index;
-}
-
-// See InterpDelegateCallSite
-int32_t InterpCompiler::GetNewDelegateCallSiteDataItemIndex(CORINFO_METHOD_HANDLE mHandle)
-{
-    int32_t index = GetNewDataItemIndex(mHandle);
-    for (size_t i = 1; i < sizeof(InterpDelegateCallSite) / sizeof(void*); i++)
-    {
-        GetNewDataItemIndex(nullptr);
-    }
+    const bool canGuess = m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0) && !isTailCall;
+    GetNewDataItemIndex((void*)(canGuess ? (size_t)m_currentILOffset : INTERP_NO_GUESS));
     return index;
 }
 
@@ -4782,7 +4773,7 @@ bool InterpCompiler::DisallowTailCall(CORINFO_SIG_INFO* callerSig, CORINFO_SIG_I
     return false;
 }
 
-void InterpCompiler::EmitCalli(bool isTailCall, void* calliCookie, int callIFunctionPointerVar, CORINFO_SIG_INFO* callSiteSig)
+void InterpCompiler::EmitCalli(bool isTailCall, void* calliCookie, int callIFunctionPointerVar, CORINFO_SIG_INFO* callSiteSig, bool isVirtual)
 {
     AddIns(isTailCall ? INTOP_CALLI_TAIL : INTOP_CALLI);
     m_pLastNewIns->data[0] = GetDataItemIndex(calliCookie);
@@ -4802,6 +4793,11 @@ void InterpCompiler::EmitCalli(bool isTailCall, void* calliCookie, int callIFunc
     }
     m_pLastNewIns->data[1] = (suppressGCTransition ? (int32_t)CalliFlags::SuppressGCTransition : 0) |
                              (isPInvoke ? (int32_t)CalliFlags::PInvoke : 0);
+    if (isVirtual && m_corJitFlags.IsSet(CORJIT_FLAGS::CORJIT_FLAG_TIER0) && !isTailCall)
+    {
+        m_pLastNewIns->data[0] = GetNewCallSiteDataItemIndex(calliCookie, sizeof(InterpVirtualCalliSite), isTailCall);
+        m_pLastNewIns->data[1] |= (int32_t)CalliFlags::Virtual;
+    }
     m_pLastNewIns->SetSVars2(CALL_ARGS_SVAR, callIFunctionPointerVar);
 }
 
@@ -5939,7 +5935,7 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
                 }
                 else if (isDelegateInvoke)
                 {
-                    m_pLastNewIns->data[0] = GetNewDelegateCallSiteDataItemIndex(callInfo.hMethod);
+                    m_pLastNewIns->data[0] = GetNewCallSiteDataItemIndex(callInfo.hMethod, sizeof(InterpDelegateCallSite), tailcall);
                 }
                 else
                 {
@@ -6008,7 +6004,7 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
             // Traditional virtual call. In theory we could optimize this to using the vtable
             AddIns(tailcall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT);
             m_pLastNewIns->data[0] = GetDataItemIndex(callInfo.hMethod);
-            m_pLastNewIns->data[1] = GetNewVirtualCallSiteDataItemIndex();
+            m_pLastNewIns->data[1] = GetNewCallSiteDataItemIndex(nullptr, sizeof(InterpVirtualCallSite), tailcall);
             break;
         }
         case CORINFO_VIRTUALCALL_LDVIRTFTN:
@@ -6039,13 +6035,13 @@ void InterpCompiler::EmitCall(CORINFO_RESOLVED_TOKEN* pConstrainedToken, bool re
                 calliCookie = m_compHnd->GetCookieForInterpreterCalliSig(&callInfo.sig);
 #endif
 
-                EmitCalli(tailcall, calliCookie, synthesizedLdvirtftnPtrVar, &callInfo.sig);
+                EmitCalli(tailcall, calliCookie, synthesizedLdvirtftnPtrVar, &callInfo.sig, /* isVirtual */ true);
             }
             else
             {
                 AddIns(tailcall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT);
                 m_pLastNewIns->data[0] = GetDataItemIndex(callInfo.hMethod);
-                m_pLastNewIns->data[1] = GetNewVirtualCallSiteDataItemIndex();
+                m_pLastNewIns->data[1] = GetNewCallSiteDataItemIndex(nullptr, sizeof(InterpVirtualCallSite), tailcall);
             }
             break;
 

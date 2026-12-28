@@ -50,7 +50,8 @@ executable.
 | `DOTNET_InterpTieringThreshold` | 1000 (`3E8`) | How hot a method has to be. A call counts 32, a loop iteration counts 1. |
 | `DOTNET_InterpTieringExcludeAssemblies` | none | Simple names of assemblies, separated by semicolons or white space. Case does not matter. Their methods are not optimized. |
 | `DOTNET_InterpOSR` | 1 | 0: a loop that already runs keeps its bytecode, see [On-stack replacement](#on-stack-replacement). |
-| `DOTNET_InterpRememberTargets` | 1 | 0: calls look up the bytecode of their target each time, see [Call sites](#call-sites). |
+| `DOTNET_InterpGuessTargets` | 1 | 0: the optimizer does not inline the targets of virtual calls and delegate calls that tier 0 has seen, see [Guessed targets](#guessed-targets). |
+| `DOTNET_InterpRememberTargets` | 1 | 0: calls look up the bytecode of their target each time, see [Call sites](#call-sites). Also turns `DOTNET_InterpGuessTargets` off. |
 | `DOTNET_InterpLookahead` | 0 | 0: off. Otherwise the maximum number of background threads that compile methods before their first call, see [Lookahead](#lookahead). It does not depend on the other settings. |
 | `DOTNET_InterpLookaheadMaxCost` | 24 (`18`) | How unlikely the call of such a method may be, at most 30 (`1E`). |
 | `DOTNET_InterpLookaheadLog` | 0 | 1: print the number of methods that lookahead has compiled to stderr at exit. |
@@ -282,6 +283,22 @@ until it has about 500, because the call is the largest part of their cost. The 
 often stays with the process, and a few methods needed five times as much as all others. The limit did not make a simulated
 application slower. A very large method with hundreds of small calls can take two to three times as long as without it. That is
 still only a quarter of the time with the interpreter's compiler.
+
+### Guessed targets
+
+Most virtual calls and delegate calls have the same target each time. The optimizer inlines this target behind a check of the
+object's type or the delegate's method. If the check fails, the ordinary call follows. This is the guarded devirtualization of the
+JIT, with different data. Tier 0 does not collect class profiles, because its calls already remember their first target
+([Call sites](#call-sites)). They only have to note when there was another one: `guessILOffset` in the data of the call contains the
+IL offset of the call until then, and `INTERP_NO_GUESS` afterwards. A call with the first target does not write anything.
+
+`InterpGetGuesses` reads the bytecode of tier 0 and collects these offsets with their targets.
+`CInterpreterJitInfo::getPgoInstrumentationResults` passes them to the optimizer in the form of a class or method profile. So this
+also works in builds without `FEATURE_PGO`, such as those for iOS. The optimizer only uses a guess if it can inline the target. A
+check and a call that is not inlined are not faster than a call that remembers its target.
+
+There are no guesses for tail calls, for methods that the optimizer compiles without a run in tier 0, and for all methods once a
+profiler has replaced the IL of one.
 
 ### Frame
 
@@ -725,6 +742,6 @@ This was tested on macOS arm64 with `FEATURE_DYNAMIC_CODE_COMPILED=0`, which is 
 
 These apply to the prototype. [What is missing](#what-is-missing) lists what a build with one compiler needs in addition.
 
-- **Profile data.** Tier 0 could collect block counts and class profiles for the optimizer.
+- **Profile data.** Tier 0 could collect block counts for the optimizer. Of the targets of a call, it only knows the first one.
 - **32-bit targets.** The code generator assumes that a pointer fills a slot.
 - **Variable locations** for debuggers.

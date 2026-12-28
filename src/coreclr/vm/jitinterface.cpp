@@ -11495,6 +11495,84 @@ uint32_t CInterpreterJitInfo::GetCompiledAttrib(CORINFO_METHOD_HANDLE ftn)
     return result;
 }
 
+CInterpreterJitInfo::~CInterpreterJitInfo()
+{
+    LIMITED_METHOD_CONTRACT;
+
+    while (m_pGuesses != NULL)
+    {
+        Guesses* pNext = m_pGuesses->m_pNext;
+        delete m_pGuesses;
+        m_pGuesses = pNext;
+    }
+}
+
+// The optimizer gets the targets that the first version of a method has seen, see InterpGetGuesses
+HRESULT CInterpreterJitInfo::getPgoInstrumentationResults(
+            CORINFO_METHOD_HANDLE      ftnHnd,
+            PgoInstrumentationSchema** pSchema,
+            uint32_t*                  pCountSchemaItems,
+            uint8_t**                  pInstrumentationData,
+            PgoSource*                 pPgoSource,
+            bool*                      pDynamicPgo)
+{
+    STANDARD_VM_CONTRACT;
+
+    HRESULT hr = E_NOTIMPL;
+    *pSchema = NULL;
+    *pCountSchemaItems = 0;
+    *pInstrumentationData = NULL;
+    *pPgoSource = PgoSource::Unknown;
+    *pDynamicPgo = false;
+
+    JIT_TO_EE_TRANSITION();
+
+    // The optimizer must get the same answer each time that it asks for a method
+    MethodDesc* pMD = GetMethod(ftnHnd);
+    Guesses* pGuesses = m_pGuesses;
+    while ((pGuesses != NULL) && (pGuesses->m_pMD != pMD))
+    {
+        pGuesses = pGuesses->m_pNext;
+    }
+
+    if (pGuesses == NULL)
+    {
+        NewHolder<Guesses> newGuesses(new Guesses());
+        InterpByteCodeStart* pCode = InterpGetCodeForGuesses(pMD);
+        uint32_t maxCount = (pCode != NULL) ? InterpGetGuesses(pCode, NULL, NULL, 0) : 0;
+        if (maxCount != 0)
+        {
+            newGuesses->m_schema = new PgoInstrumentationSchema[maxCount];
+            newGuesses->m_targets = new void*[maxCount];
+            newGuesses->m_count = InterpGetGuesses(pCode, newGuesses->m_schema, newGuesses->m_targets, maxCount);
+        }
+        newGuesses->m_pMD = pMD;
+        newGuesses->m_pNext = m_pGuesses;
+        pGuesses = m_pGuesses = newGuesses.Detach();
+    }
+
+    if (pGuesses->m_count != 0)
+    {
+        *pSchema = pGuesses->m_schema;
+        *pCountSchemaItems = pGuesses->m_count;
+        *pInstrumentationData = (uint8_t*)(void**)pGuesses->m_targets;
+        // Dynamic would mean that there are block counts too, and that a call without a guess never ran
+        *pPgoSource = PgoSource::Static;
+        hr = S_OK;
+    }
+
+    EE_TO_JIT_TRANSITION();
+
+#ifdef FEATURE_PGO
+    if (hr != S_OK)
+    {
+        hr = CEECodeGenInfo::getPgoInstrumentationResults(ftnHnd, pSchema, pCountSchemaItems, pInstrumentationData, pPgoSource, pDynamicPgo);
+    }
+#endif // FEATURE_PGO
+
+    return hr;
+}
+
 // Without code versioning, as on iOS, a method has another entry point before its first call than after it. The delegates of an
 // interpreted method should have the same one, because call sites compare it (see InterpDelegateCallSite). Bytecode always uses
 // the first one, which stays valid.
@@ -13837,6 +13915,11 @@ PCODE UnsafeJitFunction(PrepareCodeConfig* config,
         if (isForInterpreterTier0)
         {
             interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_TIER0);
+        }
+        else if (isForInterpreterTier1)
+        {
+            // Without FEATURE_PGO too: CInterpreterJitInfo::getPgoInstrumentationResults doesn't need it
+            interpreterJitInfo.getJitFlagsInternal()->Set(CORJIT_FLAGS::CORJIT_FLAG_PGO_OPT);
         }
         const char* ineligibleReason = NULL;
         // The stub of a multicast delegate has a loop, and stubs are compiled only once

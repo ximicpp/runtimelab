@@ -170,6 +170,15 @@ int32_t InterpCodeGen::NewDataItems(void* first, size_t size)
     return index;
 }
 
+// An InterpVirtualCallSite or InterpDelegateCallSite
+int32_t InterpCodeGen::NewCallSite(void* first, size_t size)
+{
+    int32_t index = NewDataItems(first, size);
+    // Only the first version of a method finds out what the optimizer can guess
+    m_dataItems.back() = (void*)INTERP_NO_GUESS;
+    return index;
+}
+
 // The InterpCallTarget of a method
 int32_t InterpCodeGen::CallTarget(CORINFO_METHOD_HANDLE method)
 {
@@ -2966,12 +2975,12 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
     else if (call->IsDelegateInvoke())
     {
         Emit(isTailCall ? INTOP_CALLDELEGATE_TAIL : INTOP_CALLDELEGATE, dst, m_callArgs,
-             NewDataItems(method, sizeof(InterpDelegateCallSite)), sizeBeforeAlignment);
+             NewCallSite(method, sizeof(InterpDelegateCallSite)), sizeBeforeAlignment);
     }
     else if (call->IsVirtualVtable())
     {
         int32_t methodItem = DataItem(method);
-        int32_t site       = NewDataItems(nullptr, sizeof(InterpVirtualCallSite));
+        int32_t site       = NewCallSite(nullptr, sizeof(InterpVirtualCallSite));
         Emit(isTailCall ? INTOP_CALLVIRT_TAIL : INTOP_CALLVIRT, dst, m_callArgs, methodItem, site);
     }
     else if (call->IsVirtual())

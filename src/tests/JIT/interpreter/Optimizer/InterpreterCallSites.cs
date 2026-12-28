@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -354,6 +355,171 @@ public class InterpreterCallSites
             thread.Join();
         }
         Assert.Equal(0, failures);
+    }
+
+    private interface ICheck
+    {
+        int Check(int x);
+    }
+
+    private interface ICheck<T>
+    {
+        int Check(T value, int x);
+    }
+
+    private class Checker : ICheck, ICheck<string>
+    {
+        public int Calls;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public virtual int CheckVirtual(int x) => x < 0 ? throw new ArgumentException() : x + 1;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Check(int x) => x < 0 ? throw new ArgumentException() : x + 1;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Check(string value, int x) => x < 0 ? throw new ArgumentException(value) : x + value.Length;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int CheckDelegate(int x)
+        {
+            Calls++;
+            return x < 0 ? throw new ArgumentException() : x + 1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int CheckNewDelegate(int x) => x < 0 ? throw new ArgumentException() : x + 3;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int CheckStatic(int x) => x < 0 ? throw new ArgumentException() : x + 1;
+    }
+
+    private sealed class OtherChecker : Checker, ICheck, ICheck<string>
+    {
+        public override int CheckVirtual(int x) => x < 0 ? throw new InvalidOperationException() : x + 2;
+        int ICheck.Check(int x) => x < 0 ? throw new InvalidOperationException() : x + 2;
+        int ICheck<string>.Check(string value, int x) => x < 0 ? throw new InvalidOperationException() : x + 2;
+        public int CheckOther(int x) => x < 0 ? throw new InvalidOperationException() : x + 2;
+    }
+
+    private struct StructChecker : ICheck
+    {
+        private int _calls;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Check(int x)
+        {
+            _calls++;
+            return x < 0 ? throw new ArgumentException() : x + _calls;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallStatic(int x) => Checker.CheckStatic(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallVirtual(Checker checker, int x) => checker.CheckVirtual(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallVirtualOnTwoTypes(Checker checker, int x) => checker.CheckVirtual(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallInterfaceMethod(ICheck checker, int x) => checker.Check(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallOnStruct(ICheck checker, int x) => checker.Check(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallInSharedCode<T>(ICheck<T> checker, T value, int x) => checker.Check(value, x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallDelegateTarget(Func<int, int> function, int x) => function(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallNewDelegate(Func<int, int> function, int x) => function(x);
+
+    // The first delegate is created before the first call of the method, and some later ones by optimized code
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Func<int, int> CreateDelegate(Checker checker) => checker.CheckNewDelegate;
+
+    // Whether the method that throws is in the stack trace. An inlined one isn't.
+    private static bool IsInTrace<T>(Func<int> call, string name) where T : Exception
+    {
+        try
+        {
+            call();
+        }
+        catch (T e)
+        {
+            // Exception.StackTrace leaves out all methods with AggressiveInlining
+            return Array.Exists(new StackTrace(e).GetFrames(), frame => frame.GetMethod().Name == name);
+        }
+        throw new Exception("No exception");
+    }
+
+    // The optimizer inlines the only target that a call has seen behind a check. All other targets still have to be right.
+    [Fact]
+    public static void GuessedTargets()
+    {
+        Checker checker = new Checker(), other = new OtherChecker();
+        ICheck boxed = new StructChecker();
+        Func<int, int> function = checker.CheckDelegate, otherFunction = ((OtherChecker)other).CheckOther, isStatic = Checker.CheckStatic;
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(i + 1, CallStatic(i));
+            Assert.Equal(i + 1, CallVirtual(checker, i));
+            Assert.Equal(i + 1 + i % 2, CallVirtualOnTwoTypes(i % 2 == 0 ? checker : other, i));
+            Assert.Equal(i + 1, CallInterfaceMethod(checker, i));
+            Assert.Equal(i + i + 1, CallOnStruct(boxed, i));
+            Assert.Equal(i + 3, CallInSharedCode(checker, "abc", i));
+            Assert.Equal(i + 1, CallDelegateTarget(function, i));
+            Assert.Equal(i + 1, checker.Calls);
+            Assert.Equal(i + 3, CallNewDelegate(CreateDelegate(checker), i));
+        }
+
+        // What the first version has seen depends on the settings, so the checks only work with those of the project.
+        bool canGuess = Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") == "2" &&
+            Environment.GetEnvironmentVariable("DOTNET_InterpTieringThreshold") == "80" &&
+            Environment.GetEnvironmentVariable("DOTNET_InterpGuessTargets") != "0" &&
+            Environment.GetEnvironmentVariable("DOTNET_InterpRememberTargets") != "0";
+        // If the optimizer inlines the known method, it has to inline the guessed ones too
+        if (canGuess && !IsInTrace<ArgumentException>(() => CallStatic(-1), nameof(Checker.CheckStatic)))
+        {
+            Assert.False(IsInTrace<ArgumentException>(() => CallVirtual(checker, -1), nameof(Checker.CheckVirtual)));
+            Assert.True(IsInTrace<ArgumentException>(() => CallVirtualOnTwoTypes(checker, -1), nameof(Checker.CheckVirtual)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallInterfaceMethod(checker, -1), nameof(Checker.Check)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallOnStruct(boxed, -1), nameof(Checker.Check)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallInSharedCode(checker, "abc", -1), nameof(Checker.Check)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallDelegateTarget(function, -1), nameof(Checker.CheckDelegate)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallNewDelegate(CreateDelegate(checker), -1), nameof(Checker.CheckNewDelegate)));
+        }
+
+        ICheck otherBox = new StructChecker();
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(i + 2, CallVirtual(other, i));
+            Assert.Equal(i + 1, CallVirtual(checker, i));
+            Assert.Equal(i + 2, CallInterfaceMethod(other, i));
+            Assert.Equal(i + 1, CallInterfaceMethod(checker, i));
+            Assert.Equal(i + i + 1, CallOnStruct(otherBox, i));
+            Assert.Equal(i + 1, CallOnStruct(checker, i));
+            Assert.Equal(i + 2, CallInSharedCode(other, "abc", i));
+            Assert.Equal(i + 3, CallInSharedCode(checker, "abc", i));
+            Assert.Equal(i + 2, CallDelegateTarget(otherFunction, i));
+            Assert.Equal(i + 1, CallDelegateTarget(isStatic, i));
+            // The same method on another object
+            Assert.Equal(i + 1, CallDelegateTarget(other.CheckDelegate, i));
+            Assert.Equal(i + 1, other.Calls);
+            Assert.Equal(i + 3, CallNewDelegate(CreateDelegate(other), i));
+        }
+        Assert.True(IsInTrace<InvalidOperationException>(() => CallVirtual(other, -1), nameof(Checker.CheckVirtual)));
+        Assert.Throws<InvalidOperationException>(() => CallInterfaceMethod(other, -1));
+        Assert.Throws<InvalidOperationException>(() => CallInSharedCode(other, "abc", -1));
+        Assert.Throws<InvalidOperationException>(() => CallDelegateTarget(otherFunction, -1));
+        Assert.Throws<NullReferenceException>(() => CallVirtual(null, 1));
+        Assert.Throws<NullReferenceException>(() => CallInterfaceMethod(null, 1));
+        Assert.Throws<NullReferenceException>(() => CallInSharedCode(null, "abc", 1));
+        Assert.Throws<NullReferenceException>(() => CallDelegateTarget(null, 1));
     }
 
     // A remembered call must notice the end of the stack too

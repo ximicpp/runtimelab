@@ -216,6 +216,7 @@ class InterpCodeGen
     int32_t DataItem(void* value);
     int32_t NewDataItem(void* value);
     int32_t NewDataItems(void* first, size_t size);
+    int32_t NewCallSite(void* first, size_t size);
     int32_t CallTarget(CORINFO_METHOD_HANDLE method);
     int32_t HelperData(const CORINFO_CONST_LOOKUP& lookup);
 

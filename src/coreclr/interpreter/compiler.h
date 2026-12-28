@@ -785,8 +785,7 @@ private:
     void* GetAddrOfDataItemAtIndex(int32_t index);
     int32_t GetMethodDataItemIndex(CORINFO_METHOD_HANDLE mHandle);
     int32_t GetCallTargetDataItemIndex(CORINFO_METHOD_HANDLE mHandle);
-    int32_t GetNewVirtualCallSiteDataItemIndex();
-    int32_t GetNewDelegateCallSiteDataItemIndex(CORINFO_METHOD_HANDLE mHandle);
+    int32_t GetNewCallSiteDataItemIndex(void* first, size_t size, bool isTailCall);
     int32_t GetDataForHelperFtn(CorInfoHelpFunc ftn);
 
     void CreateSynchronizedRetValVar();
@@ -1065,7 +1064,7 @@ private:
     void    WrapTopOfStackInAwait();
     void    EmitRet(CORINFO_METHOD_INFO* methodInfo);
     void    EmitSuspend(CorInfoType callRetType, ContinuationContextHandling continuationContextHandling, bool isValueTaskAdaptedToTask);
-    void    EmitCalli(bool isTailCall, void* calliCookie, int callIFunctionPointerVar, CORINFO_SIG_INFO* callSiteSig);
+    void    EmitCalli(bool isTailCall, void* calliCookie, int callIFunctionPointerVar, CORINFO_SIG_INFO* callSiteSig, bool isVirtual = false);
     bool    EmitNamedIntrinsicCall(NamedIntrinsic ni, bool nonVirtualCall, CORINFO_CLASS_HANDLE clsHnd, CORINFO_METHOD_HANDLE method, CORINFO_SIG_INFO sig);
     void    EmitLdind(InterpType type, CORINFO_CLASS_HANDLE clsHnd, int32_t offset);
     void    EmitStind(InterpType type, CORINFO_CLASS_HANDLE clsHnd, int32_t offset, bool reverseSVarOrder);

@@ -166,6 +166,7 @@ struct InterpVirtualCallSite // INTOP_CALLVIRT, INTOP_CALLVIRT_TAIL
     // The type of the object in the first call. It stays NULL if the type could be unloaded before the caller.
     COMPILER_SHARED_TYPE(CORINFO_CLASS_HANDLE, DPTR(MethodTable), firstType);
     InterpByteCodeStart* pCode;
+    size_t guessILOffset;
 };
 
 struct InterpDelegateCallSite // INTOP_CALLDELEGATE, INTOP_CALLDELEGATE_TAIL
@@ -175,8 +176,20 @@ struct InterpDelegateCallSite // INTOP_CALLDELEGATE, INTOP_CALLDELEGATE_TAIL
     // the caller. NULL if there was no such delegate yet.
     size_t firstEntryPoint;
     InterpByteCodeStart* pCode;
+    size_t guessILOffset;
 };
 #define INTERP_UNKNOWN_ENTRY_POINT ((size_t)1)
+
+struct InterpVirtualCalliSite // INTOP_CALLI with CalliFlags::Virtual, for example a call of IEnumerable<T>.GetEnumerator in shared code
+{
+    void* cookie;
+    COMPILER_SHARED_TYPE(CORINFO_CLASS_HANDLE, DPTR(MethodTable), firstType);
+    size_t guessILOffset;
+};
+
+// guessILOffset is the IL offset of the call in the first version of a method, as long as all calls have had the first target.
+// The optimizer inlines such a target behind a check, see InterpGetGuesses. Otherwise it is INTERP_NO_GUESS.
+#define INTERP_NO_GUESS SIZE_MAX
 
 struct InterpIntervalMapEntry
 {
