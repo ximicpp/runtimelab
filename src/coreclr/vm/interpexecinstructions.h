@@ -27,33 +27,36 @@ static FORCEINLINE bool IsNullAddress(char* address)
 template <typename TSecond>
 static FORCEINLINE void CopyStruct(void* destination, const void* source)
 {
-    int64_t first = *(const int64_t*)source;
-    TSecond second = *(const TSecond*)((const int64_t*)source + 1);
-    *(int64_t*)destination = first;
-    *(TSecond*)((int64_t*)destination + 1) = second;
+    int64_t first = MEMORY(const int64_t, source);
+    TSecond second = MEMORY(const TSecond, (const int64_t*)source + 1);
+    MEMORY(int64_t, destination) = first;
+    MEMORY(TSecond, (int64_t*)destination + 1) = second;
 }
 
 template <int Count>
-static FORCEINLINE void CopySlots(int64_t* destination, const int64_t* source)
+static FORCEINLINE void CopySlots(void* destination, const void* source)
 {
-    int64_t values[Count];
-    memcpy(values, source, sizeof(values));
-    memcpy(destination, values, sizeof(values));
+    struct Slots
+    {
+        int64_t values[Count];
+    };
+    Slots slots = MEMORY(const Slots, source);
+    MEMORY(Slots, destination) = slots;
 }
 
 // Neighbouring 4-byte fields and the neighbouring slots of their values, copied one after the other
 template <int Count, int ToStep, int FromStep>
 static FORCEINLINE void CopyFields(int32_t* destination, const int32_t* source)
 {
-    destination[0] = source[0];
-    destination[ToStep] = source[FromStep];
+    MEMORY(int32_t, destination) = MEMORY(const int32_t, source);
+    MEMORY(int32_t, destination + ToStep) = MEMORY(const int32_t, source + FromStep);
     if constexpr (Count > 2)
     {
-        destination[2 * ToStep] = source[2 * FromStep];
+        MEMORY(int32_t, destination + 2 * ToStep) = MEMORY(const int32_t, source + 2 * FromStep);
     }
     if constexpr (Count > 3)
     {
-        destination[3 * ToStep] = source[3 * FromStep];
+        MEMORY(int32_t, destination + 3 * ToStep) = MEMORY(const int32_t, source + 3 * FromStep);
     }
 }
 
@@ -204,7 +207,7 @@ struct InstructionOperands
         }
         else if constexpr ((Link == INTERP_LINK_N) || (Operand != (Link & INTERP_LINK_OPERAND_MASK)))
         {
-            return *(T*)(stack + ip[Start + Operand]);
+            return MEMORY(T, stack + ip[Start + Operand]);
         }
         else if constexpr (std::is_same<T, TInput>::value)
         {
@@ -240,7 +243,7 @@ struct InstructionOperands
     {
         if constexpr (Store)
         {
-            *(T*)(stack + ip[Start + 1]) = value;
+            MEMORY(T, stack + ip[Start + 1]) = value;
         }
         return value;
     }

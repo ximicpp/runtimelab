@@ -125,7 +125,7 @@ INSTRUCTION(J_MULADD_R4_IMM, float product = VAR(2, float) * IMM_R4(3); SET_RESU
 #define INSTRUCTION_MEM(name, type, ...) \
     CHECKED_INSTRUCTION(J_ ## name ## _MEM, NOT_NULL(3), \
         type left = VAR(2, type); \
-        type field = *(type*)(VAR(3, char*) + IMM(4)); \
+        type field = MEMORY(type, VAR(3, char*) + IMM(4)); \
         SET_RESULT(type, __VA_ARGS__))
 INSTRUCTION_MEM(ADD_I4, uint32_t, left + field)
 INSTRUCTION_MEM(SUB_I4, uint32_t, left - field)
@@ -138,9 +138,9 @@ INSTRUCTION_MEM(MUL_R4, float, left * field)
 
 // Loads and stores
 #define INSTRUCTION_LOAD(suffix, type, mtype) \
-    CHECKED_VALUE(LDIND_ ## suffix, type, NOT_NULL(2), *(mtype*)(VAR(2, char*) + IMM(3)))
+    CHECKED_VALUE(LDIND_ ## suffix, type, NOT_NULL(2), MEMORY(mtype, VAR(2, char*) + IMM(3)))
 #define INSTRUCTION_STORE(suffix, type, mtype) \
-    CHECKED_INSTRUCTION(STIND_ ## suffix, NOT_NULL(1), *(mtype*)(VAR(1, char*) + IMM(3)) = (mtype)VAR(2, type); NO_RESULT)
+    CHECKED_INSTRUCTION(STIND_ ## suffix, NOT_NULL(1), MEMORY(mtype, VAR(1, char*) + IMM(3)) = (mtype)VAR(2, type); NO_RESULT)
 INSTRUCTION_LOAD(I1, int32_t, int8_t)
 INSTRUCTION_LOAD(U1, int32_t, uint8_t)
 INSTRUCTION_LOAD(I2, int32_t, int16_t)
@@ -176,8 +176,8 @@ CHECKED_INSTRUCTION(STIND_O, NOT_NULL(1),
 INSTRUCTION_STRUCT(12, int32_t)
 INSTRUCTION_STRUCT(16, int64_t)
 #undef INSTRUCTION_STRUCT
-INSTRUCTION(J_MOV_24, CopySlots<3>((int64_t*)(LOCAL_SLOT(1)), (int64_t*)(LOCAL_SLOT(2))); NO_RESULT)
-INSTRUCTION(J_MOV_32, CopySlots<4>((int64_t*)(LOCAL_SLOT(1)), (int64_t*)(LOCAL_SLOT(2))); NO_RESULT)
+INSTRUCTION(J_MOV_24, CopySlots<3>(LOCAL_SLOT(1), LOCAL_SLOT(2)); NO_RESULT)
+INSTRUCTION(J_MOV_32, CopySlots<4>(LOCAL_SLOT(1), LOCAL_SLOT(2)); NO_RESULT)
 #define INSTRUCTION_FIELDS(count) \
     CHECKED_INSTRUCTION(J_LDIND_I4_X ## count, NOT_NULL(2), \
         CopyFields<count, 2, 1>((int32_t*)(LOCAL_SLOT(1)), (int32_t*)(VAR(2, char*) + IMM(3))); \
@@ -196,25 +196,25 @@ INSTRUCTION(J_STLOC_2, *(int16_t*)(LOCAL_SLOT(1)) = (int16_t)VAR(2, int32_t); NO
 // Fields at a constant address
 #define INSTRUCTION_ADDRESS(operand) \
     ((char*)(size_t)((uint64_t)(uint32_t)IMM(operand) | ((uint64_t)(uint32_t)IMM((operand) + 1) << 32)))
-INSTRUCTION_VALUE(J_LDABS_I1, int32_t, *(int8_t*)INSTRUCTION_ADDRESS(2))
-INSTRUCTION_VALUE(J_LDABS_U1, int32_t, *(uint8_t*)INSTRUCTION_ADDRESS(2))
-INSTRUCTION_VALUE(J_LDABS_I2, int32_t, *(int16_t*)INSTRUCTION_ADDRESS(2))
-INSTRUCTION_VALUE(J_LDABS_U2, int32_t, *(uint16_t*)INSTRUCTION_ADDRESS(2))
-INSTRUCTION_VALUE(J_LDABS_4, int32_t, *(int32_t*)INSTRUCTION_ADDRESS(2))
-INSTRUCTION_VALUE(J_LDABS_8, int64_t, *(int64_t*)INSTRUCTION_ADDRESS(2))
-INSTRUCTION(J_STABS_1, *(int8_t*)INSTRUCTION_ADDRESS(2) = (int8_t)VAR(1, int32_t); NO_RESULT)
-INSTRUCTION(J_STABS_2, *(int16_t*)INSTRUCTION_ADDRESS(2) = (int16_t)VAR(1, int32_t); NO_RESULT)
-INSTRUCTION(J_STABS_4, *(int32_t*)INSTRUCTION_ADDRESS(2) = VAR(1, int32_t); NO_RESULT)
-INSTRUCTION(J_STABS_8, *(int64_t*)INSTRUCTION_ADDRESS(2) = VAR(1, int64_t); NO_RESULT)
+INSTRUCTION_VALUE(J_LDABS_I1, int32_t, MEMORY(int8_t, INSTRUCTION_ADDRESS(2)))
+INSTRUCTION_VALUE(J_LDABS_U1, int32_t, MEMORY(uint8_t, INSTRUCTION_ADDRESS(2)))
+INSTRUCTION_VALUE(J_LDABS_I2, int32_t, MEMORY(int16_t, INSTRUCTION_ADDRESS(2)))
+INSTRUCTION_VALUE(J_LDABS_U2, int32_t, MEMORY(uint16_t, INSTRUCTION_ADDRESS(2)))
+INSTRUCTION_VALUE(J_LDABS_4, int32_t, MEMORY(int32_t, INSTRUCTION_ADDRESS(2)))
+INSTRUCTION_VALUE(J_LDABS_8, int64_t, MEMORY(int64_t, INSTRUCTION_ADDRESS(2)))
+INSTRUCTION(J_STABS_1, MEMORY(int8_t, INSTRUCTION_ADDRESS(2)) = (int8_t)VAR(1, int32_t); NO_RESULT)
+INSTRUCTION(J_STABS_2, MEMORY(int16_t, INSTRUCTION_ADDRESS(2)) = (int16_t)VAR(1, int32_t); NO_RESULT)
+INSTRUCTION(J_STABS_4, MEMORY(int32_t, INSTRUCTION_ADDRESS(2)) = VAR(1, int32_t); NO_RESULT)
+INSTRUCTION(J_STABS_8, MEMORY(int64_t, INSTRUCTION_ADDRESS(2)) = VAR(1, int64_t); NO_RESULT)
 #undef INSTRUCTION_ADDRESS
 
 // The null check includes the index and the offset
 #define NOT_NULL_INDEXED(base, index, type) THROW_IF(IsNullAddress((char*)ELEMENT_ADDRESS(base, index, type)), kNullReferenceException)
 #define INSTRUCTION_INDEXED(suffix, type, mtype) \
-    CHECKED_VALUE(J_LDX_ ## suffix, type, NOT_NULL_INDEXED(2, 3, mtype), *ELEMENT_ADDRESS(2, 3, mtype))
+    CHECKED_VALUE(J_LDX_ ## suffix, type, NOT_NULL_INDEXED(2, 3, mtype), MEMORY(mtype, ELEMENT_ADDRESS(2, 3, mtype)))
 #define INSTRUCTION_INDEXED_STORE(suffix, type, mtype) \
     CHECKED_INSTRUCTION(J_STX_ ## suffix, NOT_NULL_INDEXED(1, 2, mtype), \
-        *ELEMENT_ADDRESS(1, 2, mtype) = (mtype)VAR(3, type); \
+        MEMORY(mtype, ELEMENT_ADDRESS(1, 2, mtype)) = (mtype)VAR(3, type); \
         NO_RESULT)
 INSTRUCTION_INDEXED(I1, int32_t, int8_t)
 INSTRUCTION_INDEXED(U1, int32_t, uint8_t)
@@ -234,14 +234,14 @@ CHECKED_INSTRUCTION(J_STX_REF, NOT_NULL_INDEXED(1, 2, void*),
 #undef NOT_NULL_INDEXED
 
 #define INSTRUCTION_LOAD_INDIRECT(suffix, type) \
-    CHECKED_VALUE(J_LDIND2_ ## suffix, type, INDIRECT_NOT_NULL(2, 3), *(type*)(INDIRECT_ADDRESS + IMM(4)))
+    CHECKED_VALUE(J_LDIND2_ ## suffix, type, INDIRECT_NOT_NULL(2, 3), MEMORY(type, INDIRECT_ADDRESS + IMM(4)))
 INSTRUCTION_LOAD_INDIRECT(4, int32_t)
 INSTRUCTION_LOAD_INDIRECT(8, int64_t)
 #undef INSTRUCTION_LOAD_INDIRECT
 
 #define INSTRUCTION_ADD_TO(name, type, value) \
     CHECKED_INSTRUCTION(J_ADDTO_ ## name, NOT_NULL(1), \
-        *(type*)(VAR(1, char*) + IMM(2)) += (value); \
+        MEMORY(type, VAR(1, char*) + IMM(2)) += (value); \
         NO_RESULT)
 INSTRUCTION_ADD_TO(I4, uint32_t, VAR(3, uint32_t))
 INSTRUCTION_ADD_TO(I4_IMM, uint32_t, (uint32_t)IMM(3))

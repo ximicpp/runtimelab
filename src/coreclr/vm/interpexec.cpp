@@ -1084,8 +1084,22 @@ static NOINLINE void InterpBreakpoint(const int32_t *ip, InterpMethodContextFram
 }
 #endif // DEBUGGING_SUPPORTED
 
+// A value at an address that can be unaligned: IL allows that for the "unaligned." prefix, and the frame contains the fields of
+// packed structs. For 32-bit Arm, the C++ compiler would access an int64_t or a float with an instruction that needs an aligned
+// address.
+#ifdef TARGET_ARM
+template <typename T>
+struct __attribute__((packed)) MemoryValue
+{
+    T value;
+};
+#define MEMORY(type, address) (((MemoryValue<type>*)(address))->value)
+#else
+#define MEMORY(type, address) (*(type*)(address))
+#endif
+
 #define LOCAL_VAR_ADDR(offset,type) ((type*)(stack + (offset)))
-#define LOCAL_VAR(offset,type) (*LOCAL_VAR_ADDR(offset, type))
+#define LOCAL_VAR(offset,type) MEMORY(type, LOCAL_VAR_ADDR(offset, type))
 
 // Object references in interpreter stack slots are reported to the GC through the interpreter's GC
 // info and are copied, overwritten and reused without the native OBJECTREF lifecycle. The checked
