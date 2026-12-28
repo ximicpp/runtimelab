@@ -275,7 +275,8 @@ A callee with machine code is not inlined if it calls one of the [hardware-depen
 machine code contains the instructions of the hardware, but the inlined copy would call each of these members. Rotating a vector by
 a quaternion took more than ten times as long with inlining.
 
-Inlining also stops when the method has about 200 locals, instead of about 900. The memory that the largest compilation needs
+Inlining also stops when the method has about 200 locals, instead of about 900. Callees of up to 32 bytes of IL are still inlined
+until it has about 500, because the call is the largest part of their cost. The memory that the largest compilation needs
 often stays with the process, and a few methods needed five times as much as all others. The limit did not make a simulated
 application slower. A very large method with hundreds of small calls can take two to three times as long as without it. That is
 still only a quarter of the time with the interpreter's compiler.
