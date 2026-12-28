@@ -1,0 +1,548 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
+using System.Threading;
+using Xunit;
+
+// Each call site in bytecode remembers the bytecode of the first target that it has called.
+public class InterpreterCallSites
+{
+    // Methods are optimized after a few calls (see the project), so the sites also have to replace what they remember.
+    private const int Calls = 100;
+
+    private abstract class Shape
+    {
+        public abstract int Area(int x);
+        public virtual int Name => 1;
+    }
+
+    private sealed class Square : Shape
+    {
+        public override int Area(int x) => x * x;
+    }
+
+    private class Line : Shape
+    {
+        public override int Area(int x) => 0;
+        public override int Name => 2;
+    }
+
+    private sealed class Dot : Line
+    {
+        public override int Name => 3;
+    }
+
+    private sealed class Broken : Shape
+    {
+        public override int Area(int x) => x == 7 ? throw new InvalidOperationException("7") : x;
+        public override int Name => 4;
+    }
+
+    private struct Counter : IComparer<int>
+    {
+        private int _count;
+        public int Compare(int x, int y) => x + y + ++_count;
+    }
+
+    private sealed class Sum : IComparer<int>
+    {
+        public int Compare(int x, int y) => x + y;
+        public int Add(int x) => x + 1;
+    }
+
+    private sealed class Difference : IComparer<int>
+    {
+        private readonly int _offset;
+        public Difference(int offset) => _offset = offset;
+        public int Compare(int x, int y) => x - y;
+        public int Add(int x) => x + _offset;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Describe(Shape shape, int x) => shape.Area(x) * 10 + shape.Name;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Compare(IComparer<int> comparer, int x, int y) => comparer.Compare(x, y);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Invoke(Func<int, int> function, int x) => function(x);
+
+    [Fact]
+    public static void OtherTypes()
+    {
+        Shape square = new Square(), line = new Line(), dot = new Dot(), broken = new Broken();
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(i * i * 10 + 1, Describe(square, i));
+        }
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(2, Describe(line, i));
+            Assert.Equal(3, Describe(dot, i));
+            Assert.Equal(i * i * 10 + 1, Describe(square, i));
+            if (i == 7)
+            {
+                Assert.Equal("7", Assert.Throws<InvalidOperationException>(() => Describe(broken, 7)).Message);
+            }
+            else
+            {
+                Assert.Equal(i * 10 + 4, Describe(broken, i));
+            }
+            Assert.Throws<NullReferenceException>(() => Describe(null, i));
+        }
+    }
+
+    [Fact]
+    public static void Interfaces()
+    {
+        IComparer<int> sum = new Sum(), difference = new Difference(3), counter = new Counter();
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(i + 5, Compare(sum, i, 5));
+        }
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(i - 5, Compare(difference, i, 5));
+            Assert.Equal(i + 5 + i + 1, Compare(counter, i, 5));
+            Assert.Equal(i + 5, Compare(sum, i, 5));
+            Assert.Equal(i.CompareTo(5), Compare(Comparer<int>.Default, i, 5));
+        }
+    }
+
+    private static int Triple(int x) => x * 3;
+
+    [Fact]
+    public static void Delegates()
+    {
+        var sum = new Sum();
+        var difference = new Difference(3);
+        Func<int, int> first = sum.Add;
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(i + 1, Invoke(first, i));
+        }
+        int captured = 11, calls = 0;
+        Func<int, int> closed = x => x + captured;
+        Func<int, int> isStatic = Triple;
+        Func<int, int> multicast = first;
+        multicast += x => ++calls;
+        multicast += difference.Add;
+        // The same method with another object
+        Func<int, int> other = new Difference(4).Add;
+        Func<int, int> dynamicMethod = CreateDynamicMethod(5);
+        Func<int, int> compiled = new Dictionary<int, int> { [1] = 6, [2] = 7 }.GetValueOrDefault;
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(i + 1, Invoke(first, i));
+            Assert.Equal(i + 11, Invoke(closed, i));
+            Assert.Equal(i * 3, Invoke(isStatic, i));
+            Assert.Equal(i + 3, Invoke(multicast, i));
+            Assert.Equal(i + 1, calls);
+            Assert.Equal(i + 4, Invoke(other, i));
+            Assert.Equal(i + 5, Invoke(dynamicMethod, i));
+            Assert.Equal(i == 1 ? 6 : i == 2 ? 7 : 0, Invoke(compiled, i));
+            Assert.Throws<NullReferenceException>(() => Invoke(null, i));
+        }
+    }
+
+    // Adds number to its argument, with bytecode whose size depends on the length
+    private static Func<int, int> CreateDynamicMethod(int number, int length = 0)
+    {
+        var method = new DynamicMethod("Dynamic", typeof(int), new[] { typeof(object), typeof(int) }, typeof(InterpreterCallSites));
+        ILGenerator il = method.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_1);
+        for (int i = 0; i < length; i++)
+        {
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Xor);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Xor);
+        }
+        il.Emit(OpCodes.Ldc_I4, number);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<Func<int, int>>(new object());
+    }
+
+    // Fresh call sites for each T
+    private static class Caller<T>
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int Interface(IComparer<int> comparer, int x) => comparer.Compare(x, 0);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int Delegate(Func<int, int> function, int x) => function(x);
+    }
+
+    private struct Digit0<T> { }
+    private struct Digit1<T> { }
+
+    // A different struct type for each number
+    private static Type GetTypeForNumber(int number)
+    {
+        Type type = typeof(int);
+        for (number++; number > 1; number /= 2)
+        {
+            type = (number % 2 == 0 ? typeof(Digit0<>) : typeof(Digit1<>)).MakeGenericType(type);
+        }
+        return type;
+    }
+
+    private static T GetCaller<T>(Type caller, string name, int number) where T : Delegate =>
+        caller.MakeGenericType(GetTypeForNumber(number)).GetMethod(name).CreateDelegate<T>();
+
+    // The bytecode of a dynamic method is freed with it. The next one gets the same MethodDesc, but other bytecode.
+    [Fact]
+    public static void FreedDynamicMethods()
+    {
+        for (int round = 0; round < 40; round++)
+        {
+            CallDynamicMethods(round);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CallDynamicMethods(int round)
+    {
+        // The sites of the last rounds have remembered methods that are freed now
+        Func<int, int> target = CreateDynamicMethod(round, round);
+        for (int site = Math.Max(round - 3, 0); site <= round; site++)
+        {
+            var call = GetCaller<Func<Func<int, int>, int, int>>(typeof(Caller<>), "Delegate", site);
+            for (int i = 0; i < 20; i++)
+            {
+                Assert.Equal(i + round, call(target, i));
+            }
+        }
+    }
+
+    private sealed class CollectibleContext : AssemblyLoadContext
+    {
+        public CollectibleContext() : base(isCollectible: true) { }
+        protected override Assembly Load(AssemblyName name) => null;
+        public Assembly LoadLibrary() =>
+            LoadFromAssemblyPath(Path.Combine(Path.GetDirectoryName(typeof(InterpreterCallSites).Assembly.Location), "InterpreterCallSitesLib.dll"));
+    }
+
+    // Types and methods of an unloaded assembly can have the same addresses as those of the next one
+    [Fact]
+    public static void UnloadedTargets()
+    {
+        CallInterface[] callers = CreateCollectibleCallers(out CallDelegate[] delegateCallers, out AssemblyLoadContext callersContext);
+        for (int round = 0; round < callers.Length; round++)
+        {
+            WeakReference context = CallCollectibleTargets(round, callers, delegateCallers);
+            for (int i = 0; i < 10 && context.IsAlive; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+        GC.KeepAlive(callersContext);
+    }
+
+    private delegate int CallInterface(IComparer<int> comparer, int x);
+    private delegate int CallDelegate(Func<int, int> function, int x);
+
+    // The callers are in one collectible assembly that stays, the targets in others
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static CallInterface[] CreateCollectibleCallers(out CallDelegate[] delegateCallers, out AssemblyLoadContext context)
+    {
+        var collectibleContext = new CollectibleContext();
+        context = collectibleContext;
+        Type caller = collectibleContext.LoadLibrary().GetType("Caller`1");
+        var callers = new CallInterface[30];
+        delegateCallers = new CallDelegate[callers.Length];
+        for (int i = 0; i < callers.Length; i++)
+        {
+            callers[i] = GetCaller<CallInterface>(caller, "Interface", i);
+            delegateCallers[i] = GetCaller<CallDelegate>(caller, "Delegate", i);
+        }
+        return callers;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CallCollectibleTargets(int round, CallInterface[] callers, CallDelegate[] delegateCallers)
+    {
+        var context = new CollectibleContext();
+        Assembly library = context.LoadLibrary();
+        Type factory = library.GetType("Factory");
+        var create = factory.GetMethod("Create").CreateDelegate<Func<int, object>>();
+        var createDelegate = factory.GetMethod("CreateDelegate").CreateDelegate<Func<int, Func<int, int>>>();
+        var own = GetCaller<Func<int, int, int>>(library.GetType("Caller`1"), "Own", 0);
+        var call = GetCaller<CallInterface>(typeof(Caller<>), "Interface", round + 100);
+        var callDelegate = GetCaller<CallDelegate>(typeof(Caller<>), "Delegate", round + 100);
+
+        int number = round % 7;
+        // Only this type is created, so the types of the next round get other methods at these addresses
+        var target = (IComparer<int>)create(number);
+        Func<int, int> function = createDelegate(number);
+        for (int i = 0; i < 20; i++)
+        {
+            int expected = i * 100 + number, expectedDelegate = i * 1000 + number;
+            Assert.Equal(expected, call(target, i));
+            Assert.Equal(expectedDelegate, callDelegate(function, i));
+            for (int caller = Math.Max(round - 3, 0); caller <= round; caller++)
+            {
+                Assert.Equal(expected, callers[caller](target, i));
+                Assert.Equal(expectedDelegate, delegateCallers[caller](function, i));
+            }
+            Assert.Equal(i * 100 + (i % 2) + i * 1000 + 2 + i + 1, own(i, i));
+        }
+        context.Unload();
+        return new WeakReference(context);
+    }
+
+    // Several threads make the first calls of a site with different targets
+    [Fact]
+    public static void FirstCallsOnSeveralThreads()
+    {
+        const int ThreadCount = 4, SiteCount = 60;
+        var sum = new Sum();
+        var targets = new IComparer<int>[] { sum, new Difference(3), new Counter(), Comparer<int>.Default };
+        var functions = new Func<int, int>[] { sum.Add, new Difference(3).Add, Triple, x => -x };
+        var interfaceSites = new CallInterface[SiteCount];
+        var delegateSites = new CallDelegate[SiteCount];
+        for (int i = 0; i < SiteCount; i++)
+        {
+            interfaceSites[i] = GetCaller<CallInterface>(typeof(Caller<>), "Interface", i + 1000);
+            delegateSites[i] = GetCaller<CallDelegate>(typeof(Caller<>), "Delegate", i + 1000);
+        }
+
+        int failures = 0;
+        using var barrier = new Barrier(ThreadCount);
+        var threads = new Thread[ThreadCount];
+        for (int t = 0; t < ThreadCount; t++)
+        {
+            int thread = t;
+            threads[t] = new Thread(() =>
+            {
+                for (int site = 0; site < SiteCount; site++)
+                {
+                    barrier.SignalAndWait();
+                    for (int i = 0; i < 300; i++)
+                    {
+                        // At first each thread has its own target, then all use all
+                        int kind = (thread + i / 100 * i) % ThreadCount;
+                        int result = interfaceSites[site](targets[kind], i);
+                        bool right = kind switch
+                        {
+                            0 or 1 => result == i,
+                            2 => result > i,
+                            _ => result == i.CompareTo(0),
+                        };
+                        int expected = kind switch { 0 => i + 1, 1 => i + 3, 2 => i * 3, _ => -i };
+                        if (!right || delegateSites[site](functions[kind], i) != expected)
+                        {
+                            Interlocked.Increment(ref failures);
+                        }
+                    }
+                }
+            });
+            threads[t].Start();
+        }
+        foreach (Thread thread in threads)
+        {
+            thread.Join();
+        }
+        Assert.Equal(0, failures);
+    }
+
+    private interface ICheck
+    {
+        int Check(int x);
+    }
+
+    private interface ICheck<T>
+    {
+        int Check(T value, int x);
+    }
+
+    private class Checker : ICheck, ICheck<string>
+    {
+        public int Calls;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public virtual int CheckVirtual(int x) => x < 0 ? throw new ArgumentException() : x + 1;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Check(int x) => x < 0 ? throw new ArgumentException() : x + 1;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Check(string value, int x) => x < 0 ? throw new ArgumentException(value) : x + value.Length;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int CheckDelegate(int x)
+        {
+            Calls++;
+            return x < 0 ? throw new ArgumentException() : x + 1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int CheckNewDelegate(int x) => x < 0 ? throw new ArgumentException() : x + 3;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int CheckStatic(int x) => x < 0 ? throw new ArgumentException() : x + 1;
+    }
+
+    private sealed class OtherChecker : Checker, ICheck, ICheck<string>
+    {
+        public override int CheckVirtual(int x) => x < 0 ? throw new InvalidOperationException() : x + 2;
+        int ICheck.Check(int x) => x < 0 ? throw new InvalidOperationException() : x + 2;
+        int ICheck<string>.Check(string value, int x) => x < 0 ? throw new InvalidOperationException() : x + 2;
+        public int CheckOther(int x) => x < 0 ? throw new InvalidOperationException() : x + 2;
+    }
+
+    private struct StructChecker : ICheck
+    {
+        private int _calls;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Check(int x)
+        {
+            _calls++;
+            return x < 0 ? throw new ArgumentException() : x + _calls;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallStatic(int x) => Checker.CheckStatic(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallVirtual(Checker checker, int x) => checker.CheckVirtual(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallVirtualOnTwoTypes(Checker checker, int x) => checker.CheckVirtual(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallInterfaceMethod(ICheck checker, int x) => checker.Check(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallOnStruct(ICheck checker, int x) => checker.Check(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallInSharedCode<T>(ICheck<T> checker, T value, int x) => checker.Check(value, x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallDelegateTarget(Func<int, int> function, int x) => function(x);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CallNewDelegate(Func<int, int> function, int x) => function(x);
+
+    // The first delegate is created before the first call of the method, and some later ones by optimized code
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static Func<int, int> CreateDelegate(Checker checker) => checker.CheckNewDelegate;
+
+    // Whether the method that throws is in the stack trace. An inlined one isn't.
+    private static bool IsInTrace<T>(Func<int> call, string name) where T : Exception
+    {
+        try
+        {
+            call();
+        }
+        catch (T e)
+        {
+            // Exception.StackTrace leaves out all methods with AggressiveInlining
+            return Array.Exists(new StackTrace(e).GetFrames(), frame => frame.GetMethod().Name == name);
+        }
+        throw new Exception("No exception");
+    }
+
+    // The optimizer inlines the only target that a call has seen behind a check. All other targets still have to be right.
+    [Fact]
+    public static void GuessedTargets()
+    {
+        Checker checker = new Checker(), other = new OtherChecker();
+        ICheck boxed = new StructChecker();
+        Func<int, int> function = checker.CheckDelegate, otherFunction = ((OtherChecker)other).CheckOther, isStatic = Checker.CheckStatic;
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(i + 1, CallStatic(i));
+            Assert.Equal(i + 1, CallVirtual(checker, i));
+            Assert.Equal(i + 1 + i % 2, CallVirtualOnTwoTypes(i % 2 == 0 ? checker : other, i));
+            Assert.Equal(i + 1, CallInterfaceMethod(checker, i));
+            Assert.Equal(i + i + 1, CallOnStruct(boxed, i));
+            Assert.Equal(i + 3, CallInSharedCode(checker, "abc", i));
+            Assert.Equal(i + 1, CallDelegateTarget(function, i));
+            Assert.Equal(i + 1, checker.Calls);
+            Assert.Equal(i + 3, CallNewDelegate(CreateDelegate(checker), i));
+        }
+
+        // What the first version has seen depends on the settings, so the checks only work with those of the project.
+        bool canGuess = Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") == "2" &&
+            Environment.GetEnvironmentVariable("DOTNET_InterpTieringThreshold") == "80" &&
+            Environment.GetEnvironmentVariable("DOTNET_InterpGuessTargets") != "0" &&
+            Environment.GetEnvironmentVariable("DOTNET_InterpRememberTargets") != "0";
+        // If the optimizer inlines the known method, it has to inline the guessed ones too
+        if (canGuess && !IsInTrace<ArgumentException>(() => CallStatic(-1), nameof(Checker.CheckStatic)))
+        {
+            Assert.False(IsInTrace<ArgumentException>(() => CallVirtual(checker, -1), nameof(Checker.CheckVirtual)));
+            Assert.True(IsInTrace<ArgumentException>(() => CallVirtualOnTwoTypes(checker, -1), nameof(Checker.CheckVirtual)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallInterfaceMethod(checker, -1), nameof(Checker.Check)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallOnStruct(boxed, -1), nameof(Checker.Check)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallInSharedCode(checker, "abc", -1), nameof(Checker.Check)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallDelegateTarget(function, -1), nameof(Checker.CheckDelegate)));
+            Assert.False(IsInTrace<ArgumentException>(() => CallNewDelegate(CreateDelegate(checker), -1), nameof(Checker.CheckNewDelegate)));
+        }
+
+        ICheck otherBox = new StructChecker();
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(i + 2, CallVirtual(other, i));
+            Assert.Equal(i + 1, CallVirtual(checker, i));
+            Assert.Equal(i + 2, CallInterfaceMethod(other, i));
+            Assert.Equal(i + 1, CallInterfaceMethod(checker, i));
+            Assert.Equal(i + i + 1, CallOnStruct(otherBox, i));
+            Assert.Equal(i + 1, CallOnStruct(checker, i));
+            Assert.Equal(i + 2, CallInSharedCode(other, "abc", i));
+            Assert.Equal(i + 3, CallInSharedCode(checker, "abc", i));
+            Assert.Equal(i + 2, CallDelegateTarget(otherFunction, i));
+            Assert.Equal(i + 1, CallDelegateTarget(isStatic, i));
+            // The same method on another object
+            Assert.Equal(i + 1, CallDelegateTarget(other.CheckDelegate, i));
+            Assert.Equal(i + 1, other.Calls);
+            Assert.Equal(i + 3, CallNewDelegate(CreateDelegate(other), i));
+        }
+        Assert.True(IsInTrace<InvalidOperationException>(() => CallVirtual(other, -1), nameof(Checker.CheckVirtual)));
+        Assert.Throws<InvalidOperationException>(() => CallInterfaceMethod(other, -1));
+        Assert.Throws<InvalidOperationException>(() => CallInSharedCode(other, "abc", -1));
+        Assert.Throws<InvalidOperationException>(() => CallDelegateTarget(otherFunction, -1));
+        Assert.Throws<NullReferenceException>(() => CallVirtual(null, 1));
+        Assert.Throws<NullReferenceException>(() => CallInterfaceMethod(null, 1));
+        Assert.Throws<NullReferenceException>(() => CallInSharedCode(null, "abc", 1));
+        Assert.Throws<NullReferenceException>(() => CallDelegateTarget(null, 1));
+    }
+
+    // A remembered call must notice the end of the stack too
+    [Fact]
+    public static void DeepRecursion()
+    {
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(10, Depth(new Node(), 10));
+        }
+        // The interpreter's own stack has 1 MB on 32-bit platforms, and 8 MB on the others
+        int depth = IntPtr.Size == 4 ? 10_000 : 20_000;
+        var thread = new Thread(() => Assert.Equal(depth, Depth(new Node(), depth)), 256 * 1024 * 1024);
+        thread.Start();
+        thread.Join();
+    }
+
+    private class Node
+    {
+        public virtual int Visit(int depth) => depth == 0 ? 0 : 1 + Depth(this, depth - 1);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Depth(Node node, int depth) => node.Visit(depth);
+}

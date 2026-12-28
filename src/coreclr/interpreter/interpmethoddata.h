@@ -29,6 +29,8 @@ struct InterpIntervalMapEntry;
 // │ InterpAsyncSuspendData structs         │
 // ├────────────────────────────────────────┤
 // │ InterpIntervalMapEntry arrays          │
+// ├────────────────────────────────────────┤
+// │ PatchpointInfo                         │
 // └────────────────────────────────────────┘
 
 // Sections within the unified method data allocation
@@ -40,6 +42,7 @@ enum class InterpMethodDataSection : uint8_t
     DataItems,        // void*[] array
     AsyncSuspendData, // InterpAsyncSuspendData structs
     IntervalMaps,     // InterpIntervalMapEntry arrays
+    PatchpointInfo,   // where the IL locals are, for on-stack replacement
     Count
 };
 

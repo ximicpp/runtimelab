@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -26,6 +27,12 @@ internal static class Native
 
     [DllImport("libc", EntryPoint = "usleep")]
     public static extern int SleepUnix(uint microseconds);
+
+    [DllImport("msvcrt", EntryPoint = "strlen", CharSet = CharSet.Ansi, SetLastError = true)]
+    public static extern nint StringLengthWindows(string text);
+
+    [DllImport("libc", EntryPoint = "strlen", CharSet = CharSet.Ansi, SetLastError = true)]
+    public static extern nint StringLengthUnix(string text);
 
     // These return the bytes at the source, rotated by one. They write the result while they read the source.
     [DllImport("pinvoke", EntryPoint = "rotateBytes3")]
@@ -937,6 +944,13 @@ public unsafe class InterpreterOptimizer
     private static string GetHardwareSupport() =>
         $"{Vector.IsHardwareAccelerated} {Vector128.IsHardwareAccelerated} {X86Base.IsSupported} {ArmBase.IsSupported}";
 
+    // The optimizer must call the platform intrinsic just as it calls the support check.
+    // Inlining the recursive IL stub would throw even on a supported processor.
+    [MethodImpl(NoInlining)]
+    private static int PlatformLeadingZeros(uint value) =>
+        Lzcnt.IsSupported ? (int)Lzcnt.LeadingZeroCount(value) :
+        ArmBase.IsSupported ? ArmBase.LeadingZeroCount(value) : -1;
+
     [MethodImpl(NoInlining)]
     private static double MaxNative(double x, double y) => double.MaxNative(x, y);
 
@@ -950,10 +964,54 @@ public unsafe class InterpreterOptimizer
     private static float MinNativeNotOptimized(float x, float y) => float.MinNative(x, y);
 
     [MethodImpl(NoInlining)]
+    private static double MinNativeDouble(double x, double y) => double.MinNative(x, y);
+
+    [MethodImpl(NoInlining)]
+    private static float MaxNativeSingle(float x, float y) => float.MaxNative(x, y);
+
+    // Keep the reference calls in tier 0. The platform determines which operand wins for zeros and NaNs.
+    [Fact]
+    [MethodImpl(NoInlining | MethodImplOptions.NoOptimization)]
+    public static void NativeMinMax()
+    {
+        // Check the sign of zero but ignore the sign and payload of a NaN.
+        static long Bits(double value) => BitConverter.DoubleToInt64Bits(double.IsNaN(value) ? double.NaN : value);
+
+        double[] values = { 0.0, -0.0, double.NaN, -1.0, 1.0 };
+        for (int i = 0; i < WarmUp; i++)
+        {
+            double x = values[i % values.Length];
+            double y = values[(i / values.Length) % values.Length];
+            float a = (float)x;
+            float b = (float)y;
+            Assert.Equal(Bits(double.MaxNative(x, y)), Bits(MaxNative(x, y)));
+            Assert.Equal(Bits(double.MinNative(x, y)), Bits(MinNativeDouble(x, y)));
+            Assert.Equal(Bits(float.MaxNative(a, b)), Bits(MaxNativeSingle(a, b)));
+            Assert.Equal(Bits(float.MinNative(a, b)), Bits(MinNative(a, b)));
+        }
+    }
+
+    [MethodImpl(NoInlining)]
     private static int ConvertToInt32Native(double x) => double.ConvertToIntegerNative<int>(x);
 
     [MethodImpl(NoInlining | MethodImplOptions.NoOptimization)]
     private static int ConvertToInt32NativeNotOptimized(double x) => double.ConvertToIntegerNative<int>(x);
+
+    [MethodImpl(NoInlining)]
+    private static double Estimates(double x) =>
+        double.ReciprocalEstimate(x) + double.ReciprocalSqrtEstimate(x) + double.MultiplyAddEstimate(x, x, -10.0);
+
+    [MethodImpl(NoInlining | MethodImplOptions.NoOptimization)]
+    private static double EstimatesNotOptimized(double x) =>
+        double.ReciprocalEstimate(x) + double.ReciprocalSqrtEstimate(x) + double.MultiplyAddEstimate(x, x, -10.0);
+
+    [MethodImpl(NoInlining)]
+    private static float EstimatesSingle(float x) =>
+        float.ReciprocalEstimate(x) + float.ReciprocalSqrtEstimate(x) + float.MultiplyAddEstimate(x, x, -10.0f);
+
+    [MethodImpl(NoInlining | MethodImplOptions.NoOptimization)]
+    private static float EstimatesSingleNotOptimized(float x) =>
+        float.ReciprocalEstimate(x) + float.ReciprocalSqrtEstimate(x) + float.MultiplyAddEstimate(x, x, -10.0f);
 
     [MethodImpl(NoInlining)]
     private static float Sum(Vector64<float> x) => Vector64.Sum(x);
@@ -973,17 +1031,24 @@ public unsafe class InterpreterOptimizer
         Type[] types = { typeof(Vector), typeof(Vector128), typeof(X86Base), typeof(ArmBase) };
         string expected = string.Join(' ', Array.ConvertAll(types, type =>
             (type.GetProperty("IsHardwareAccelerated") ?? type.GetProperty("IsSupported")).GetValue(null)));
+        bool hasLeadingZeros = (bool)typeof(Lzcnt).GetProperty(nameof(Lzcnt.IsSupported)).GetValue(null) ||
+                               (bool)typeof(ArmBase).GetProperty(nameof(ArmBase.IsSupported)).GetValue(null);
         long max = BitConverter.DoubleToInt64Bits(MaxNativeNotOptimized(0.0, -0.0));
         int min = BitConverter.SingleToInt32Bits(MinNativeNotOptimized(-0.0f, 0.0f));
         int converted = ConvertToInt32NativeNotOptimized(double.NaN);
+        double estimates = EstimatesNotOptimized(3.1);
+        float estimatesSingle = EstimatesSingleNotOptimized(3.1f);
         int sum = BitConverter.SingleToInt32Bits(SumNotOptimized(Vector64.Create(-0.0f)));
         int sumOfFour = BitConverter.SingleToInt32Bits(SumOfFourNotOptimized(-0.0f));
         for (int i = 0; i < WarmUp; i++)
         {
             Assert.Equal(expected, GetHardwareSupport());
+            Assert.Equal(hasLeadingZeros ? 23 : -1, PlatformLeadingZeros(256));
             Assert.Equal(max, BitConverter.DoubleToInt64Bits(MaxNative(0.0, -0.0)));
             Assert.Equal(min, BitConverter.SingleToInt32Bits(MinNative(-0.0f, 0.0f)));
             Assert.Equal(converted, ConvertToInt32Native(double.NaN));
+            Assert.Equal(estimates, Estimates(3.1));
+            Assert.Equal(estimatesSingle, EstimatesSingle(3.1f));
             Assert.Equal(sum, BitConverter.SingleToInt32Bits(Sum(Vector64.Create(-0.0f))));
             Assert.Equal(sumOfFour, BitConverter.SingleToInt32Bits(SumOfFour(-0.0f)));
         }
@@ -1308,6 +1373,66 @@ public unsafe class InterpreterOptimizer
             {
                 CheckOptimized(Run, "Large!");
             }
+        }
+    }
+
+    public struct Typed<T1, T2>
+    {
+        public long Value;
+    }
+
+    [MethodImpl(NoInlining)]
+    public static Typed<T1, T2> GetTyped<T1, T2>(long value) => new Typed<T1, T2> { Value = value };
+
+    // static string ManyStructs(long* values) {
+    //     *(Typed<bool, bool>*)(values + 0) = GetTyped<bool, bool>(0);
+    //     *(Typed<bool, byte>*)(values + 1) = GetTyped<bool, byte>(1); ...
+    //     return InterpreterOptimizerInlinee.Inlinee(); }
+    private static MethodInfo CreateMethodWithManyStructs(Type[] types)
+    {
+        AssemblyBuilder assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("ManyStructs"), AssemblyBuilderAccess.Run);
+        // The name of the type matches DOTNET_Interpreter in the project files
+        TypeBuilder type = assembly.DefineDynamicModule("M").DefineType("InterpreterOptimizerManyStructs", TypeAttributes.Public);
+        ILGenerator il = type.DefineMethod("ManyStructs", MethodAttributes.Public | MethodAttributes.Static, typeof(string), new[] { typeof(long*) }).GetILGenerator();
+        MethodInfo get = typeof(InterpreterOptimizer).GetMethod(nameof(GetTyped));
+        for (int i = 0; i < types.Length * types.Length; i++)
+        {
+            Type[] arguments = { types[i / types.Length], types[i % types.Length] };
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4, i * sizeof(long));
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Ldc_I8, (long)i);
+            il.Emit(OpCodes.Call, get.MakeGenericMethod(arguments));
+            il.Emit(OpCodes.Stobj, typeof(Typed<,>).MakeGenericType(arguments));
+        }
+        il.Emit(OpCodes.Call, typeof(InterpreterOptimizerInlinee).GetMethod("Inlinee"));
+        il.Emit(OpCodes.Ret);
+        return type.CreateType().GetMethod("ManyStructs");
+    }
+
+    // Every struct type needs a temporary of its own.
+    [Fact]
+    public static void MethodWithManyStructs()
+    {
+        Type[] types = { typeof(bool), typeof(byte), typeof(sbyte), typeof(char), typeof(short), typeof(ushort),
+                         typeof(int), typeof(uint), typeof(long), typeof(ulong), typeof(float), typeof(double) };
+        long* values = stackalloc long[types.Length * types.Length];
+        delegate*<long*, string> method = (delegate*<long*, string>)CreateMethodWithManyStructs(types).MethodHandle.GetFunctionPointer();
+        string Run()
+        {
+            new Span<long>(values, types.Length * types.Length).Fill(-1);
+            string caller = method(values);
+            for (int i = 0; i < types.Length * types.Length; i++)
+            {
+                Assert.Equal(i, values[i]);
+            }
+            return caller;
+        }
+
+        Run();
+        if (HasOptimizer())
+        {
+            CheckOptimized(Run, "ManyStructs!");
         }
     }
 
@@ -4210,6 +4335,181 @@ public unsafe class InterpreterOptimizer
     }
 
     // ------------------------------------------------------------------------------------------------------------
+    // An instruction can take the result of the one before from a register
+
+    private struct NumericFields
+    {
+        public int A;
+        public float X;
+        public long B;
+        public double Y;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static int ReadAndIncrement(ref int value) => value++;
+
+    [MethodImpl(NoInlining)]
+    private static long IntegersInRegisters(int a, long b, int[] values, NumericFields[] fields, ref int location)
+    {
+        long wide = (b * 3) ^ a;
+        int half = (int)wide + 1; // the lower half of the last result
+        long extended = (long)(half - 7) * 5;
+        uint unsigned = (uint)extended >> 3;
+        values[(int)(unsigned & 3)] = (int)unsigned - a;
+        int index = values[(int)(unsigned & 3)] & 1;
+        fields[index].A = (byte)(half * 3);
+        fields[index].B = fields[index].A - (short)half;
+        location = (int)fields[index].B;
+        int exposed = a * 9;
+        location += ReadAndIncrement(ref exposed);
+        exposed = location + 1;
+        int copy = exposed;
+        long result = ~fields[index].B << (copy & 31);
+        return result >= 0 ? -result : result >>> 7;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static double NumbersInRegisters(int a, float x, double y, NumericFields[] fields)
+    {
+        float f = a + x;
+        double d = f * x;
+        d = Math.Sqrt(d + y) - y;
+        fields[a & 1].X = (float)d;
+        fields[a & 1].Y = fields[a & 1].X * 0.5f;
+        f = fields[a & 1].X;
+        int i = (int)(f * 100);
+        d += i;
+        if (d - 3 > fields[a & 1].Y)
+        {
+            d = -d;
+        }
+        return (d < 0 ? d / x : d) + BitConverter.SingleToInt32Bits(f - 1);
+    }
+
+    // The registers are lost after a call and in a catch
+    [MethodImpl(NoInlining)]
+    private static string ResultsAroundCalls(int a, string s, int[] values)
+    {
+        int sum = 0;
+        for (int i = 0; i < values.Length + 1; i++)
+        {
+            try
+            {
+                int next = values[i] + a;
+                sum += next * next;
+                int length = (s + next).Length + sum;
+                sum ^= length;
+            }
+            catch (IndexOutOfRangeException)
+            {
+                int last = sum * 2;
+                sum = last + i;
+            }
+        }
+        return s.Substring(sum & 1) + sum;
+    }
+
+    private unsafe struct SharedVariables
+    {
+        public int* Int32;
+        public long* Int64;
+        public float* Single;
+        public double* Double;
+    }
+
+    // Another thread changes the variables between two instructions, so these must not take them from a register. A Checked
+    // build of the runtime notices that.
+    [MethodImpl(NoInlining)]
+    private static unsafe int ChangedByOtherThread(int count, nint* location)
+    {
+        int valueI4 = 0;
+        long valueI8 = 0;
+        float valueR4 = 0;
+        double valueR8 = 0;
+        SharedVariables variables = new SharedVariables { Int32 = &valueI4, Int64 = &valueI8, Single = &valueR4, Double = &valueR8 };
+        Volatile.Write(ref *location, (nint)(&variables));
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            valueI4 = i * 3;
+            sum += valueI4 > 7 ? 1 : 0;
+            valueI8 = i ^ 5L;
+            sum += valueI8 > 7 ? 1 : 0;
+            valueR4 = i * 3f;
+            sum += valueR4 > 7 ? 1 : 0;
+            valueR8 = i * 0.5;
+            sum += valueR8 > 7 ? 1 : 0;
+        }
+        // The other thread takes the address before it writes and puts it back afterwards
+        while (Interlocked.CompareExchange(ref *location, 0, (nint)(&variables)) != (nint)(&variables))
+        {
+            Thread.Yield();
+        }
+        return sum;
+    }
+
+    [Fact]
+    public static unsafe void VariablesOfOtherThreads()
+    {
+        if (OperatingSystem.IsBrowser() || OperatingSystem.IsWasi())
+        {
+            return;
+        }
+
+        nint shared = 0;
+        nint* location = &shared;
+        bool stop = false;
+        using ManualResetEventSlim started = new ManualResetEventSlim();
+        Thread writer = new Thread(() =>
+        {
+            started.Set();
+            while (!Volatile.Read(ref stop))
+            {
+                SharedVariables* variables = (SharedVariables*)Interlocked.Exchange(ref *location, 0);
+                if (variables != null)
+                {
+                    for (int i = 0; i < 20; i++)
+                    {
+                        Volatile.Write(ref *variables->Int32, i);
+                        Volatile.Write(ref *variables->Int64, i);
+                        Volatile.Write(ref *variables->Single, i);
+                        Volatile.Write(ref *variables->Double, i);
+                    }
+                    Volatile.Write(ref *location, (nint)variables);
+                }
+            }
+        });
+        writer.Start();
+        started.Wait();
+        for (int i = 0; i < WarmUp; i++)
+        {
+            Assert.InRange(ChangedByOtherThread(5000, location), 0, 4 * 5000);
+        }
+        Volatile.Write(ref stop, true);
+        writer.Join();
+    }
+
+    [Fact]
+    public static void ResultsInRegisters()
+    {
+        for (int i = 0; i < WarmUp; i++)
+        {
+            NumericFields[] fields = new NumericFields[2];
+            int location = 0;
+            Assert.Equal(144114926091239424, IntegersInRegisters(1234567, -98765432109, new int[4], fields, ref location));
+            Assert.Equal(11142333, location);
+            Assert.Equal(-1069918957.1645844, NumbersInRegisters(6, 2.5f, 7.25, fields));
+            Assert.Equal("b127", ResultsAroundCalls(3, "ab", new[] { 1, 20, -300 }));
+
+            fields = new NumericFields[2];
+            Assert.Equal(-1254465994752, IntegersInRegisters(-89, long.MaxValue / 7, new int[4], fields, ref location));
+            Assert.Equal(-19495, location);
+            Assert.Equal(-2090605712.089383, NumbersInRegisters(-4, 2.5f, 1e9, fields));
+            Assert.Equal("b119", ResultsAroundCalls(-200, "ab", new[] { 1, 20, -300 }));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
     // Calls with the prefix tail., which the C# compiler doesn't emit
 
     [Fact]
@@ -4288,5 +4588,607 @@ public unsafe class InterpreterOptimizer
 
         // The stack overflows if these are not tail calls
         Assert.False(even(3_000_001));
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Execution continues after a catch, while the native frames of the code that has thrown are still on the stack
+
+    [MethodImpl(NoInlining)]
+    private static int ThrowAtDepth(int depth, int kind, object o)
+    {
+        if (depth > 0)
+        {
+            // Every other call goes through compiled code
+            return 1 + (depth % 2 == 0 ? ThrowAtDepth(depth - 1, kind, o) : Compiled.Call(x => ThrowAtDepth(x, kind, o), depth - 1));
+        }
+        return kind switch
+        {
+            0 => throw new InvalidOperationException(),
+            1 => o.GetHashCode(),
+            2 => 1 / (kind - 2),
+            3 => s_array[-kind],
+            4 => ((string)new object()).Length,
+            _ => kind,
+        };
+    }
+
+    [MethodImpl(NoInlining)]
+    private static int CatchAtDepth(int depth, int kind)
+    {
+        int before = depth * 3 + kind;
+        double number = depth + 0.25;
+        int result;
+        try
+        {
+            result = ThrowAtDepth(depth, kind, null);
+        }
+        catch (Exception e)
+        {
+            result = e is InvalidOperationException ? 100 : e is NullReferenceException ? 101 : e is DivideByZeroException ? 102 : e is IndexOutOfRangeException ? 103 : e is InvalidCastException ? 104 : -1;
+        }
+        Assert.Equal(depth * 3 + kind, before);
+        Assert.Equal(depth + 0.25, number);
+        return result;
+    }
+
+    // A catch in each frame, before and after the call of the next one
+    [MethodImpl(NoInlining)]
+    private static int CatchInEachFrame(int depth)
+    {
+        int sum = CatchAtDepth(depth % 3, depth % 5);
+        if (depth > 0)
+        {
+            sum += CatchInEachFrame(depth - 1);
+        }
+        try
+        {
+            ThrowAtDepth(1, 0, null);
+        }
+        catch (InvalidOperationException) when (sum > 0)
+        {
+            sum++;
+        }
+        finally
+        {
+            sum++;
+        }
+        return sum;
+    }
+
+    // The second exception passes native frames, which have to be unwound after the first one was caught
+    private static class FailsAfterCatch<T>
+    {
+        public static int Value = 1;
+
+        static FailsAfterCatch()
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                s_int += CatchAtDepth(i, 0);
+            }
+            throw new ApplicationException();
+        }
+    }
+
+    [MethodImpl(NoInlining)]
+    private static void UseFailingClass<T>()
+    {
+        s_int = 0;
+        TypeInitializationException e = Assert.Throws<TypeInitializationException>(() => { s_int += FailsAfterCatch<T>.Value; });
+        Assert.IsType<ApplicationException>(e.InnerException);
+        Assert.Equal(300, s_int);
+    }
+
+    [Fact]
+    public static void ResumingAfterCatches()
+    {
+        for (int i = 0; i < WarmUp; i++)
+        {
+            for (int kind = 0; kind < 5; kind++)
+            {
+                Assert.Equal(100 + kind, CatchAtDepth(i % 4, kind));
+            }
+            Assert.Equal(5 + i % 4, CatchAtDepth(i % 4, 5));
+        }
+        for (int i = 0; i < 20; i++)
+        {
+            int expected = 0;
+            for (int depth = 0; depth <= i; depth++)
+            {
+                expected += 100 + depth % 5 + 2;
+            }
+            Assert.Equal(expected, CatchInEachFrame(i));
+            Assert.Equal(Compiled.KeepValues(x => 100 + x, i % 5, i * 0.75), Compiled.KeepValues(x => CatchAtDepth(3, x), i % 5, i * 0.75));
+        }
+        UseFailingClass<int>();
+        UseFailingClass<string>();
+
+        // The native stack must not grow
+        Thread thread = new Thread(() =>
+        {
+            for (int i = 0; i < 20_000; i++)
+            {
+                Assert.Equal(100, CatchAtDepth(i % 2, 0));
+            }
+        }, 512 * 1024);
+        thread.Start();
+        thread.Join();
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Bit counting instructions
+
+    // The leading zeros, the trailing zeros and the set bits
+    private static (int, int, int) CountBits(ulong value, int bits)
+    {
+        int leading = 0, trailing = 0, set = 0;
+        while (leading < bits && ((value >> (bits - 1 - leading)) & 1) == 0) leading++;
+        while (trailing < bits && ((value >> trailing) & 1) == 0) trailing++;
+        for (int i = 0; i < bits; i++) set += (int)((value >> i) & 1);
+        return (leading, trailing, set);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CountBits(ulong value, int[] results)
+    {
+        results[0] = BitOperations.LeadingZeroCount((uint)value);
+        results[1] = BitOperations.TrailingZeroCount((uint)value);
+        results[2] = BitOperations.PopCount((uint)value);
+        results[3] = BitOperations.LeadingZeroCount(value);
+        results[4] = BitOperations.TrailingZeroCount(value);
+        results[5] = BitOperations.PopCount(value);
+        results[6] = (int)long.LeadingZeroCount((long)value);
+        results[7] = int.TrailingZeroCount((int)value);
+        results[8] = (int)nuint.PopCount((nuint)value);
+        results[9] = byte.LeadingZeroCount((byte)value);
+        results[10] = sbyte.TrailingZeroCount((sbyte)value);
+        results[11] = short.PopCount((short)value);
+        results[12] = BitOperations.Log2((uint)value);
+        results[13] = BitOperations.Log2(value);
+    }
+
+    [Fact]
+    public static void BitCounting()
+    {
+        int[] results = new int[14];
+        ulong random = 88172645463325252;
+        for (int i = 0; i < WarmUp + 2000; i++)
+        {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            ulong value = i < 64 ? 1ul << i : i < 128 ? (1ul << (i - 64)) - 1 : i < 192 ? ulong.MaxValue << (i - 128) : random >> (i % 64) << (i % 7);
+            CountBits(value, results);
+            (int, int, int) r32 = CountBits((uint)value, 32), r64 = CountBits(value, 64), r16 = CountBits((ushort)value, 16), r8 = CountBits((byte)value, 8);
+            Assert.Equal(r32, (results[0], results[1], results[2]));
+            Assert.Equal(r64, (results[3], results[4], results[5]));
+            Assert.Equal((r64.Item1, r32.Item2), (results[6], results[7]));
+            Assert.Equal(IntPtr.Size == 8 ? r64.Item3 : r32.Item3, results[8]);
+            Assert.Equal((r8.Item1, r8.Item2, r16.Item3), (results[9], results[10], results[11]));
+            Assert.Equal((31 - Math.Min(r32.Item1, 31), 63 - Math.Min(r64.Item1, 63)), (results[12], results[13]));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Dynamic methods, which are freed when nobody uses them any more, and the marshalling code of P/Invoke methods
+
+    private class DynamicMethodTarget
+    {
+        public int Value;
+        public virtual int Add(int i) => Value + i;
+    }
+
+    // int M(DynamicMethodTarget target, int count)
+    // {
+    //     int sum = 0;
+    //     try { for (int i = 0; i < count; i++) sum += target.Add(i) + "constant".Length; }
+    //     catch (NullReferenceException) { sum = -constant; }
+    //     return sum;
+    // }
+    private static Func<DynamicMethodTarget, int, int> CreateDynamicMethod(int constant)
+    {
+        // The name of the owner matches DOTNET_Interpreter in the project files
+        DynamicMethod method = new DynamicMethod("InterpreterOptimizerDynamic", typeof(int), new[] { typeof(DynamicMethodTarget), typeof(int) }, typeof(InterpreterOptimizer), skipVisibility: true);
+        ILGenerator il = method.GetILGenerator();
+        LocalBuilder sum = il.DeclareLocal(typeof(int));
+        LocalBuilder i = il.DeclareLocal(typeof(int));
+        Label condition = il.DefineLabel();
+        Label body = il.DefineLabel();
+        il.BeginExceptionBlock();
+        il.Emit(OpCodes.Br, condition);
+        il.MarkLabel(body);
+        il.Emit(OpCodes.Ldloc, sum);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, i);
+        il.Emit(OpCodes.Callvirt, typeof(DynamicMethodTarget).GetMethod("Add"));
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldstr, "constant" + constant);
+        il.Emit(OpCodes.Callvirt, typeof(string).GetProperty("Length").GetMethod);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, sum);
+        il.Emit(OpCodes.Ldloc, i);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, i);
+        il.MarkLabel(condition);
+        il.Emit(OpCodes.Ldloc, i);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Blt, body);
+        il.BeginCatchBlock(typeof(NullReferenceException));
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldc_I4, -constant);
+        il.Emit(OpCodes.Stloc, sum);
+        il.EndExceptionBlock();
+        il.Emit(OpCodes.Ldloc, sum);
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<Func<DynamicMethodTarget, int, int>>();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UseDynamicMethod(int constant, int calls)
+    {
+        Func<DynamicMethodTarget, int, int> method = CreateDynamicMethod(constant);
+        DynamicMethodTarget target = new DynamicMethodTarget { Value = constant };
+        int length = ("constant" + constant).Length;
+        for (int i = 0; i < calls; i++)
+        {
+            Assert.Equal((constant + length) * 5 + 10, method(target, 5));
+            Assert.Equal(0, method(null, 0));
+        }
+        Assert.Equal(-constant, method(null, 1));
+    }
+
+    [Fact]
+    public static void DynamicMethods()
+    {
+        UseDynamicMethod(1, WarmUp);
+
+        // Methods that are freed before, while and after the optimizer compiles them. Their descriptors are used again.
+        for (int i = 2; i < 200; i++)
+        {
+            UseDynamicMethod(i, i % 50);
+            if (i % 20 == 0)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+        }
+    }
+
+    private ref struct ByteReader
+    {
+        private readonly ReadOnlySpan<byte> _bytes;
+        private int _position;
+
+        public ByteReader(ReadOnlySpan<byte> bytes, int position)
+        {
+            _bytes = bytes;
+            _position = position;
+        }
+
+        public int ReadInt32()
+        {
+            int value = (_bytes[_position] << 24) | (_bytes[_position + 1] << 16) | (_bytes[_position + 2] << 8) |
+                _bytes[_position + 3];
+            _position += 4;
+            return value;
+        }
+
+        public int Position => _position;
+    }
+
+    private static int s_byteIndex;
+    private static byte[] s_bytes;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BigInt32(byte[] b, int p) => (b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint LittleUInt32(byte[] b, int p) =>
+        b[p] | ((uint)b[p + 1] << 8) | ((uint)b[p + 2] << 16) | ((uint)b[p + 3] << 24);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long BigInt64(byte[] b, int p)
+    {
+        uint high = ((uint)b[p] << 24) | ((uint)b[p + 1] << 16) | ((uint)b[p + 2] << 8) | b[p + 3];
+        uint low = ((uint)b[p + 4] << 24) | ((uint)b[p + 5] << 16) | ((uint)b[p + 6] << 8) | b[p + 7];
+        return (long)(((ulong)high << 32) | low);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BigUInt16(ReadOnlySpan<byte> b, int p) => (b[p] << 8) + b[p + 1];
+
+    // The sign of the 32-bit value is in the upper half of the result.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long BigSigned(byte[] b, int p) => (b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | (long)b[p + 3];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint BigConstantIndex(byte[] b) =>
+        BinaryPrimitives.ReadUInt32BigEndian(b) ^ (((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | b[3]);
+
+    // These are not neighbors.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WrongBytes(byte[] b, byte[] other, int p) =>
+        ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 3] << 8) | b[p + 2]) ^
+        ((b[p] << 24) | (b[p + 1] << 16) | (other[p + 2] << 8) | b[p + 3]);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int StoreIndex(byte[] b, int p)
+    {
+        try
+        {
+            return (b[s_byteIndex = p] << 24) | (b[s_byteIndex = p + 1] << 16) | (b[s_byteIndex = p + 2] << 8) |
+                b[s_byteIndex = p + 3];
+        }
+        catch (IndexOutOfRangeException)
+        {
+            return s_byteIndex;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BigInt32InTry(byte[] b, int p)
+    {
+        int value = -1;
+        try
+        {
+            value = (b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3];
+        }
+        catch (IndexOutOfRangeException)
+        {
+            value--;
+        }
+        return value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int StoreByte(int p) =>
+        (s_bytes[p] << 24) | (s_bytes[p + 1] << 16) | ((s_bytes[p + 3] = 7) << 8) | s_bytes[p + 3];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe int PointerInt32(byte* b, int p)
+    {
+        try
+        {
+            return (b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3];
+        }
+        catch (NullReferenceException)
+        {
+            return -1;
+        }
+    }
+
+    private static ulong ReadBytes(byte[] b, int p, int count, bool isBigEndian)
+    {
+        ulong value = 0;
+        for (int i = 0; i < count; i++)
+        {
+            value = (value << 8) | b[isBigEndian ? p + i : p + count - 1 - i];
+        }
+        return value;
+    }
+
+    [Fact]
+    public static unsafe void IntegersFromBytes()
+    {
+        byte[] b = new byte[20];
+        byte[] other = new byte[20];
+        for (int i = 0; i < b.Length; i++)
+        {
+            b[i] = (byte)(i * 37 + 129);
+            other[i] = (byte)(i * 11);
+        }
+        s_bytes = (byte[])b.Clone();
+
+        for (int i = 0; i < WarmUp; i++)
+        {
+            int p = i % (b.Length - 8);
+            int expected = (int)ReadBytes(b, p, 4, true);
+            Assert.Equal(expected, BigInt32(b, p));
+            Assert.Equal((uint)ReadBytes(b, p, 4, false), LittleUInt32(b, p));
+            Assert.Equal((long)ReadBytes(b, p, 8, true), BigInt64(b, p));
+            Assert.Equal((int)ReadBytes(b, p, 2, true), BigUInt16(b, p));
+            Assert.Equal((long)(expected & ~0xFF) | b[p + 3], BigSigned(b, p));
+            Assert.Equal(0u, BigConstantIndex(b));
+            Assert.Equal(((b[p + 3] ^ other[p + 2]) << 8) | (b[p + 2] ^ b[p + 3]), WrongBytes(b, other, p));
+            Assert.Equal(expected, BigInt32InTry(b, p));
+            Assert.Equal(expected, StoreIndex(b, p));
+            Assert.Equal((s_bytes[p] << 24) | (s_bytes[p + 1] << 16) | 0x707, StoreByte(p));
+            fixed (byte* pointer = b)
+            {
+                Assert.Equal(expected, PointerInt32(pointer, p));
+                Assert.Equal(expected, PointerInt32(pointer + b.Length, p - b.Length));
+            }
+            Assert.Equal(-1, PointerInt32(null, 5));
+
+            ByteReader reader = new ByteReader(b, p);
+            Assert.Equal(expected, reader.ReadInt32());
+            Assert.Equal((int)ReadBytes(b, p + 4, 4, true), reader.ReadInt32());
+            Assert.Equal(p + 8, reader.Position);
+        }
+
+        // Only a part of the bytes exists, or the index overflows.
+        foreach (int p in new[] { b.Length - 3, b.Length - 1, b.Length, -1, -3, int.MaxValue, int.MaxValue - 2, int.MinValue })
+        {
+            Assert.Throws<IndexOutOfRangeException>(() => BigInt32(b, p));
+            Assert.Throws<IndexOutOfRangeException>(() => LittleUInt32(b, p));
+            Assert.Throws<IndexOutOfRangeException>(() => BigInt64(b, p));
+            Assert.Throws<IndexOutOfRangeException>(() => new ByteReader(b, p).ReadInt32());
+            Assert.Equal(-2, BigInt32InTry(b, p));
+            int first = p;
+            while ((uint)first < (uint)b.Length)
+            {
+                first++;
+            }
+            Assert.Equal(first, StoreIndex(b, p));
+        }
+        Assert.Throws<NullReferenceException>(() => BigInt32(null, 0));
+    }
+
+    private enum SmallKind : byte
+    {
+        None,
+        First,
+        Last = 200,
+    }
+
+    private struct PackedFields
+    {
+        public SmallKind Kind;
+        public sbyte Signed;
+        public short Id;
+        public bool Flag;
+        public string Name;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static PackedFields ReadPackedFields(byte[] b, int p)
+    {
+        PackedFields fields = default;
+        fields.Kind = (SmallKind)b[p];
+        if (fields.Kind != SmallKind.None)
+        {
+            fields.Signed = (sbyte)b[p + 1];
+            fields.Id = (short)((b[p + 2] << 8) | b[p + 3]);
+        }
+        fields.Flag = fields.Signed < 0;
+        return fields;
+    }
+
+    // The fields are separate locals. The stored values have more bits than the fields.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ChangePackedFields(int value, int count)
+    {
+        PackedFields fields = default;
+        fields.Kind = (SmallKind)value;
+        fields.Signed = (sbyte)(value >> 3);
+        fields.Id = (short)(value * 5);
+        PackedFields copy = fields;
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            fields.Kind += 3;
+            fields.Signed -= (sbyte)i;
+            fields.Id = (short)(fields.Id << 1);
+            fields.Flag ^= fields.Id > copy.Id;
+            try
+            {
+                sum += fields.Flag ? (int)fields.Kind : fields.Signed;
+                if (fields.Id == 0)
+                {
+                    copy = fields;
+                }
+            }
+            finally
+            {
+                sum += copy.Id;
+            }
+        }
+        return (sum * 31) + (int)fields.Kind + (fields.Signed * 1000) + (fields.Id * 7) + (int)copy.Kind + copy.Signed;
+    }
+
+    private static int ChangePackedFieldsExpected(int value, int count)
+    {
+        int kind = value & 0xFF;
+        int signed = ((value >> 3) << 24) >> 24;
+        int id = ((value * 5) << 16) >> 16;
+        bool flag = false;
+        (int kindCopy, int signedCopy, int idCopy) = (kind, signed, id);
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            kind = (kind + 3) & 0xFF;
+            signed = ((signed - ((i << 24) >> 24)) << 24) >> 24;
+            id = (id << 17) >> 16;
+            flag ^= id > idCopy;
+            sum += flag ? kind : signed;
+            if (id == 0)
+            {
+                (kindCopy, signedCopy, idCopy) = (kind, signed, id);
+            }
+            sum += idCopy;
+        }
+        return (sum * 31) + kind + (signed * 1000) + (id * 7) + kindCopy + signedCopy;
+    }
+
+    [Fact]
+    public static void SmallStructFields()
+    {
+        byte[] b = { 0, 0x81, 0xFF, 0x7F, 200, 0x80, 0x80, 1, 1 };
+        for (int i = 0; i < WarmUp; i++)
+        {
+            PackedFields fields = ReadPackedFields(b, i % 5);
+            bool isEmpty = (i % 5) == 0;
+            Assert.Equal((int)b[i % 5], (int)fields.Kind);
+            Assert.Equal(isEmpty ? 0 : ((b[(i % 5) + 1] << 24) >> 24), (int)fields.Signed);
+            Assert.Equal(isEmpty ? 0 : (((b[(i % 5) + 2] << 24) >> 16) | b[(i % 5) + 3]), (int)fields.Id);
+            Assert.Equal(!isEmpty && (b[(i % 5) + 1] > 127), fields.Flag);
+
+            int value = (i * 0x1234567) - 99;
+            Assert.Equal(ChangePackedFieldsExpected(value, i % 40), ChangePackedFields(value, i % 40));
+        }
+    }
+
+    private struct OneUInt16
+    {
+        public ushort Value;
+    }
+
+    private struct OneByte
+    {
+        public byte Value;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static void FillStack(int value)
+    {
+        Span<int> memory = stackalloc int[64];
+        memory.Fill(value);
+        GC.KeepAlive(memory[value & 63].GetType());
+    }
+
+    // The JIT reads x and y as int32, but the stores write only one or two bytes
+    [MethodImpl(NoInlining)]
+    private static int StoreStructToSmallLocal(int value)
+    {
+        OneUInt16 field;
+        field.Value = (ushort)value;
+        short x = 0;
+        Unsafe.As<short, OneUInt16>(ref x) = field;
+        return x;
+    }
+
+    [MethodImpl(NoInlining)]
+    private static unsafe bool StoreStructToSmallLocalPointer(int value)
+    {
+        OneByte field;
+        field.Value = (byte)value;
+        sbyte y;
+        *(OneByte*)&y = field;
+        return y < 0;
+    }
+
+    [Fact]
+    public static void SmallLocalsFromStructs()
+    {
+        for (int i = 0; i < WarmUp; i++)
+        {
+            int value = i * 0x1235;
+            FillStack(i * 0x1234567);
+            Assert.Equal((value << 16) >> 16, StoreStructToSmallLocal(value));
+            FillStack(i * -0x1234567);
+            Assert.Equal((value & 0x80) != 0, StoreStructToSmallLocalPointer(value));
+        }
+    }
+
+    [Fact]
+    public static void MarshalledPInvokes()
+    {
+        for (int i = 0; i < WarmUp; i++)
+        {
+            string text = new string('x', i % 100);
+            Assert.Equal(text.Length, (int)(OperatingSystem.IsWindows() ? Native.StringLengthWindows(text) : Native.StringLengthUnix(text)));
+        }
     }
 }

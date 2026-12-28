@@ -8360,22 +8360,11 @@ void Debugger::DeleteInterceptContext(void *pContext)
 }
 
 
-// Get the frame point for an exception handler
+// Get the frame pointer for an exception handler. pStack is the address that GetFramePointerForDebugger returns for the
+// frame with the handler, see GetSpForDiagnosticReporting.
 FramePointer GetHandlerFramePointer(BYTE *pStack)
 {
-    FramePointer handlerFP;
-
-#if !defined(TARGET_ARM) && !defined(TARGET_ARM64)
-    // Refer to the comment in DispatchUnwind() to see why we have to add
-    // sizeof(LPVOID) to the handler ebp.
-    handlerFP = FramePointer::MakeFramePointer(LPVOID(pStack + sizeof(void*)));
-#else
-    // ARM is similar to IA64 in that it uses the establisher frame as the
-    // handler. in this case we don't need to add sizeof(void*) to the FP.
-    handlerFP = FramePointer::MakeFramePointer((LPVOID)pStack);
-#endif // TARGET_ARM
-
-    return handlerFP;
+    return FramePointer::MakeFramePointer((LPVOID)pStack);
 }
 
 //

@@ -2582,12 +2582,15 @@ void MarkInlinedCallFrameAsEHHelperCall(Frame* pFrame)
     pInlinedCallFrame->m_Datum = (PTR_PInvokeMethodDesc)((TADDR)pInlinedCallFrame->m_Datum | (TADDR)InlinedCallFrameMarker::ExceptionHandlingHelper);
 }
 
+// Get the address that identifies the frame for the debugger, see GetRegdisplayStackMark.
 static TADDR GetSpForDiagnosticReporting(REGDISPLAY *pRD)
 {
 #ifdef ESTABLISHER_FRAME_ADDRESS_IS_CALLER_SP
     TADDR sp = CallerStackFrame::FromRegDisplay(pRD).SP;
 #if defined(TARGET_X86)
-    sp -= sizeof(TADDR); // For X86 we want the address 1 pointer into the callee.
+    // For X86 we want the address of the return address. The method pops it and its stack arguments.
+    EECodeInfo codeInfo(GetControlPC(pRD));
+    sp -= codeInfo.GetCodeManager()->GetStackParameterSize(&codeInfo) + sizeof(TADDR);
 #endif // defined(TARGET_X86)
     return sp;
 #else

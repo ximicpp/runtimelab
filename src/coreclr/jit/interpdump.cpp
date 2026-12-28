@@ -15,6 +15,7 @@
 
 #include "intopsshared.h"
 #include "interpdump.h"
+#include "interpmethod.h"
 
 static const char* const s_interpOpNames[] = {
 #define OPDEF(name, str, len, dvars, svars, argType) str,
@@ -44,7 +45,7 @@ static const int s_interpOpSVars[] = {
 // precedes the opcodes (ConvertOffset in interpreter/compiler.cpp).
 static uint32_t interpConvertOffset(int32_t offset)
 {
-    return offset * sizeof(int32_t) + sizeof(void*);
+    return offset * sizeof(int32_t) + sizeof(InterpByteCodeStart);
 }
 
 // Print the trailing immediates of an instruction. Branches encode their target as a

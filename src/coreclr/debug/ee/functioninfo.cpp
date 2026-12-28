@@ -2027,11 +2027,16 @@ void DebuggerMethodInfo::CreateDJIsForMethodDesc(MethodDesc * pMethodDesc)
 #ifdef FEATURE_INTERPRETER
                 if (codeAddr != itr->GetNativeCode())
                 {
-                    // Frames from before the optimization of an interpreted method still run its first bytecode
+                    // Frames from before the optimization of an interpreted method still run its first bytecode, or a version
+                    // of it that starts at a loop
                     InterpByteCodeStart* pReplacedCode = reinterpret_cast<InterpByteCodeStart*>(codeAddr)->Method->pReplacedCode;
                     if (pReplacedCode != NULL)
                     {
                         CreateInitAndAddJitInfo(*itr, (TADDR)pReplacedCode, &unusedDjiWasCreated);
+                        for (InterpByteCodeStart* pOsrCode = VolatileLoad(&pReplacedCode->Method->pOsrCode); pOsrCode != NULL; pOsrCode = pOsrCode->Method->pOsrCode)
+                        {
+                            CreateInitAndAddJitInfo(*itr, (TADDR)pOsrCode, &unusedDjiWasCreated);
+                        }
                     }
                 }
 #endif // FEATURE_INTERPRETER

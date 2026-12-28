@@ -2492,6 +2492,79 @@ public unsafe class StackWalkTests
         Assert.Equal(icfAddr, stackWalk.GetFrameAddress(frames[^1]).Value);
     }
 
+    // Only the first interpreted frame can be an exception filter. InterpreterFrame.FilterVariables is absent from the
+    // data descriptor of older runtimes that support StackWalk version 1.
+    [Theory]
+    [InlineData(0x0060_0000ul, false, 0x0060_0000ul)]
+    [InlineData(0x0060_0000ul, true, 0x0050_0100ul)]
+    [InlineData(0ul, false, 0x0050_0000ul)]
+    [InlineData(null, false, 0x0050_0000ul)]
+    public void InterpretedFilter_FramePointerIsStackOfItsMethod(ulong? filterVariables, bool filterCallsMethod, ulong expectedFramePointer)
+    {
+        const ulong FilterStack = 0x0050_0000;
+        const ulong CalleeStack = 0x0050_0100;
+        ulong interpreterFrameAddr = 0;
+        ulong filterFrameAddr = 0;
+        MockFrameBuilder? frames = null;
+        TestPlaceholderTarget target = CreateTarget(
+            new MockTarget.Architecture { IsLittleEndian = true, Is64Bit = true },
+            _ => { },
+            frameBuilder => frames = frameBuilder,
+            runtimeArchitecture: RuntimeInfoArchitecture.RiscV64,
+            configureTarget: targetBuilder =>
+            {
+                TargetTestHelpers helpers = targetBuilder.MemoryBuilder.TargetTestHelpers;
+                int pointerSize = helpers.PointerSize;
+                MockMemorySpace.BumpAllocator allocator = targetBuilder.MemoryBuilder.CreateAllocator(0x0020_0000, 0x0020_1000);
+
+                MockInterpMethodContextFrame top = frames!.AddInterpMethodContextFrame(parentPtr: 0, ip: 0x0040_1000, stack: FilterStack);
+                filterFrameAddr = top.Address;
+                if (filterCallsMethod)
+                {
+                    MockInterpMethodContextFrame callee = frames.AddInterpMethodContextFrame(parentPtr: top.Address, ip: 0x0040_2000, stack: CalleeStack);
+                    top.NextPtr = callee.Address;
+                    top = callee;
+                }
+
+                Layout<MockFramedMethodFrame> fmfLayout = frames.FramedMethodFrameLayout;
+                int topOffset = fmfLayout.Size;
+                int isFaultingOffset = topOffset + pointerSize;
+                int filterVariablesOffset = isFaultingOffset + pointerSize;
+                Dictionary<string, Target.FieldInfo> interpreterFrameFields = new(TargetTestHelpers.CreateTypeInfo(fmfLayout).Fields)
+                {
+                    [nameof(Data.InterpreterFrame.TopInterpMethodContextFrame)] = new() { Offset = topOffset },
+                    [nameof(Data.InterpreterFrame.IsFaulting)] = new() { Offset = isFaultingOffset },
+                };
+                if (filterVariables is not null)
+                    interpreterFrameFields[nameof(Data.InterpreterFrame.FilterVariables)] = new() { Offset = filterVariablesOffset };
+
+                uint size = (uint)(filterVariablesOffset + pointerSize);
+                MockMemorySpace.HeapFragment interpreterFrame = allocator.Allocate(size, "InterpreterFrame");
+                MockFramedMethodFrame fmf = fmfLayout.Create(interpreterFrame);
+                fmf.Identifier = MockFrameBuilder.InterpreterFrameIdentifierValue;
+                helpers.WritePointer(interpreterFrame.Data.AsSpan(topOffset, pointerSize), top.Address);
+                helpers.WritePointer(interpreterFrame.Data.AsSpan(filterVariablesOffset, pointerSize), filterVariables ?? 0);
+                interpreterFrameAddr = interpreterFrame.Address;
+
+                targetBuilder.AddTypes(new Dictionary<DataType, Target.TypeInfo>
+                {
+                    [DataType.InterpreterFrame] = new() { Fields = interpreterFrameFields, Size = size },
+                });
+            });
+
+        FrameHelpers frameHelpers = new(target);
+        ContextHolder<RISCV64Context> context = new();
+        frameHelpers.SetContextToInterpMethodContextFrame(context, target.ProcessedData.GetOrAdd<Data.InterpreterFrame>(interpreterFrameAddr));
+        Assert.Equal(expectedFramePointer, context.FramePointer.Value);
+
+        if (filterCallsMethod)
+        {
+            frameHelpers.InterpreterVirtualUnwind(context);
+            Assert.Equal(filterFrameAddr, context.StackPointer.Value);
+            Assert.Equal(filterVariables!.Value, context.FramePointer.Value);
+        }
+    }
+
     // InterpreterFrame.Continuation is absent from the data descriptor of older runtimes that
     // support StackWalk version 1; scanning must then report nothing instead of failing.
     [Theory]
@@ -3329,7 +3402,8 @@ public unsafe class StackWalkTests
                 frame2 = frameBuilder.AddInterpMethodContextFrame(parentPtr: 0, ip: ip2, stack: fp2).Address;
                 frame1 = frameBuilder.AddInterpMethodContextFrame(parentPtr: frame2, ip: ip1, stack: fp1).Address;
                 frame0 = frameBuilder.AddInterpMethodContextFrame(parentPtr: frame1, ip: 0, stack: 0).Address;
-            });
+            },
+            runtimeArchitecture: RuntimeInfoArchitecture.Wasm);
 
         ContextHolder<WasmContext> context = new();
         context.StackPointer = new TargetPointer(frame0);
@@ -3398,6 +3472,7 @@ public unsafe class StackWalkTests
                 parent = frameBuilder.AddInterpMethodContextFrame(parentPtr: 0, ip: parentIp, stack: parentStack).Address;
                 frame = frameBuilder.AddInterpMethodContextFrame(parentPtr: parent, ip: bytecodeIp, stack: 0x0006_1000).Address;
             },
+            runtimeArchitecture: RuntimeInfoArchitecture.Arm64,
             executionManager: executionManager.Object);
 
         ContextHolder<ARM64Context> context = new();
@@ -3430,6 +3505,7 @@ public unsafe class StackWalkTests
                 root = frameBuilder.AddInterpMethodContextFrame(parentPtr: 0, ip: 0, stack: 0).Address;
                 frame = frameBuilder.AddInterpMethodContextFrame(parentPtr: root, ip: bytecodeIp, stack: 0x0006_1000).Address;
             },
+            runtimeArchitecture: RuntimeInfoArchitecture.Arm64,
             executionManager: executionManager.Object);
 
         ContextHolder<ARM64Context> context = new();
@@ -3441,8 +3517,8 @@ public unsafe class StackWalkTests
     }
 
     // EnumGcRefsForManagedFrame on an interpreted frame mirrors TGcInfoDecoder<InterpreterGcInfoEncoding>::GetStackSlot
-    // (gcinfodecoder.cpp): the GC info is decoded with the interpreter encoding, stack slots are relative to the frame
-    // pointer (the InterpMethodContextFrame's pStack), and slots at or above the pStack of an active callee
+    // (gcinfodecoder.cpp): the GC info is decoded with the interpreter encoding, stack slots are relative to the
+    // InterpMethodContextFrame's pStack, and slots at or above the pStack of an active callee
     // (pNext with a non-null ip) belong to the callee's argument area and are not reported by the caller.
     private const ulong InterpGcBytecodeIp = 0x0005_1020;
     private const ulong InterpGcStack = 0x0006_1000;
@@ -3460,7 +3536,7 @@ public unsafe class StackWalkTests
     private static ulong InterpGcObject(int spOffset) => 0x0009_0000 + (ulong)spOffset;
 
     // calleeIp: null for no callee (pNext == NULL); otherwise the ip of the callee InterpMethodContextFrame.
-    private static List<StackRefData> EnumerateInterpreterFrameGcRefs(ulong? calleeIp, ulong calleeStack, out Mock<IGCInfo> gcInfo)
+    private static List<StackRefData> EnumerateInterpreterFrameGcRefs(ulong? calleeIp, ulong calleeStack, out Mock<IGCInfo> gcInfo, ulong framePointer = InterpGcStack)
     {
         MockTarget.Architecture arch = new() { IsLittleEndian = true, Is64Bit = true };
         CodeBlockHandle cbh = new(new TargetPointer(0x0007_0000));
@@ -3524,7 +3600,7 @@ public unsafe class StackWalkTests
         ContextHolder<RISCV64Context> context = new();
         context.InstructionPointer = new TargetCodePointer(InterpGcBytecodeIp);
         context.StackPointer = new TargetPointer(frame);
-        context.FramePointer = new TargetPointer(InterpGcStack);
+        context.FramePointer = new TargetPointer(framePointer);
 
         GcScanContext scanContext = new(target, resolveInteriorPointers: false);
         new GcScanner(target).EnumGcRefsForManagedFrame(context, cbh, new GcSlotEnumerationOptions { IsActiveFrame = false }, scanContext);
@@ -3554,6 +3630,15 @@ public unsafe class StackWalkTests
         Assert.Equal(GcScanFlags.GC_CALL_INTERIOR | GcScanFlags.GC_CALL_PINNED, refs[2].Flags);
         gcInfo.Verify(g => g.DecodeInterpreterGCInfo(It.IsAny<TargetPointer>(), It.IsAny<uint>()), Times.Once);
         gcInfo.Verify(g => g.DecodePlatformSpecificGCInfo(It.IsAny<TargetPointer>(), It.IsAny<uint>()), Times.Never);
+    }
+
+    // The frame pointer of an interpreted exception filter is the stack of its method. The slots are in its own stack.
+    [Fact]
+    public void EnumGcRefs_InterpretedFilter_ReportsSlotsOfOwnStack()
+    {
+        List<StackRefData> refs = EnumerateInterpreterFrameGcRefs(calleeIp: null, calleeStack: 0, out _, framePointer: InterpGcStack - 0x1000);
+
+        AssertInterpreterSlots(refs, 0, 8, 16, 24);
     }
 
     [Fact]

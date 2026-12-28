@@ -74,11 +74,11 @@ internal class GcScanner
             else if (isInterpreted)
             {
                 // Mirrors TGcInfoDecoder<InterpreterGcInfoEncoding>::GetStackSlot (gcinfodecoder.cpp): interpreter
-                // slots are always frame-relative, where the frame pointer is the InterpMethodContextFrame's stack.
+                // slots are always relative to the InterpMethodContextFrame's stack.
                 if (slot.SpBase != 2)
                     continue;
 
-                TargetPointer addr = new(context.FramePointer.Value + (ulong)(long)slot.SpOffset);
+                TargetPointer addr = new(GetInterpreterStack(context).Value + (ulong)(long)slot.SpOffset);
                 if (IsInInterpreterCalleeFrame(context, addr))
                     continue;
 
@@ -124,6 +124,11 @@ internal class GcScanner
             }
         }
     }
+
+    // The stack pointer of an interpreted frame is its InterpMethodContextFrame. The frame pointer of an exception filter
+    // is not its own stack, but that of its method.
+    private TargetPointer GetInterpreterStack(IPlatformAgnosticContext context)
+        => _target.ProcessedData.GetOrAdd<Data.InterpMethodContextFrame>(context.StackPointer).Stack;
 
     // A slot in the argument area of an active callee belongs to the callee's frame and is not reported
     // by the caller. The stack pointer of an interpreted frame is its InterpMethodContextFrame.

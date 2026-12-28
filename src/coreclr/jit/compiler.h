@@ -5998,6 +5998,11 @@ private:
                         bool                  forceInline,
                         InlineResult*         inlineResult);
 
+#ifdef TARGET_INTERP
+    bool impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method, unsigned methAttr, CORINFO_METHOD_INFO* methInfo);
+    bool impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken);
+#endif // TARGET_INTERP
+
     void impCheckCanInline(GenTreeCall*           call,
                            uint8_t                candidateIndex,
                            CORINFO_METHOD_HANDLE  fncHandle,
@@ -7906,6 +7911,9 @@ public:
 
     PhaseStatus optCloneLoops();
     PhaseStatus optRangeCheckCloning();
+#ifdef TARGET_INTERP
+    PhaseStatus optCombineByteLoads();
+#endif // TARGET_INTERP
     PhaseStatus optBoundsCheckCoalesce();
     void optCloneLoop(FlowGraphNaturalLoop* loop, LoopCloneContext* context);
     PhaseStatus optUnrollLoops(); // Unrolls loops (needs to have cost info)
@@ -11587,7 +11595,7 @@ public:
 #endif
         }
 
-#ifdef FEATURE_ON_STACK_REPLACEMENT
+#if defined(FEATURE_ON_STACK_REPLACEMENT) || defined(TARGET_INTERP)
         bool IsOSR() const
         {
             return jitFlags->IsSet(JitFlags::JIT_FLAG_OSR);

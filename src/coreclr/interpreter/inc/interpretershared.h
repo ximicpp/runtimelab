@@ -120,36 +120,7 @@ enum class CalliFlags : int32_t
     None = 0,
     SuppressGCTransition = 1 << 1, // The call is marked by the SuppressGCTransition attribute
     PInvoke = 1 << 2, // The call is a PInvoke call
-};
-
-struct InterpIntervalMapEntry
-{
-    uint32_t startOffset = 0;
-    uint32_t countBytes = 0; // If count is 0 then this is the end marker.
-};
-
-struct InterpAsyncSuspendData
-{
-    CORINFO_AsyncResumeInfo resumeInfo;
-
-    COMPILER_SHARED_TYPE(CORINFO_CLASS_HANDLE, DPTR(MethodTable), continuationTypeHnd);
-
-    InterpIntervalMapEntry* zeroedLocalsIntervals; // This will be used for the locals we need to keep live.
-    InterpIntervalMapEntry* liveLocalsIntervals; // Following the end of this struct is the array of InterpIntervalMapEntry for live locals
-    CorInfoContinuationFlags flags;
-    int32_t keepAliveOffset; // Only needed if we have a generic context to keep alive
-    InterpByteCodeStart* methodStartIP;
-    COMPILER_SHARED_TYPE(CORINFO_CLASS_HANDLE, DPTR(MethodTable), asyncMethodReturnType);
-    int32_t asyncMethodReturnTypePrimitiveSize; // 0 if not primitive, otherwise size in bytes
-    int32_t continuationArgOffset;
-    int32_t returnValueContinuationDataSize; // Aligned size of the return value in continuation data (0 if void). Live locals start after this offset.
-    int32_t returnValueVarStackOffset; // Interpreter stack offset of the return value var (valid only when returnValueContinuationDataSize > 0)
-
-    COMPILER_SHARED_TYPE(CORINFO_METHOD_HANDLE, DPTR(MethodDesc), captureSyncContextMethod);
-    COMPILER_SHARED_TYPE(CORINFO_METHOD_HANDLE, DPTR(MethodDesc), restoreContextsOnSuspensionMethod);
-
-    // Written into Continuation.State at suspend; matches the JIT encoding.
-    int32_t suspensionPointIndex;
+    Virtual = 1 << 3, // The function pointer comes from the object in the first argument. See InterpVirtualCalliSite.
 };
 
 #endif

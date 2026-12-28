@@ -3554,6 +3554,10 @@ BOOL MethodTable::RunClassInitEx(OBJECTREF *pThrowable)
     // Doing the opposite ( i.e. throwing on fatal and returning on nonfatal)
     // would be more intuitive but it's more convenient the way it is
 
+#ifdef FEATURE_INTERPRETER
+    _ASSERTE(!InterpreterLookahead::IsWorker());
+#endif // FEATURE_INTERPRETER
+
     BOOL fRet = FALSE;
 
     // During the <clinit>, this thread must not be asynchronously
@@ -3622,6 +3626,13 @@ void MethodTable::DoRunClassInitThrowing()
     // Alternately, we could simply NOP out the class initialization. Since the aggressive policy is also the more secure
     // policy, keep this unless it proves intractable to remove all premature classinits in the system.
     EnsureActive();
+
+#ifdef FEATURE_INTERPRETER
+    if (HasClassConstructor())
+    {
+        InterpreterLookahead::AbortIfWorker(); // later, RunClassInitEx would store the exception as an error of the class
+    }
+#endif // FEATURE_INTERPRETER
 
     Thread* pThread = GetThread();
 

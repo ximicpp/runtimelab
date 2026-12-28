@@ -121,6 +121,7 @@ set( JIT_SOURCES
   block.cpp
   boundscheckcoalesce.cpp
   buildstring.cpp
+  byteloads.cpp
   codegencommon.cpp
   codegenlinear.cpp
   compiler.cpp

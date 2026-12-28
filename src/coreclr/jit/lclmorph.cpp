@@ -1936,15 +1936,15 @@ private:
             if (indir->IsPartialLclFld(m_compiler))
             {
                 lclNodeFlags |= GTF_VAR_USEASG;
+            }
 
-                // A partial def of a small-typed local can leave upper bits in an
-                // incorrect state. Address-expose such locals to make them
-                // normalize-on-load, ensuring correct upper bits on every read.
-                LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
-                if (varTypeIsSmall(varDsc->TypeGet()) && !varDsc->lvIsStructField)
-                {
-                    m_compiler->lvaSetVarAddrExposed(lclNum DEBUGARG(AddressExposedReason::SMALL_TYPE_PARTIAL_DEF));
-                }
+            // A store to a small-typed local through a LCL_FLD writes no more than the size of the local
+            // and can leave upper bits in an incorrect state. Address-expose such locals to make them
+            // normalize-on-load, ensuring correct upper bits on every read.
+            LclVarDsc* varDsc = m_compiler->lvaGetDesc(lclNum);
+            if (indir->OperIs(GT_STORE_LCL_FLD) && varTypeIsSmall(varDsc->TypeGet()) && !varDsc->lvIsStructField)
+            {
+                m_compiler->lvaSetVarAddrExposed(lclNum DEBUGARG(AddressExposedReason::SMALL_TYPE_PARTIAL_DEF));
             }
         }
 

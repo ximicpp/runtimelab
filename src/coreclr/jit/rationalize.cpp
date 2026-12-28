@@ -2203,6 +2203,35 @@ void Rationalizer::SanityCheckRational()
 
 #endif // DEBUG
 
+#ifdef TARGET_INTERP
+//------------------------------------------------------------------------
+// IsRedundantSmallCast: Is the operand of a cast to a small integer type extended already?
+//
+// Arguments:
+//    cast - The cast. If its operand is a load, the type of the load can change.
+//
+// Notes:
+//    Most of these casts disappear in morph, but not if there is a range check between the cast and the load. The
+//    native targets load and extend with one instruction, see ContainCheckCast. The interpreter has no such pass.
+//
+bool Rationalizer::IsRedundantSmallCast(GenTreeCast* cast)
+{
+    GenTree* const  value = cast->CastOp();
+    const var_types type  = cast->CastToType();
+    if (m_compiler->opts.OptimizationDisabled() || (JitConfig.JitInterpSmallFields() == 0) || cast->gtOverflow() ||
+        !varTypeIsSmall(type) || (genActualType(value) != TYP_INT))
+    {
+        return false;
+    }
+    if (value->OperIs(GT_IND, GT_LCL_FLD) && (genTypeSize(value) == genTypeSize(type)))
+    {
+        value->ChangeType(type);
+        return true;
+    }
+    return IntegralRange::ForType(type).Contains(IntegralRange::ForNode(value, m_compiler));
+}
+#endif // TARGET_INTERP
+
 Compiler::fgWalkResult Rationalizer::RewriteNode(GenTree** useEdge, Compiler::GenTreeStack& parentStack)
 {
     assert(useEdge != nullptr);
@@ -2397,6 +2426,15 @@ Compiler::fgWalkResult Rationalizer::RewriteNode(GenTree** useEdge, Compiler::Ge
             {
                 m_compiler->fgSimpleLowerCastOfSmpOp(BlockRange(), node->AsCast());
             }
+#ifdef TARGET_INTERP
+            if (!use.IsDummyUse() && IsRedundantSmallCast(node->AsCast()))
+            {
+                GenTree* const value = node->AsCast()->CastOp();
+                BlockRange().Remove(node);
+                use.ReplaceWith(value);
+                node = value;
+            }
+#endif // TARGET_INTERP
             break;
 
         case GT_BSWAP16:

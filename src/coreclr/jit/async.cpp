@@ -2369,6 +2369,27 @@ CallDefinitionInfo AsyncTransformation::CanonicalizeCallDefinition(BasicBlock*  
         // ensure this in impStoreStruct.
         noway_assert(retbufArg->GetNode()->OperIs(GT_LCL_ADDR));
 
+#ifdef TARGET_INTERP
+        // Interpreted methods clear the result when they suspend. If an exception is thrown after the resumption, the
+        // local must still have its old value, so store the result in a temp first.
+        if (m_compiler->ehIsInsideNonAsyncContextRestoreRegion(block))
+        {
+            GenTreeLclFld* dest   = retbufArg->GetNode()->AsLclFld();
+            ClassLayout*   layout = m_compiler->typGetObjLayout(call->gtRetClsHnd);
+            unsigned       temp   = m_compiler->lvaGrabTemp(false DEBUGARG("Async result buffer"));
+            m_compiler->lvaSetStruct(temp, layout, false);
+            m_compiler->lvaSetHiddenBufferStructArg(temp);
+
+            GenTree* value = m_compiler->gtNewLclVarNode(temp);
+            GenTree* store =
+                m_compiler->gtNewStoreLclFldNode(dest->GetLclNum(), TYP_STRUCT, layout, dest->GetLclOffs(), value);
+            LIR::AsRange(block).InsertAfter(call, value, store);
+            dest->SetLclNum(temp);
+            dest->AsLclFld()->SetLclOffs(0);
+            DISPTREERANGE(LIR::AsRange(block), store);
+        }
+#endif // TARGET_INTERP
+
         callDefInfo.DefinitionNode = retbufArg->GetNode()->AsLclVarCommon();
     }
 
@@ -3055,7 +3076,12 @@ void AsyncTransformation::FillInDataOnSuspension(const ContinuationLayout&      
         }
         else
         {
+#ifdef TARGET_INTERP
+            // The runtime resumes the bytecode that has been suspended, so nobody needs the address
+            osrAddressToStore = m_compiler->gtNewIconNode(1, TYP_I_IMPL);
+#else
             osrAddressToStore = new (m_compiler, GT_FTN_ENTRY) GenTree(GT_FTN_ENTRY, TYP_I_IMPL);
+#endif
         }
 
         // OSR address needs to be at offset 0 because OSR and tier0 methods

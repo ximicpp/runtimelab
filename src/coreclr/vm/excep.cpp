@@ -6480,6 +6480,9 @@ void UnwindAndContinueRethrowHelperInsideCatch(Frame* pEntryFrame, Exception* pE
     pThread->SetFrame(pEntryFrame);
 
 #ifdef _DEBUG
+#ifdef FEATURE_INTERPRETER
+    if (!InterpreterLookahead::IsWorker()) // UnwindAndContinueRethrowHelperAfterCatch doesn't create the object on these threads
+#endif // FEATURE_INTERPRETER
     {
         CONTRACT_VIOLATION(ThrowsViolation);
         // Call CLRException::GetThrowableFromException to force us to retrieve the THROWABLE
@@ -6569,6 +6572,15 @@ VOID DECLSPEC_NORETURN UnwindAndContinueRethrowHelperAfterCatch(Frame* pEntryFra
     STATIC_CONTRACT_GC_TRIGGERS;
     STATIC_CONTRACT_MODE_ANY;
 
+#ifdef FEATURE_INTERPRETER
+    if (InterpreterLookahead::IsWorker())
+    {
+        // Creating the exception object can run managed code, and the application must not notice the exception
+        Exception::Delete(pException);
+        InterpreterLookahead::AbortIfWorker();
+    }
+#endif // FEATURE_INTERPRETER
+
     GCX_COOP_REGION_BEGIN();
 
     LOG((LF_EH, LL_INFO1000, "UNWIND_AND_CONTINUE caught and will rethrow\n"));
@@ -6611,7 +6623,7 @@ VOID DECLSPEC_NORETURN UnwindAndContinueRethrowHelperAfterCatch(Frame* pEntryFra
 }
 
 #ifdef FEATURE_INTERPRETER
-void ThrowResumeAfterCatchException(TADDR resumeSP, TADDR resumeIP)
+DECLSPEC_NORETURN void ThrowResumeAfterCatchException(TADDR resumeSP, TADDR resumeIP)
 {
     throw ResumeAfterCatchException(resumeSP, resumeIP);
 }

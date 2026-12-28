@@ -927,6 +927,14 @@ void Compiler::fgFindJumpTargets(const BYTE* codeAddr, IL_OFFSET codeSize, Fixed
         compInlineResult->Note(InlineObservation::CALLEE_BEGIN_OPCODE_SCAN);
     }
 
+#ifdef TARGET_INTERP
+    const unsigned inlineeAttr      = isInlining ? impInlineInfo->inlineCandidateInfo->methAttr : 0;
+    const bool     isCompiledCallee = makeInlineObservations && ((inlineeAttr & CORINFO_FLG_COMPILED) != 0) &&
+                                  ((inlineeAttr & CORINFO_FLG_FORCEINLINE) == 0);
+    bool isTooLarge =
+        isCompiledCallee && impIsCompiledCalleeTooLarge(info.compMethodHnd, inlineeAttr, info.compMethodInfo);
+#endif // TARGET_INTERP
+
     CORINFO_RESOLVED_TOKEN resolvedToken;
 
     OPCODE opcode     = CEE_NOP;
@@ -1108,6 +1116,14 @@ void Compiler::fgFindJumpTargets(const BYTE* codeAddr, IL_OFFSET codeSize, Fixed
                     methodHnd   = resolvedToken.hMethod;
                     isIntrinsic = eeIsIntrinsic(methodHnd);
                 }
+
+#ifdef TARGET_INTERP
+                if (isTooLarge && (methodHnd != nullptr) && (opcode == CEE_CALLVIRT) &&
+                    impMayCallBytecode(&resolvedToken))
+                {
+                    isTooLarge = false;
+                }
+#endif // TARGET_INTERP
 
                 if (isIntrinsic)
                 {
@@ -1794,6 +1810,16 @@ void Compiler::fgFindJumpTargets(const BYTE* codeAddr, IL_OFFSET codeSize, Fixed
                 if (makeInlineObservations && (jmpDist < 0))
                 {
                     compInlineResult->Note(InlineObservation::CALLEE_BACKWARD_JUMP);
+
+#ifdef TARGET_INTERP
+                    // The machine code of a loop is faster than its bytecode, even if the loop runs only once. See
+                    // impIsCompiledCalleeTooLarge.
+                    if (isCompiledCallee && (JitConfig.JitInterpInlineCompiledMax() >= 0))
+                    {
+                        compInlineResult->NoteFatal(InlineObservation::CALLSITE_NOT_PROFITABLE_INLINE);
+                        return;
+                    }
+#endif // TARGET_INTERP
                 }
 
                 // Mark the jump target
@@ -2478,6 +2504,15 @@ void Compiler::fgFindJumpTargets(const BYTE* codeAddr, IL_OFFSET codeSize, Fixed
 
     if (makeInlineObservations)
     {
+#ifdef TARGET_INTERP
+        // Before the next observation, which fails if the budget is used up. An attempt must not fail twice.
+        if (isTooLarge)
+        {
+            compInlineResult->NoteFatal(InlineObservation::CALLSITE_NOT_PROFITABLE_INLINE);
+            return;
+        }
+#endif // TARGET_INTERP
+
         compInlineResult->Note(InlineObservation::CALLEE_END_OPCODE_SCAN);
 
         // If there are no return blocks we know it does not return, however if there

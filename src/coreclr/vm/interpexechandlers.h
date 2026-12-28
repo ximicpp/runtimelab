@@ -16,8 +16,19 @@
 // INTOP_GOTO passes to a shared part of several handlers.
 #define HANDLER_PARAMETERS \
     const int32_t* currentIp, int8_t* stack, const char* firstHandler, InterpMethodContextFrame* pFrame, InterpMethod* pMethod, \
-    InterpThreadContext* pThreadContext, InterpreterFrame* pInterpreterFrame, const int32_t* loopStart, uint64_t words1, uint64_t words2
-#define HANDLER_ARGUMENTS ip, stack, firstHandler, pFrame, pMethod, pThreadContext, pInterpreterFrame, loopStart, words1, words2
+    InterpThreadContext* pThreadContext, InterpreterFrame* pInterpreterFrame, const int32_t* loopStart, uint64_t words1, uint64_t words2, \
+    uint64_t lastInteger, VectorRegister lastFloat
+#define HANDLER_ARGUMENTS \
+    ip, stack, firstHandler, pFrame, pMethod, pThreadContext, pInterpreterFrame, loopStart, words1, words2, lastInteger, lastFloat
+
+// The result of the instruction before is not only in its slot, but also in lastInteger or lastFloat, for the forms in
+// interpregisterforms.def. Both are undefined unless the handler before has passed them with INTOP_NEXT_WITH_RESULT.
+typedef float VectorRegister __attribute__((vector_size(8)));
+#if defined(HOST_ARM64) && !defined(_DEBUG)
+#define UNDEFINED_RESULT(integer, vector) __asm__("" : "=r"(integer), "=w"(vector)) // takes no instruction
+#else
+#define UNDEFINED_RESULT(integer, vector) do { (integer) = 0xCDCDCDCDCDCDCDCD; (vector) = (VectorRegister)(integer); } while (0)
+#endif
 
 typedef HANDLER_FUNCTION Handler(HANDLER_PARAMETERS);
 
@@ -71,7 +82,13 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
     [[maybe_unused]] ExceptionClauseArgs* const pExceptionClauseArgs = pInterpreterFrame->GetExceptionClauseArgs(); \
     [[maybe_unused]] const TADDR frameListEnd = (TADDR)pInterpreterFrame - INTERP_FRAME_LIST_SIZE;
 
-#define JUMP_TO_HANDLER(handler) [[clang::musttail]] return (handler)(HANDLER_ARGUMENTS)
+#define JUMP_TO_HANDLER_WITH_RESULT(handler) [[clang::musttail]] return (handler)(HANDLER_ARGUMENTS)
+#define JUMP_TO_HANDLER(handler) \
+    do \
+    { \
+        UNDEFINED_RESULT(lastInteger, lastFloat); \
+        JUMP_TO_HANDLER_WITH_RESULT(handler); \
+    } while (0)
 
 #define INTOP_CASE(op) \
     } \
@@ -79,12 +96,22 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
     { \
         HANDLER_LOCALS
 
-#define INTOP_NEXT \
+#define INTOP_NEXT_USING(jump) \
     do \
     { \
         words1 = ReadBytecodeWords(ip); \
         words2 = ReadBytecodeWords(ip + 2); \
-        JUMP_TO_HANDLER((Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS))); \
+        jump((Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS))); \
+    } while (0)
+#define INTOP_NEXT INTOP_NEXT_USING(JUMP_TO_HANDLER)
+
+// The next instruction can take the result from a register, see LastResult
+#define INTOP_NEXT_WITH_RESULT(result) \
+    do \
+    { \
+        lastInteger = (result).integer; \
+        lastFloat = (result).vector; \
+        INTOP_NEXT_USING(JUMP_TO_HANDLER_WITH_RESULT); \
     } while (0)
 
 // Runs the instruction at ip with a different opcode
@@ -219,7 +246,9 @@ static Handler CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallVirt, C
 
 static NOINLINE HANDLER_FUNCTION ThrowException(HANDLER_PARAMETERS)
 {
-    InterpThrow(pFrame, currentIp, (RuntimeExceptionKind)words1);
+    pFrame->ip = currentIp;
+    pInterpreterFrame->SetIsFaulting(true);
+    DispatchManagedException((RuntimeExceptionKind)words1);
 }
 
 static NOINLINE HANDLER_FUNCTION PollThread(HANDLER_PARAMETERS)
