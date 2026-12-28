@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Xunit;
 
@@ -17,7 +18,8 @@ public class InterpreterCrashReport
     public static void BytecodeOfMethods()
     {
         string coreRoot = Environment.GetEnvironmentVariable("CORE_ROOT")!;
-        if (Directory.GetFiles(coreRoot, "*clrinterpreter*").Length == 0)
+        // The interpreter is a library, or the JIT makes the interpreted code too
+        if (Directory.GetFiles(coreRoot, "*clrinterpreter*").Length == 0 && !IsInterpreted())
         {
             Console.WriteLine("This runtime has no interpreter.");
             return;
@@ -56,6 +58,21 @@ public class InterpreterCrashReport
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    // The stack of the interpreter grows upwards, the native stack grows downwards
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe bool IsInterpreted()
+    {
+        int local;
+        return IsBelow(&local);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe bool IsBelow(int* caller)
+    {
+        int local;
+        return caller < &local;
     }
 
     private static void VerifyReport(string report, bool hasOptimizer)

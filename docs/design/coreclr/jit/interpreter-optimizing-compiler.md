@@ -61,14 +61,18 @@ executable.
 
 As for all `DOTNET_` settings, numbers are hexadecimal.
 
-The subset `clr` contains the optimizer, `clr.interpjit` builds only the optimizer. When fallback is allowed and the optimizer
-cannot be loaded, the runtime logs a message and continues with the original compiler. Only x64 and arm64 support the
-optimizer.
+The subset `clr` contains the optimizer if the runtime contains the interpreter, `clr.interpjit` builds only the optimizer. When
+fallback is allowed and the optimizer cannot be loaded, the runtime logs a message and continues with the original compiler. Only
+x64, arm64, arm32, riscv64 and loongarch64 support the optimizer.
 
 A Release build for a platform with a JIT contains no interpreter by default, so it also needs `-clrinterpreter`. This builds
-everything: `./build.sh clr+libs -rc Release -clrinterpreter` (`build.cmd` on Windows). Delete `artifacts` before adding the switch to
-an existing Release build. Otherwise the trimmer removes a method that interpreted runtime async methods need from
+everything: `./build.sh clr+libs -c Release -clrinterpreter` (`build.cmd` on Windows). With `-rc Release` instead of `-c Release`, all
+libraries except `System.Private.CoreLib` are Debug builds, and their methods are not optimized. Delete `artifacts` before adding the
+switch to an existing Release build. Otherwise the trimmer removes a method that interpreted runtime async methods need from
 `System.Private.CoreLib`.
+
+`artifacts/bin/testhost/net12.0-<os>-Release-<arch>/dotnet app.dll` runs an application with this build. Set
+`DOTNET_JitDisasmSummary=1` and `DOTNET_JitStdOutFile` to list the methods that were optimized, see [Testing](#testing).
 
 The runtime and the optimizer must have the same configuration. A Checked optimizer in a Release runtime ends in a crash or an
 endless loop without a message, because `InterpMethod` and the numbers of the opcodes differ.
@@ -81,9 +85,13 @@ are emitted and no thread is created. Some changes to the interpreter apply in a
 - Loads and stores through a pointer with an address below 64 KB throw `NullReferenceException`, see [Null checks](#null-checks).
   Before, only address zero did, and other small addresses ended the process.
 - Indirect calls and delegate calls remember the methods of the entry points that they have called.
+- Calls between interpreted methods, and between interpreted and compiled methods, take fewer steps. Most virtual methods of boxed
+  structs are called without the unboxing stub.
+- The interpreter's own compiler is faster.
 - Calls remember the bytecode of their target, see [Call sites](#call-sites).
 - On 64-bit platforms, the interpreter stack of a thread can grow to 8 MB, see [Frame](#frame).
-- Each instruction has its own function on arm64 if the C++ compiler supports it, see [Execution](#execution).
+- Each instruction has its own function on arm64 and linux-x64 if the C++ compiler supports it (on linux-x64, clang 22 or newer), see
+  [Execution](#execution).
 
 On osx-arm64, these changes make most interpreted code faster. The main loop of an application took 2 to 14 % less time, with up to
 4 MB more memory. Of the 17 micro benchmarks in `src/tests/JIT/interpreter/Benchmarks`, 15 took less time than before and two took
@@ -91,8 +99,12 @@ more: `Strings` 18 % and `Collections` 5 %.
 
 The effect depends on the form of the loop. On windows-x64, where MSVC compiles a plain `switch`, the same 17 micro benchmarks took
 1 % more time than before with MSVC 19.44 and 9 % less with MSVC 19.52 (geometric means, on virtual machines with an EPYC 9V74 and
-an EPYC 9V45). For linux-x64, there is only an estimate: the form with computed goto was built with clang on the same Mac, and 25
-small programs needed 3 % fewer cycles than with the interpreter before these changes in that form.
+an EPYC 9V45). On linux-x64, where clang 18 compiles a loop with computed goto, they took 6 % less time, and `FixedPoint` took 2 %
+more (on a virtual machine with a Xeon).
+
+With clang 22 or newer, linux-x64 uses functions instead of that loop. They take less time, also when the optimizer is off: about 6 %
+less than the loop in the 17 micro benchmarks and in 25 small programs (clang 23, on a virtual machine with a Xeon). With optimized
+bytecode, it is about 23 % and 22 % less, mostly because of the pairs of instructions.
 
 ## Two-step compilation
 
@@ -400,6 +412,28 @@ RyuJIT folds field offsets into addresses, so an access through a null reference
 load and store opcodes treat every address in the null area as a null reference. The limit is 64 KB (1 KB on wasm), as for access
 violations in compiled code. RyuJIT emits explicit null checks for larger offsets.
 
+### Integers from bytes
+
+Code that decodes messages reads integers in the byte order of the network, with `BinaryPrimitives` or with shifts of single
+bytes. `GT_BSWAP` and `GT_BSWAP16` have opcodes. A phase of this target, `optCombineByteLoads` in `byteloads.cpp`, replaces a tree
+such as `(b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]` by one load of 2, 4 or 8 bytes and a swap if it is needed.
+
+- The range checks of the first and the last byte stay and run before the load, so the exceptions are the same.
+- The bytes have to be neighbors even if the computation of an index overflows. The compiler knows this for elements of arrays, for
+  indices that are checked in the same tree, and for constant offsets of an address.
+- Volatile loads are not combined, and nothing that other code can see may happen between the loads.
+- All loads have to be in one expression. A reader that moves its position after each byte is not improved.
+
+### Small integers
+
+The slot of a local has room for all 32 bits of a small integer. When RyuJIT splits a struct into separate locals, it treats their
+small fields like registers: a stored value can have any upper bits, and the reads that need an extended value have a cast. So a
+field with a slot of its own is stored and read as an `int32`. Fields that stay inside of the struct are stored with the size of
+the field.
+
+RyuJIT leaves some casts of small loads in the code, for example if a range check is between the cast and the load, because native
+targets load and extend with one instruction. `Rationalizer::IsRedundantSmallCast` finds them, and they are removed for this target.
+
 ### Hardware-dependent members
 
 A result must not change when a method is optimized. Tier 0 calls members such as `Vector128.IsHardwareAccelerated`,
@@ -432,29 +466,30 @@ The information uses the existing encoder and decoder, with offsets relative to 
 
 An object can stay alive until the method that used it returns. That is allowed, and the JIT does the same without optimizations.
 Inlining makes it more visible, because the references of the inlined method then belong to its caller. Some tests expect that an
-object is collected earlier. The optimizer therefore writes null to the slot of a dead reference (`InterpCodeGen::ClearDeadRefs`).
-This happens before a call of a method, when all live ranges are known:
+object is collected earlier. The optimizer therefore gives the GC a table of the slots whose reference is dead during a call
+(`InterpCodeGen::BuildDeadRefTable`, `InterpDeadSlots`). In its marking phase, the GC writes null into the slots that are dead at the
+address of a frame before it reports them, so the method itself has no instructions for it, and a slot always holds null or an object
+that is alive:
 
-- The slot of a local is cleared if its last use is over and the next local in this slot has not started. If the call writes its
-  result directly to the slot, the slot is cleared as well, but only for the single definition of an ordinary local outside of
-  protected regions.
-- A temporary is cleared if it is on the free list before the arguments are set up.
-- Where paths join, a slot counts as cleared only if it was cleared on all of them. The blocks of a loop are not emitted yet when its
-  first block is, but the first emission pass has recorded what they use. A call clears what died before it, so the first call in the
-  loop clears only the slots that are used behind the last call on the way back. References that are already dead before the loop are
-  cleared at the end of the block that enters it, so that not every iteration does that.
-- One instruction clears all slots that are next to each other.
-- The live ranges have no holes. In an OSR method, a local can have a value in the copy of the first iteration and another one in the
-  loop, but none at the start of the loop. Therefore, the first call in a loop also clears a local in the middle of its range if it
-  is not live at the start of the block and has not been used in the block.
+- The slot of a local is dead between its last use and the start of the next local in this slot. In a loop, it is also dead between
+  two parts of the live range of the same local.
+- The slot of a temporary is dead while it is on the free list.
+- Only calls of methods are in the table. A reference can stay alive while a method allocates or waits at a GC poll in a loop.
+- An entry never includes a filter or a handler, because other code of the method can be waiting for the same slot.
+
+A frame that waits for a callee has the same address as the instruction after the call. The destination of the call has no valid value
+at the first time and can hold a live reference at the second. The table therefore counts in halves of a bytecode slot. While an
+interpreted callee is active, the frame counts as half a slot before the return address. Without an interpreted callee, the frame can
+be at either of the two, so the return address of a call only belongs to an entry if the slot is dead at the next instruction as well.
+
+When a catch block has returned, the frame still has the address of the call that has thrown, until the thread continues behind the
+catch block. A local that the catch block has stored can be dead at this call. Therefore, the GC writes nothing into the frames above
+an exception that is being handled.
 
 Pinned and address-exposed locals, byrefs, structs, filters and handlers are left alone, so some objects still live until the method
-returns. The first version of a method doesn't clear anything. The test
-`InterpreterGcLifetime` checks that dead objects are collected and that live ones survive.
-
-The JIT already computes the lifetimes, and reporting them would also save zeroing the slots. The difficulty is that an interpreter
-frame that waits for a callee has the same code offset as the instruction after the call. The destination of the call has no valid
-value at the first time, and must be reported at the second. The stack walk would have to tell the two apart.
+returns. The first version of a method has no table. The test `InterpreterGcLifetime` checks that dead objects are collected and that
+live ones survive. In Checked builds of the optimizer, `CheckDeadRefTable` proves for each method from the final bytecode that no
+slot in the table is read before it is written again.
 
 ### Exceptions
 
@@ -515,23 +550,31 @@ first. Otherwise the handler would see the cleared local when the call fails aft
   can use the slot for another local.
 - Crash reports tell for each interpreted method whether the initial or the optimized bytecode ran.
 - Profilers and event listeners get the compilation events for every version of a method, as with the JIT.
+- Where each instruction has its own function, most of these functions save no frame pointer. Tools that follow the frame pointers
+  don't see `InterpExecMethod` then, but the rest of the stack is right.
 
 ## Execution
 
 ### One function per instruction
 
 A compiler sees the execution loop as one function with hundreds of cases. It has to keep `ip`, the stack and the frame in the same
-registers in all of them, and saves registers that only a few cases need. On arm64, if the C++ compiler supports the attributes
-`preserve_none` and `musttail`, each instruction is a function instead, and ends with a jump to the function of the next one. The
-state of the interpreter is in the argument registers. The next 16 bytes of bytecode are in registers too, so most operands need no
-load. A function that makes a rare call, for example to throw an exception, jumps to another function for it and needs no frame of
-its own.
+registers in all of them, and saves registers that only a few cases need. On arm64 and linux-x64, if the C++ compiler supports the
+attributes `preserve_none` and `musttail`, each instruction is a function instead, and ends with a jump to the function of the next
+one. The state of the interpreter is in the argument registers. On arm64, the next 16 bytes of bytecode are in registers too, so
+most operands need no load. On x64, where instructions can use operands in memory, it is only the opcode. A function that makes a
+rare call, for example to throw an exception, jumps to another function for it and needs no frame of its own.
+
+On x64, the time also depends on the positions of the functions in memory: the same machine code took up to twice as long in some
+small loops when only the order of the functions was different. So each function starts at a multiple of 64 bytes, and with the load
+of its first operand, see `READ_FIRST_OPERAND`.
 
 The opcodes in published bytecode contain the distance of the function from the first one, so that a dispatch does not read a
 table: `InterpEncodeOpcodes` adds it, and `InterpGetOpcode` removes it.
 
 The source of the instructions is the same for both forms. Macros such as `INTOP_CASE` and `INTOP_NEXT` make it a case of the loop
-or a function, see `interpexechandlers.h`. All other platforms use the loop.
+or a function, see `interpexechandlers.h`. All other platforms use the loop, and so do Debug builds: without optimizations, the
+functions are too large for the distances in the opcodes. The same is true with the undefined behavior sanitizer. On x64, builds with
+the address sanitizer use the loop too, because the functions don't compile there.
 
 ### Call sites
 
@@ -667,7 +710,7 @@ of methods that the interpreter can execute.
 ## Direction: one compiler
 
 The experiment aims at the third way, to find out how good it can get. `FEATURE_JIT_AS_INTERP_BACKEND` builds a runtime that has
-nothing to fall back on. It is implemented for x64 and arm64 and off by default. Nothing is removed from the repository until the
+nothing to fall back on. It is implemented for x64, arm64, arm32, riscv64 and loongarch64 and off by default. Nothing is removed from the repository until the
 results have been discussed, see [Decision](#decision).
 
 This command builds such a runtime, a Checked one with the interpreter:

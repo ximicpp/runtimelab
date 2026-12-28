@@ -531,7 +531,9 @@ public class InterpreterCallSites
         {
             Assert.Equal(10, Depth(new Node(), 10));
         }
-        var thread = new Thread(() => Assert.Equal(20_000, Depth(new Node(), 20_000)), 256 * 1024 * 1024);
+        // The interpreter's own stack has 1 MB on 32-bit platforms, and 8 MB on the others
+        int depth = IntPtr.Size == 4 ? 10_000 : 20_000;
+        var thread = new Thread(() => Assert.Equal(depth, Depth(new Node(), depth)), 256 * 1024 * 1024);
         thread.Start();
         thread.Join();
     }

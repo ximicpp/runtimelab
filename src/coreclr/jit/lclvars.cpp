@@ -2307,8 +2307,8 @@ void Compiler::lvaSetVarAddrExposed(unsigned varNum DEBUGARG(AddressExposedReaso
     varDsc->SetAddressExposed(true DEBUGARG(reason));
 
 #ifdef TARGET_INTERP
-    // The code that took the address can be in front of the loop that an OSR method starts with, so it goes away. Without
-    // this mark, a single write that is left would look dead.
+    // The code that took the address can be in front of the loop that an OSR method starts with, so it goes away.
+    // Without this mark, a single write that is left would look dead.
     varDsc->lvImplicitlyReferenced |= varDsc->lvIsOSRLocal;
 #endif
 

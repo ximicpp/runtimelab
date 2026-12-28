@@ -7918,6 +7918,9 @@ public:
 
     PhaseStatus optCloneLoops();
     PhaseStatus optRangeCheckCloning();
+#ifdef TARGET_INTERP
+    PhaseStatus optCombineByteLoads();
+#endif // TARGET_INTERP
     PhaseStatus optBoundsCheckCoalesce();
     void optCloneLoop(FlowGraphNaturalLoop* loop, LoopCloneContext* context);
     PhaseStatus optUnrollLoops(); // Unrolls loops (needs to have cost info)

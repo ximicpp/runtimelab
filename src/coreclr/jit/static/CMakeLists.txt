@@ -49,6 +49,8 @@ if (FEATURE_STATIC_INTERPRETER_OPTIMIZER)
         g_NumSlimHeaders=g_interpOptimizerNumSlimHeaders
         g_NumFatHeaders=g_interpOptimizerNumFatHeaders
         MethodSet=InterpOptimizerMethodSet
+        EnsureInstructionSetFlagsAreValid=InterpOptimizerEnsureInstructionSetFlagsAreValid
+        Set64BitInstructionSetVariants=InterpOptimizerSet64BitInstructionSetVariants
     )
     if (FEATURE_PERFTRACING AND FEATURE_PERFTRACING_DISABLE_THREADS)
         # This adds instructions to intops.def, on browsers more than elsewhere

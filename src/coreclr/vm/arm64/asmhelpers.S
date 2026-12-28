@@ -3385,11 +3385,13 @@ NESTED_ENTRY CallInterpreterFunclet, _TEXT, NoHandler
 NESTED_END CallInterpreterFunclet, _TEXT
 
 // ------------------------------------------------------------------
-// Call the function in x4, which runs interpreted code. x0-x3 are its arguments. x5 is the address of a variable that receives
-// the frame pointer that ResumeInterpExecLoop needs.
+// Call the function in x4, which runs interpreted code. It has the calling convention preserve_none, so all callee-saved registers
+// are saved here. The registers for the arguments of such a function depend on the compiler. So its arguments, x0-x3, are stored in
+// this frame, see INTERP_EXEC_LOOP_ARGUMENTS_OFFSET. x5 is the address of a variable that receives the frame pointer that
+// ResumeInterpExecLoop needs.
 NESTED_ENTRY CallInterpExecLoop, _TEXT, NoHandler
 
-    PROLOG_SAVE_REG_PAIR_INDEXED fp, lr, -160
+    PROLOG_SAVE_REG_PAIR_INDEXED fp, lr, -192
     PROLOG_SAVE_REG_PAIR x19, x20, 16
     PROLOG_SAVE_REG_PAIR x21, x22, 32
     PROLOG_SAVE_REG_PAIR x23, x24, 48
@@ -3402,6 +3404,8 @@ NESTED_ENTRY CallInterpExecLoop, _TEXT, NoHandler
     str     fp, [x5]
 
 ALTERNATE_ENTRY CallInterpExecLoopAgain
+    stp     x0, x1, [fp, #160]
+    stp     x2, x3, [fp, #176]
     blr     x4
 
     EPILOG_STACK_RESTORE
@@ -3414,7 +3418,7 @@ ALTERNATE_ENTRY CallInterpExecLoopAgain
     EPILOG_RESTORE_REG_PAIR d10, d11, 112
     EPILOG_RESTORE_REG_PAIR d12, d13, 128
     EPILOG_RESTORE_REG_PAIR d14, d15, 144
-    EPILOG_RESTORE_REG_PAIR_INDEXED fp, lr, 160
+    EPILOG_RESTORE_REG_PAIR_INDEXED fp, lr, 192
     EPILOG_RETURN
 
 NESTED_END CallInterpExecLoop, _TEXT

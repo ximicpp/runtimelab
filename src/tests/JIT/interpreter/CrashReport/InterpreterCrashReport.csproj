@@ -6,9 +6,16 @@
     <CLRTestTargetUnsupported Condition="'$(TargetsWindows)' == 'true' or '$(TargetsMobile)' == 'true'">true</CLRTestTargetUnsupported>
     <!-- Test expects corerun, and the interpreter is CoreCLR-VM specific -->
     <NativeAotIncompatible>true</NativeAotIncompatible>
+    <!-- Precompiled methods are not interpreted -->
+    <CrossGenTest>false</CrossGenTest>
     <Nullable>enable</Nullable>
     <Optimize>true</Optimize>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Tells the test whether the runtime has the interpreter -->
+    <CLRTestEnvironmentVariable Include="DOTNET_Interpreter" Value="InterpreterCrashReport:*" />
+  </ItemGroup>
   <ItemGroup>
     <Compile Include="InterpreterCrashReport.cs" />
   </ItemGroup>

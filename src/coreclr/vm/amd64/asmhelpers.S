@@ -1949,6 +1949,54 @@ NESTED_ENTRY CallInterpreterFunclet, _TEXT, NoHandler
 
 NESTED_END CallInterpreterFunclet, _TEXT
 
+// ------------------------------------------------------------------
+// Call the function in r8, which runs interpreted code. It has the calling convention preserve_none, so all callee-saved registers
+// are saved here. The registers for the arguments of such a function depend on the compiler. So its arguments, rdi, rsi, rdx and
+// rcx, are stored in this frame, see INTERP_EXEC_LOOP_ARGUMENTS_OFFSET. r9 is the address of a variable that receives the frame
+// pointer that ResumeInterpExecLoop needs.
+NESTED_ENTRY CallInterpExecLoop, _TEXT, NoHandler
+
+        push_nonvol_reg rbp
+        mov     rbp, rsp
+        push_nonvol_reg rbx
+        push_nonvol_reg r12
+        push_nonvol_reg r13
+        push_nonvol_reg r14
+        push_nonvol_reg r15
+        alloc_stack     (5 * 8)
+        set_cfa_register rbp, 16
+        mov     [r9], rbp
+
+ALTERNATE_ENTRY CallInterpExecLoopAgain
+        mov     [rbp - 9 * 8], rdi
+        mov     [rbp - 8 * 8], rsi
+        mov     [rbp - 7 * 8], rdx
+        mov     [rbp - 6 * 8], rcx
+        call    r8
+
+        lea     rsp, [rbp - 5 * 8]
+        set_cfa_register rsp, (7 * 8)
+        pop_nonvol_reg r15
+        pop_nonvol_reg r14
+        pop_nonvol_reg r13
+        pop_nonvol_reg r12
+        pop_nonvol_reg rbx
+        pop_nonvol_reg rbp
+        ret
+
+NESTED_END CallInterpExecLoop, _TEXT
+
+// ------------------------------------------------------------------
+// Call the function in r8 again, as if CallInterpExecLoop called it. The native frames that its first call has created are gone.
+// rdi, rsi, rdx and rcx are its arguments. r9 is the frame pointer of CallInterpExecLoop. The last argument is on the stack: the
+// lowest address in use, which is that frame pointer or lower to preserve data of the first call.
+LEAF_ENTRY ResumeInterpExecLoop, _TEXT
+        mov     rax, [rsp + 8]
+        mov     rbp, r9
+        lea     rsp, [rax - 10 * 8] // the frame of CallInterpExecLoop is below its frame pointer
+        jmp     C_FUNC(CallInterpExecLoopAgain)
+LEAF_END ResumeInterpExecLoop, _TEXT
+
 NESTED_ENTRY AsyncHelpers_ResumeInterpreterContinuation, _TEXT, NoHandler
         PROLOG_WITH_TRANSITION_BLOCK
 

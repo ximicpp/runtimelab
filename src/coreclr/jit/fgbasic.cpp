@@ -931,7 +931,8 @@ void Compiler::fgFindJumpTargets(const BYTE* codeAddr, IL_OFFSET codeSize, Fixed
     const unsigned inlineeAttr      = isInlining ? impInlineInfo->inlineCandidateInfo->methAttr : 0;
     const bool     isCompiledCallee = makeInlineObservations && ((inlineeAttr & CORINFO_FLG_COMPILED) != 0) &&
                                   ((inlineeAttr & CORINFO_FLG_FORCEINLINE) == 0);
-    bool isTooLarge = isCompiledCallee && impIsCompiledCalleeTooLarge(info.compMethodHnd, inlineeAttr, info.compMethodInfo);
+    bool isTooLarge =
+        isCompiledCallee && impIsCompiledCalleeTooLarge(info.compMethodHnd, inlineeAttr, info.compMethodInfo);
 #endif // TARGET_INTERP
 
     CORINFO_RESOLVED_TOKEN resolvedToken;

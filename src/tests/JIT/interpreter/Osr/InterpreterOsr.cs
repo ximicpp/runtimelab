@@ -40,7 +40,7 @@ public unsafe class InterpreterOsr
     {
         return !TestLibrary.CoreClrConfigurationDetection.IsAnyJitStress &&
             Environment.GetEnvironmentVariable("DOTNET_InterpOSR") != "0" &&
-            HasLibrary("clrinterpreter") &&
+            (HasLibrary("clrinterpreter") || IsInterpreted()) &&
             HasLibrary("clrjit_universal_interp_" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant());
     }
 
@@ -63,7 +63,7 @@ public unsafe class InterpreterOsr
         {
             Assert.True(IsInterpreted(), "The runtime ignores the settings for the interpreter");
         }
-        else
+        else if (!IsInterpreted())
         {
             Console.WriteLine("The runtime has no interpreter. The JIT runs these tests.");
         }

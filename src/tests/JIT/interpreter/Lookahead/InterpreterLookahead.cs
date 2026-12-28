@@ -24,24 +24,41 @@ public class InterpreterLookahead
 {
     private static long CompiledByOtherThreads => JitInfo.GetCompiledMethodCount(currentThread: false) - JitInfo.GetCompiledMethodCount(currentThread: true);
 
-    // The interpreter is not a part of every build. Runtimes without a JIT contain it, for others it is a library.
+    // The interpreter is not a part of every build. Runtimes without a JIT contain it, for others it is a library, or the
+    // JIT makes the interpreted code too.
     private static bool HasInterpreter => !RuntimeFeature.IsDynamicCodeCompiled ||
-        Directory.GetFiles(Path.GetDirectoryName(typeof(object).Assembly.Location), "*clrinterpreter*").Length != 0;
+        Directory.GetFiles(Path.GetDirectoryName(typeof(object).Assembly.Location), "*clrinterpreter*").Length != 0 ||
+        IsInterpreted();
 
-    // Gives the background threads time to compile what they can
-    private static void WaitForOtherThreads(long count = 1)
+    // The stack of the interpreter grows upwards, the native stack grows downwards
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe bool IsInterpreted()
     {
-        long expected = CompiledByOtherThreads + count;
-        for (int i = 0; i < 200 && CompiledByOtherThreads < expected; i++)
+        int local;
+        return IsBelow(&local);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static unsafe bool IsBelow(int* caller)
+    {
+        int local;
+        return caller < &local;
+    }
+
+    // Gives the background threads time to compile what they can: until they have been idle for as long as the compilation of
+    // 100 methods takes. That can be seconds on a slow or busy machine.
+    private static void WaitForOtherThreads()
+    {
+        if (!HasInterpreter)
         {
-            Thread.Sleep(10);
+            return;
         }
-        // If the framework is interpreted too, these threads also compile its methods. Wait until nothing is left.
+        double pause = 100 * JitInfo.GetCompilationTime().TotalMilliseconds / JitInfo.GetCompiledMethodCount();
         long last;
         do
         {
             last = CompiledByOtherThreads;
-            Thread.Sleep(50);
+            Thread.Sleep((int)Math.Clamp(pause, 500, 10_000));
         }
         while (CompiledByOtherThreads != last);
     }
@@ -91,7 +108,7 @@ public class InterpreterLookahead
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long CallMethods(out int result)
     {
-        WaitForOtherThreads(count: 10);
+        WaitForOtherThreads();
         long before = JitInfo.GetCompiledMethodCount(currentThread: true);
         result = First0(1) + First1(1) + First2(1) + First3(1);
         return JitInfo.GetCompiledMethodCount(currentThread: true) - before;
@@ -126,7 +143,7 @@ public class InterpreterLookahead
     public static void CalleesOfMethodsWithExtendedILAreCompiledInAdvance()
     {
         Assert.Equal(0, SynchronizedMethod(false) + AsyncMethod(false).Result);
-        WaitForOtherThreads(count: 2);
+        WaitForOtherThreads();
         long before = JitInfo.GetCompiledMethodCount(currentThread: true);
         int result = SynchronizedMethod(true) + AsyncMethod(true).Result;
         long compiled = JitInfo.GetCompiledMethodCount(currentThread: true) - before;

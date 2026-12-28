@@ -675,6 +675,46 @@ public class InterpreterGcLifetime
         return sum;
     }
 
+    private static readonly int[] s_two = { 1, 2 };
+
+    private static readonly Comparison<int> s_collectAndThrow = (a, b) =>
+    {
+        GC.Collect();
+        throw new InvalidOperationException();
+    };
+
+    // The call that throws is the last code of the try block. The call behind it starts at its return address and doesn't
+    // need `node`, but the handler does. The callee usually has machine code.
+    [MethodImpl(Separate)]
+    private static int LiveInCatch(int rounds)
+    {
+        int sum = 0;
+        for (int i = 0; i < rounds; i++)
+        {
+            Node node = MakeNode(i, null);
+            try
+            {
+                Array.Sort(s_two, s_collectAndThrow);
+            }
+            catch (InvalidOperationException)
+            {
+                sum += Sum(node, null);
+            }
+            ReplaceShared();
+            node = MakeNode(i + 1, null);
+            try
+            {
+                Array.Sort(s_two, s_collectAndThrow);
+            }
+            catch (InvalidOperationException)
+            {
+                sum += Sum(node, null);
+            }
+            ReplaceShared();
+        }
+        return sum;
+    }
+
     // Values that live over a suspension in a loop, next to references that die in every round
     [MethodImpl(Separate)]
     private static async Task<int> LiveAsync(int rounds)
@@ -848,6 +888,7 @@ public class InterpreterGcLifetime
         CheckPoll(PollAsync().GetAwaiter().GetResult());
 
         Assert.Equal(67, LiveAtFirstCall(3));
+        Assert.Equal(33, LiveInCatch(3));
         Assert.Equal(162, LiveAsync(4).GetAwaiter().GetResult());
         Assert.Equal(278, LiveInTryAsync(4).GetAwaiter().GetResult());
     }

@@ -1206,12 +1206,13 @@ NOINLINE static void InterpTryActivateDelayedR2RCode(InterpreterFrame* pInterpre
 #define USE_HANDLER_FUNCTIONS INTERP_USE_HANDLER_FUNCTIONS
 
 // Whether the handlers use the classes in interpexecinstructions.h, which combinations of instructions need. MSVC takes far too long
-// to inline hundreds of them in one function, so the handlers contain the code of the instructions there.
+// to inline hundreds of them in one function, so the handlers contain the code of the instructions there. The same goes for builds
+// without optimizations: with the classes, InterpExecMethod would need more native stack than INTERP_FRAME_LIST_SIZE.
 #ifndef USE_INSTRUCTION_CLASSES
-#if defined(_MSC_VER) && !defined(__clang__)
-#define USE_INSTRUCTION_CLASSES 0
-#else
+#ifdef __OPTIMIZE__ // MSVC never defines this
 #define USE_INSTRUCTION_CLASSES 1
+#else
+#define USE_INSTRUCTION_CLASSES 0
 #endif
 #endif // !USE_INSTRUCTION_CLASSES
 static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations need the classes");
@@ -1390,6 +1391,10 @@ template <typename T> static FORCEINLINE int32_t PopCount(T value)
 }
 
 #ifdef _MSC_VER
+static FORCEINLINE uint16_t ByteSwap(uint16_t value) { return _byteswap_ushort(value); }
+static FORCEINLINE uint32_t ByteSwap(uint32_t value) { return _byteswap_ulong(value); }
+static FORCEINLINE uint64_t ByteSwap(uint64_t value) { return _byteswap_uint64(value); }
+
 static FORCEINLINE int32_t LeadingZeroCount(uint32_t value)
 {
     DWORD index;
@@ -1407,6 +1412,9 @@ template <typename T> static FORCEINLINE int32_t TrailingZeroCount(T value)
     return PopCount((T)(~value & (value - 1)));
 }
 #else
+static FORCEINLINE uint16_t ByteSwap(uint16_t value) { return __builtin_bswap16(value); }
+static FORCEINLINE uint32_t ByteSwap(uint32_t value) { return __builtin_bswap32(value); }
+static FORCEINLINE uint64_t ByteSwap(uint64_t value) { return __builtin_bswap64(value); }
 static FORCEINLINE int32_t LeadingZeroCount(uint32_t value) { return (value != 0) ? __builtin_clz(value) : 32; }
 static FORCEINLINE int32_t LeadingZeroCount(uint64_t value) { return (value != 0) ? __builtin_clzll(value) : 64; }
 static FORCEINLINE int32_t TrailingZeroCount(uint32_t value) { return (value != 0) ? __builtin_ctz(value) : 32; }
@@ -2070,6 +2078,9 @@ void InterpEncodeOpcodes(InterpByteCodeStart* pCode)
     pCode->callFrameSize = canBeRemembered ? pCode->Method->allocaSize : INTERP_ASK_METHOD_FOR_CODE;
 
 #if USE_HANDLER_FUNCTIONS || defined(_DEBUG)
+    // Otherwise, the optimizer comes from a build with other optimization settings, see INTERP_USE_HANDLER_FUNCTIONS
+    _ASSERTE(USE_HANDLER_FUNCTIONS || !pCode->Method->hasCombinedInstructions);
+
     int32_t* ip = const_cast<int32_t*>(pCode->GetByteCodes());
     const int32_t* end = ip + pCode->Method->codeSize;
     while (ip < end)
@@ -5501,7 +5512,8 @@ INTOP_LABEL(HANDLE_CONTINUATION)
 #include "interpexecjops.inl"
 
 #if USE_INSTRUCTION_CLASSES
-                // Runs one or two instructions of interpexecinstructions.h
+                // Runs one or two instructions of interpexecinstructions.h. Only a switch takes the next ip from `end`: Clang 23 keeps `next`
+                // and `taken` in one register, so the next instruction would have to wait for the result of a comparison.
 #define RUN_INSTRUCTIONS(opcode, ...) \
                 INTOP_CASE(opcode) \
                 { \
@@ -5534,7 +5546,7 @@ INTOP_LABEL(HANDLE_CONTINUATION)
                     { \
                         INTOP_EXIT_FRAME_NO_LOCALLOC; \
                     } \
-                    ip += end.next; \
+                    ip += (Instructions::Last::Length != 0) ? Instructions::LastPosition + Instructions::Last::Length : end.next; \
                     INTOP_NEXT_WITH_RESULT(end.result); \
                 }
 #define INTERP_INSTRUCTION(name) RUN_INSTRUCTIONS(INTOP_ ## name, SingleInstruction<Instruction_ ## name>)
@@ -5642,7 +5654,7 @@ static void InitializeOpcodeSlots()
     for (int i = 0; i < INTOP_LAST; i++)
     {
         size_t position = (const char*)handlers[i] - first;
-        // The limit is 1 MB. All handlers together take about 100 KB, and a linker keeps the code of a file together.
+        // The limit is 1 MB. With optimizations, all handlers together take 100 to 200 KB, and they are in one section.
         if (position >= ((size_t)1 << (32 - INTERP_OPCODE_BITS)))
         {
             EEPOLICY_HANDLE_FATAL_ERROR_WITH_MESSAGE(COR_E_EXECUTIONENGINE, W("The handlers of the interpreter are too far apart\n"));
@@ -5652,9 +5664,26 @@ static void InitializeOpcodeSlots()
     s_firstHandler = first;
 }
 
+// The assembly helper CallInterpExecLoop has the arguments of InterpExecLoop in its frame, at this distance from its frame pointer
+#ifdef TARGET_ARM64
+#define INTERP_EXEC_LOOP_ARGUMENTS_OFFSET 160
+#elif defined(TARGET_AMD64)
+#define INTERP_EXEC_LOOP_ARGUMENTS_OFFSET (-9 * 8)
+#endif
+
+struct InterpExecLoopArguments
+{
+    InterpreterFrame* pInterpreterFrame;
+    InterpMethodContextFrame* pFrame;
+    const int32_t* ip;
+    InterpThreadContext* pThreadContext;
+};
+
 // Runs interpreted code until the method of the first frame returns. After a catch, execution resumes in a new call of this
 // function, see InterpResumeAfterCatch. ip is NULL if a thread abort has to be raised at the ip of the frame.
-static void InterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pFrame, const int32_t* ip, InterpThreadContext* pThreadContext)
+//
+// The caller is CallInterpExecLoop. It has saved all registers, so this function doesn't do it again.
+static DISABLE_ASAN HANDLER_FUNCTION InterpExecLoop()
 {
     CONTRACTL
     {
@@ -5662,6 +5691,13 @@ static void InterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodCont
         MODE_COOPERATIVE;
     }
     CONTRACTL_END;
+
+    TADDR callerFP = *(TADDR*)__builtin_frame_address(0);
+    const InterpExecLoopArguments* pArguments = (const InterpExecLoopArguments*)(callerFP + INTERP_EXEC_LOOP_ARGUMENTS_OFFSET);
+    InterpreterFrame* pInterpreterFrame = pArguments->pInterpreterFrame;
+    InterpMethodContextFrame* pFrame = pArguments->pFrame;
+    const int32_t* ip = pArguments->ip;
+    InterpThreadContext* pThreadContext = pArguments->pThreadContext;
 
     MAKE_CURRENT_THREAD_AVAILABLE_EX(pThreadContext->pThread);
 
@@ -5689,6 +5725,11 @@ static void InterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodCont
         int8_t* stack = pFrame->pStack;
         InterpMethod* pMethod = pFrame->startIp->Method;
         pHandler(HANDLER_ARGUMENTS);
+#ifdef TARGET_ARM64
+        // Clang uses x19 as the base pointer of a function with alloca and large or overaligned local variables, but the handler
+        // doesn't preserve it. Then this is an error at compile time (with an empty string, clang doesn't report it).
+        __asm__ volatile("// clobbered" ::: "x19");
+#endif // TARGET_ARM64
 
         if (LIKELY(pThreadContext->interruptedHandler.pHandler == NULL))
         {
@@ -5713,19 +5754,39 @@ static void InterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodCont
 
 // Assembly helpers. The first one calls the function. The second one abandons all native frames that this call has created
 // below resumeSP, and calls the function again. When it returns, the first helper returns.
-typedef void InterpExecLoopFunction(InterpreterFrame*, InterpMethodContextFrame*, const int32_t*, InterpThreadContext*);
+typedef HANDLER_FUNCTION InterpExecLoopFunction();
 extern "C" void CallInterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pFrame, const int32_t* ip, InterpThreadContext* pThreadContext,
     InterpExecLoopFunction* pFunction, TADDR* pResumeFP);
 extern "C" DECLSPEC_NORETURN void ResumeInterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pFrame, const int32_t* ip, InterpThreadContext* pThreadContext,
     InterpExecLoopFunction* pFunction, TADDR resumeFP, TADDR resumeSP);
 
-void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFirstFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs)
+NOINLINE static void InterpExecClauseOrGrowStack(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFirstFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs)
 {
     WRAPPER_NO_CONTRACT;
 
     pInterpreterFrame->SetExceptionClauseArgs(pExceptionClauseArgs);
     const int32_t* ip = StartFirstFrame(pInterpreterFrame, pFirstFrame, pThreadContext, pExceptionClauseArgs);
     CallInterpExecLoop(pInterpreterFrame, pFirstFrame, ip, pThreadContext, &InterpExecLoop, pInterpreterFrame->GetResumeFPAddress());
+}
+
+void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFirstFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs)
+{
+    WRAPPER_NO_CONTRACT;
+
+    // Compiled code comes here for each call of an interpreted method. The rest is in another function, so that this one doesn't
+    // have to save registers.
+    InterpByteCodeStart* pCode = pFirstFrame->startIp;
+    _ASSERTE(pCode->Method->CheckIntegrity());
+    int8_t* pFrameEnd = pFirstFrame->pStack + pCode->Method->allocaSize;
+    if (UNLIKELY((pExceptionClauseArgs != NULL) || (pFrameEnd > pThreadContext->pStackEnd)))
+    {
+        InterpExecClauseOrGrowStack(pInterpreterFrame, pFirstFrame, pThreadContext, pExceptionClauseArgs);
+        return;
+    }
+
+    pInterpreterFrame->SetExceptionClauseArgs(NULL);
+    pThreadContext->pStackPointer = pFrameEnd;
+    CallInterpExecLoop(pInterpreterFrame, pFirstFrame, pCode->GetByteCodes(), pThreadContext, &InterpExecLoop, pInterpreterFrame->GetResumeFPAddress());
 }
 
 void InterpResumeAfterCatch(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pResumeFrame, const int32_t* resumeIP)

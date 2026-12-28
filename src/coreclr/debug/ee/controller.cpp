@@ -5711,6 +5711,18 @@ bool DebuggerStepper::IsRangeAppropriate(ControllerStackInfo *info)
     return false;
 }
 
+// On x64, the frame pointer of a method is its stack pointer. The prolog and stackalloc change it, so a step that goes on
+// in the same method has to take the new one. Otherwise DispatchUnwind doesn't recognize the handlers of the method.
+void DebuggerStepper::UpdateFramePointer(ControllerStackInfo *info)
+{
+    if ((m_fpParentMethod != LEAF_MOST_FRAME) &&
+        !info->m_activeFrame.IsNonFilterFuncletFrame() &&
+        (m_fpParentMethod == info->GetReturnFrame(true).fp))
+    {
+        m_fp = info->m_activeFrame.fp;
+    }
+}
+
 // bool DebuggerStepper::IsInRange()   Given the native offset ip,
 // returns true if ip falls within any of the native offset ranges specified
 // by the array of COR_DEBUG_STEP_RANGEs.
@@ -7945,6 +7957,7 @@ TP_RESULT DebuggerStepper::TriggerPatch(DebuggerControllerPatch *patch,
         if (!TrapStep(&info, m_stepIn))
             TrapStepNext(&info);
 
+        UpdateFramePointer(&info);
         EnableUnwind(m_fp);
         return TPR_IGNORE;
     }
@@ -8183,6 +8196,7 @@ bool DebuggerStepper::TriggerSingleStep(Thread *thread, const BYTE *ip)
         if (!TrapStep(&info, m_stepIn))
             TrapStepNext(&info);
 
+        UpdateFramePointer(&info);
         EnableUnwind(m_fp);
 
         LOG((LF_CORDB,LL_INFO10000, "DS::TSS: Returning false Case 1!\n"));
