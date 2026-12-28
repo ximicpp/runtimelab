@@ -792,7 +792,11 @@ PCODE MethodDesc::JitCompileCode(PrepareCodeConfig* pConfig)
             // Multi-core-jitted code is generated for the default code version at the initial optimization tier, and so is only
             // applicable to the default code version
             NativeCodeVersion codeVersion = pConfig->GetCodeVersion();
-            if (codeVersion.IsDefaultVersion())
+            bool mayUseMulticoreJitCode = codeVersion.IsDefaultVersion();
+        #ifdef FEATURE_INTERPRETER
+            mayUseMulticoreJitCode = mayUseMulticoreJitCode && !pConfig->IsForInterpreterTier1();
+        #endif
+            if (mayUseMulticoreJitCode)
             {
                 bool wasTier0 = false;
                 pCode = GetMulticoreJitCode(pConfig, &wasTier0);
@@ -801,6 +805,16 @@ PCODE MethodDesc::JitCompileCode(PrepareCodeConfig* pConfig)
                 #ifdef FEATURE_TIERED_COMPILATION
                     // Finalize the optimization tier before SetNativeCode() is called
                     bool shouldCountCalls = wasTier0 && pConfig->FinalizeOptimizationTierForTier0LoadOrJit();
+                #endif
+
+                #if defined(FEATURE_INTERPRETER) && !defined(FEATURE_PORTABLE_ENTRYPOINTS)
+                    // The thread that compiled the method has left this to the first call, see JitCompileCodeLocked
+                    bool setInterpreterCode = !InterpreterLookahead::IsWorker() &&
+                        (GetInterpreterCodeFromEntryPointIfPresent(pCode) != pCode);
+                    if (setInterpreterCode)
+                    {
+                        SetInterpreterCodeFromEntryPoint(pCode);
+                    }
                 #endif
 
                     if (pConfig->SetNativeCode(pCode, &pCode))
@@ -815,6 +829,12 @@ PCODE MethodDesc::JitCompileCode(PrepareCodeConfig* pConfig)
                         }
                     #endif
                     }
+                #if defined(FEATURE_INTERPRETER) && !defined(FEATURE_PORTABLE_ENTRYPOINTS)
+                    else if (setInterpreterCode)
+                    {
+                        SetInterpreterCodeFromEntryPoint(pCode);
+                    }
+                #endif
                     pEntry->m_hrResultCode = S_OK;
                     return pCode;
                 }
@@ -1223,9 +1243,15 @@ PCODE MethodDesc::JitCompileCodeLocked(PrepareCodeConfig* pConfig, COR_ILMETHOD_
     // matching SetNativeCodeInterlocked done after
     // JITCachedFunctionSearchStarted)
 #ifdef FEATURE_INTERPRETER
-    if (*pIsInterpreterCode &&
+    bool setInterpreterCode = *pIsInterpreterCode &&
         !pConfig->IsForInterpreterTier1() &&  // UnsafeJitFunction has replaced the bytecode otherwise
-        !InterpreterLookahead::IsWorker())    // the first call does it, see InterpreterLookahead::PublishCode
+        !InterpreterLookahead::IsWorker();    // the first call does it, see InterpreterLookahead::PublishCode
+#ifndef FEATURE_PORTABLE_ENTRYPOINTS
+    // The first call has to take the code from the storage of multi-core JIT. If the method had its bytecode already,
+    // calls of interpreted code would skip the prestub, and the method would never be recorded or optimized.
+    setInterpreterCode = setInterpreterCode && !pConfig->IsForMulticoreJit();
+#endif // !FEATURE_PORTABLE_ENTRYPOINTS
+    if (setInterpreterCode)
     {
         pConfig->GetMethodDesc()->SetInterpreterCodeFromEntryPoint(pCode);
     }
