@@ -711,6 +711,18 @@ static bool IsWidened(var_types type, GenTree* node)
     return (genTypeSize(type) == 8) && (genActualType(node) == TYP_INT);
 }
 
+// Is the value of the node already extended from the given small type to 32 bits?
+bool InterpCodeGen::IsExtendedFrom(var_types type, GenTree* node)
+{
+    assert(varTypeIsSmall(type));
+    if (node->OperIs(GT_LCL_VAR) && IsSmallRegister(m_compiler->lvaGetDesc(node->AsLclVar())))
+    {
+        return false; // The slot can have any bits in its upper part
+    }
+    return (node->OperIsCompare() || node->OperIs(GT_LCL_VAR, GT_LCL_FLD, GT_IND, GT_CAST)) &&
+           !m_compiler->fgCastNeeded(node, type);
+}
+
 static bool IsTruncatingCast(GenTree* node)
 {
     return node->OperIs(GT_CAST) && !node->gtOverflow() && node->TypeIs(TYP_INT) &&
@@ -2886,7 +2898,15 @@ void InterpCodeGen::EmitArg(int32_t dst, CallArg& arg, bool toMachineCode)
         }
         else
         {
-            Emit(LocalLoadOp(type), dst, Use(node));
+            int32_t src = Use(node);
+            if (!IsExtendedFrom(type, node))
+            {
+                Emit(LocalLoadOp(type), dst, src);
+            }
+            else if (src != dst) // See ArgumentSlot
+            {
+                Emit(INTOP_MOV_4, dst, src);
+            }
         }
     }
     else if (toMachineCode && (genTypeSize(type) == 4))
@@ -3012,7 +3032,8 @@ int32_t InterpCodeGen::ArgumentSlot(int32_t index)
         if (arg.GetNode() == info.node)
         {
             bool direct =
-                !isStruct && !varTypeIsSmall(arg.GetSignatureType()) && !IsWidened(arg.GetSignatureType(), info.node);
+                !isStruct && !IsWidened(arg.GetSignatureType(), info.node) &&
+                (!varTypeIsSmall(arg.GetSignatureType()) || IsExtendedFrom(arg.GetSignatureType(), info.node));
             return direct ? slot : -1;
         }
     }
@@ -3245,7 +3266,7 @@ bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
             continue;
         }
         src = UseAs(type, node);
-        if (varTypeIsSmall(type) && !node->IsCnsIntOrI())
+        if (varTypeIsSmall(type) && !node->IsCnsIntOrI() && !IsExtendedFrom(type, node))
         {
             // The callee expects small integers to be extended to 32 bits. The upper half of the register is undefined
             // on x64 and Arm64. RISC-V and LoongArch would need an extension to 64 bits here.

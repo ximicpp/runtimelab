@@ -331,6 +331,7 @@ class InterpCodeGen
     bool      IsSmallInPlace(LclVarDsc* varDsc);
     bool      IsSmallRegister(LclVarDsc* varDsc);
     bool      IsExtendedOnLoad(LclVarDsc* varDsc);
+    bool      IsExtendedFrom(var_types type, GenTree* node);
     bool      IsInParent(LclVarDsc* varDsc);
     int32_t   OsrSlot(unsigned lclNum);
     bool      StaysInOsrSlot(unsigned lclNum);
