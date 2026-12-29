@@ -158,8 +158,14 @@ namespace
         }
         else
         {
-            double low; // the first 8 bytes, whatever they are
-            memcpy(&low, elements, sizeof(low));
+            typedef T Vector __attribute__((vector_size(8)));
+            Vector vector;
+            for (size_t i = 0; i < sizeof(vector) / sizeof(T); i++)
+            {
+                vector[i] = elements[i];
+            }
+            double low; // the asm statement doesn't take short vectors
+            memcpy(&low, &vector, sizeof(low));
             IN_ONE_REGISTER(low);
             memcpy(result, &low, sizeof(low));
             memcpy(result + sizeof(low), (const uint8_t*)elements + sizeof(low), Size - sizeof(low));
