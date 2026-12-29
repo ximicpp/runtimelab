@@ -626,6 +626,11 @@ void InterpCodeGen::EmitVectorFill(int32_t dst, InterpVectorType type, int64_t v
     }
     int32_t parts[2];
     memcpy(parts, bytes, 8);
+    if ((size == 12) || (size == 16))
+    {
+        EmitVectorConstant(dst, {parts[0], parts[1], parts[0], parts[1]}, size);
+        return;
+    }
     Emit(INTOP_J_FILL, dst, parts[0], parts[1], (int32_t)size);
 }
 

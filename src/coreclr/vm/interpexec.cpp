@@ -1546,7 +1546,8 @@ static FORCEINLINE int64_t LoadInterpOperand(const int8_t* stack, int32_t operan
 {
     if ((operand & 1) != 0)
     {
-        return *(const int32_t*)(stack + operand - 1);
+        // The callee ignores the upper half, unless the value stands for a conversion to 64 bits, see EmitHelperCall
+        return *(const uint32_t*)(stack + operand - 1);
     }
     return *(const int64_t*)(stack + operand);
 }

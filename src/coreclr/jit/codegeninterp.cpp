@@ -643,6 +643,32 @@ int32_t InterpCodeGen::Constant(int64_t value, bool is8)
     return temp;
 }
 
+// EmitZeroStruct: Set a struct to zero. Vectors are often read in pieces of 16 bytes. A processor waits longer for a value
+// that it reads in one piece, but has written in two, so vectors are written in such pieces too.
+void InterpCodeGen::EmitZeroStruct(int32_t dst, unsigned size)
+{
+    switch (size)
+    {
+        case 4:
+            Emit(INTOP_LDC_I4_0, dst);
+            break;
+        case 8:
+            Emit(INTOP_LDC_I8_0, dst);
+            break;
+        case 16:
+            Emit(INTOP_J_LDC_16, dst, 0, 0, 0);
+            Emit(0);
+            break;
+        case 32:
+        case 64:
+            Emit(INTOP_J_FILL, dst, 0, 0, (int32_t)size);
+            break;
+        default:
+            Emit(INTOP_INITLOCALS, dst, (int32_t)size);
+            break;
+    }
+}
+
 void InterpCodeGen::EmitConstant(int32_t dst, int64_t value, bool is8)
 {
     if (is8)
@@ -1869,18 +1895,7 @@ void InterpCodeGen::EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout
             EmitInitBlock(addr, data, size);
             return;
         }
-        if (size == 4)
-        {
-            Emit(INTOP_LDC_I4_0, dst);
-        }
-        else if (size == 8)
-        {
-            Emit(INTOP_LDC_I8_0, dst);
-        }
-        else
-        {
-            Emit(INTOP_INITLOCALS, dst, (int32_t)size);
-        }
+        EmitZeroStruct(dst, size);
         return;
     }
     if (data->OperIs(GT_FIELD_LIST))
@@ -2168,7 +2183,16 @@ void InterpCodeGen::EmitBinary(GenTree* node, int32_t dst)
         }
         if (op != INTOP_INVALID)
         {
-            Emit(op, dst, Use(op1), value);
+            const int32_t src = Use(op1);
+            if ((op == INTOP_J_SHL_I8_IMM) && IsTempSlot(src) && IsLastInstr(INTOP_CONV_I8_U4, 3) &&
+                (m_code[m_lastInstr + 1] == src))
+            {
+                const int32_t extended = m_code[m_lastInstr + 2];
+                RemoveLastInstr();
+                Emit(INTOP_J_SHL_I8_U4_IMM, dst, extended, value);
+                return;
+            }
+            Emit(op, dst, src, value);
             return;
         }
     }
@@ -2347,6 +2371,9 @@ void InterpCodeGen::EmitCompareValue(GenTree* node, int32_t dst)
          {INTOP_CEQ_R8, INTOP_INVALID, INTOP_CLT_R8, INTOP_INVALID, INTOP_CGT_R8, INTOP_INVALID, INTOP_CLT_UN_R8,
           INTOP_INVALID, INTOP_CGT_UN_R8, INTOP_INVALID}};
 
+    static const InterpOpcode immOps[2][RC_Count] = {COND_ROW(INTOP_J_C, _I4_IMM),
+                                                     {INTOP_J_CEQ_I8_IMM, INTOP_J_CNE_I8_IMM}};
+
     GenTree*  op1 = node->gtGetOp1();
     GenTree*  op2 = node->gtGetOp2();
     int       t   = TypeIndex(op1->TypeGet());
@@ -2356,8 +2383,24 @@ void InterpCodeGen::EmitCompareValue(GenTree* node, int32_t dst)
     {
         Bailout("floating-point comparison");
     }
+    int32_t imm;
+    if ((t < 2) && IsImm(op1, &imm) && !IsImm(op2, &imm))
+    {
+        std::swap(op1, op2);
+        cond = SwapCond(cond);
+    }
+    if (((t == 0) || ((t == 1) && (cond <= RC_NE))) && IsImm(op2, &imm))
+    {
+        Emit(immOps[t][cond], dst, Use(op1), imm);
+        return;
+    }
     int32_t a = Use(op1);
     int32_t b = Use(op2);
+    if ((t < 2) && (cond == RC_NE))
+    {
+        Emit((t == 0) ? INTOP_J_CNE_I4 : INTOP_J_CNE_I8, dst, a, b);
+        return;
+    }
     if (ops[t][cond] != INTOP_INVALID)
     {
         Emit(ops[t][cond], dst, a, b);
@@ -2757,10 +2800,7 @@ void InterpCodeGen::EmitArg(int32_t dst, CallArg& arg, bool toMachineCode)
         else if (node->IsIntegralConst(0))
         {
             // A zeroed struct is an int constant here, whatever the size of the struct
-            for (unsigned offset = 0; offset < arg.GetSignatureLayout()->GetSize(); offset += 8)
-            {
-                Emit(INTOP_LDC_I8_0, dst + (int32_t)offset);
-            }
+            EmitZeroStruct(dst, roundUp(arg.GetSignatureLayout()->GetSize(), 8));
         }
         else
         {
@@ -2770,9 +2810,15 @@ void InterpCodeGen::EmitArg(int32_t dst, CallArg& arg, bool toMachineCode)
     else if (varTypeIsSmall(type))
     {
         // The callee expects small integers to be extended.
-        if (toMachineCode && node->OperIs(GT_CNS_INT))
+        if (node->OperIs(GT_CNS_INT))
         {
-            EmitToSlot(dst, node);
+            const int32_t value = (int32_t)node->AsIntCon()->IconValue();
+            EmitConstant(dst,
+                         (type == TYP_BYTE)    ? (int8_t)value
+                         : (type == TYP_UBYTE) ? (uint8_t)value
+                         : (type == TYP_SHORT) ? (int16_t)value
+                                               : (uint16_t)value,
+                         /* is8 */ toMachineCode);
         }
         else if (toMachineCode)
         {
@@ -3017,12 +3063,51 @@ void InterpCodeGen::EmitHelperCall(int32_t dst, const CORINFO_CONST_LOOKUP& targ
 {
     static const InterpOpcode ops[] = {INTOP_J_HELPER_0, INTOP_J_HELPER_1, INTOP_J_HELPER_2,
                                        INTOP_J_HELPER_3, INTOP_J_HELPER_4, INTOP_J_HELPER_5};
-    static_assert(ArrLen(ops) == MaxHelperArgs + 1);
-    Emit(ops[count], dst, HelperData(target));
+    static const InterpOpcode checkedOps[] = {INTOP_INVALID,          INTOP_J_THIS_HELPER_1, INTOP_J_THIS_HELPER_2,
+                                              INTOP_J_THIS_HELPER_3, INTOP_J_THIS_HELPER_4, INTOP_J_THIS_HELPER_5};
+    static_assert((ArrLen(ops) == MaxHelperArgs + 1) && (ArrLen(checkedOps) == ArrLen(ops)));
+    InterpOpcode op = ops[count];
+    if (m_final && (count > 0) && IsLastInstr(INTOP_J_NULLCHECK, 2) && (m_code[m_lastInstr + 1] == args[0]))
+    {
+        RemoveLastInstr();
+        op = checkedOps[count];
+    }
+#if defined(HOST_AMD64) || defined(HOST_ARM64)
+    // The handler extends operands of 4 bytes with zeros. A length often needs that for the parameter.
+    int     extended = -1;
+    int32_t source   = 0;
+    if (m_final && IsLastInstr(INTOP_CONV_I8_U4, 3) && (m_code[m_lastInstr + 1] >= m_tempBase[0]))
+    {
+        // The result is in a temp or in the slot of an outgoing argument, so nothing else needs it
+        for (int i = 0; i < count; i++)
+        {
+            if (args[i] == m_code[m_lastInstr + 1])
+            {
+                extended = i;
+                source   = m_code[m_lastInstr + 2] + FourBytes;
+            }
+        }
+        if ((extended >= 0) && ((source & FourBytes) != 0))
+        {
+            RemoveLastInstr();
+        }
+        else
+        {
+            extended = -1;
+        }
+    }
+    Emit(op, dst, HelperData(target));
+    for (int i = 0; i < count; i++)
+    {
+        Emit((i == extended) ? source : args[i]);
+    }
+#else
+    Emit(op, dst, HelperData(target));
     for (int i = 0; i < count; i++)
     {
         Emit(args[i]);
     }
+#endif
 }
 
 //------------------------------------------------------------------------
@@ -4053,10 +4138,7 @@ void InterpCodeGen::EmitReturn(GenTree* node)
         int32_t      temp   = AllocStructTemp(layout);
         int32_t      src    = m_structTemps[temp].offset;
         m_toRelease.push_back(EncodeRelease(TK_Count, temp));
-        for (unsigned offset = 0; offset < layout->GetSize(); offset += 8)
-        {
-            Emit(INTOP_LDC_I8_0, src + (int32_t)offset);
-        }
+        EmitZeroStruct(src, roundUp(layout->GetSize(), 8));
         EmitReturnStruct(src, layout);
         return;
     }
@@ -6804,6 +6886,17 @@ void InterpCodeGen::CheckDeadRefTable()
             case INTOP_J_HELPER_4:
             case INTOP_J_HELPER_5:
                 for (int32_t i = 0; i < opcode - INTOP_J_HELPER_0; i++)
+                {
+                    visit(code[start + 3 + i] & ~FourBytes, 8, read);
+                }
+                visit(code[start + 1], 8, write);
+                break;
+            case INTOP_J_THIS_HELPER_1:
+            case INTOP_J_THIS_HELPER_2:
+            case INTOP_J_THIS_HELPER_3:
+            case INTOP_J_THIS_HELPER_4:
+            case INTOP_J_THIS_HELPER_5:
+                for (int32_t i = 0; i <= opcode - INTOP_J_THIS_HELPER_1; i++)
                 {
                     visit(code[start + 3 + i] & ~FourBytes, 8, read);
                 }

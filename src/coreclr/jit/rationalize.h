@@ -85,7 +85,7 @@ private:
 
 private:
 #ifdef TARGET_INTERP
-    bool IsRedundantSmallCast(GenTreeCast* cast);
+    bool IsRedundantSmallCast(GenTreeCast* cast, GenTree* user);
 #endif // TARGET_INTERP
     bool ShouldRecordParameterUse(unsigned lclNum);
     void RecordParameterUse(GenTree* node, unsigned lclNum, ParameterUseKind kind);

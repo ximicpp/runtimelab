@@ -704,6 +704,29 @@ OPDEF(INTOP_J_ARRAY_LENGTH, "j.array.length", 4, 1, 1, InterpOpInt)
 OPDEF(INTOP_J_ARRAY_SPAN, "j.array.span", 5, 1, 1, InterpOpTwoInts)
 // The same with the array from a field. Address, object, length, array (results too), offset of the field, offset
 OPDEF(INTOP_J_LDIND_ARRAY_SPAN, "j.ldind.array.span", 7, 1, 1, InterpOpThreeInts)
+// Comparisons with a result. The other opcodes for them are in the block of the IL instructions.
+OPDEF(INTOP_J_CNE_I4, "j.cne.i4", 4, 1, 2, InterpOpNoArgs)
+OPDEF(INTOP_J_CNE_I8, "j.cne.i8", 4, 1, 2, InterpOpNoArgs)
+OPDEF(INTOP_J_CEQ_I4_IMM, "j.ceq.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CNE_I4_IMM, "j.cne.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CLT_I4_IMM, "j.clt.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CLE_I4_IMM, "j.cle.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CGT_I4_IMM, "j.cgt.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CGE_I4_IMM, "j.cge.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CLT_UN_I4_IMM, "j.clt.un.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CLE_UN_I4_IMM, "j.cle.un.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CGT_UN_I4_IMM, "j.cgt.un.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CGE_UN_I4_IMM, "j.cge.un.i4.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CEQ_I8_IMM, "j.ceq.i8.imm", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_CNE_I8_IMM, "j.cne.i8.imm", 4, 1, 1, InterpOpInt)
+// Shift of a zero-extended integer, such as a length that becomes a number of bytes
+OPDEF(INTOP_J_SHL_I8_U4_IMM, "j.shl.i8.u4.imm", 4, 1, 1, InterpOpInt)
+// J_HELPER with a null check of the first operand
+OPDEF(INTOP_J_THIS_HELPER_1, "j.this.helper.1", 4, 0, 0, InterpOpInt)
+OPDEF(INTOP_J_THIS_HELPER_2, "j.this.helper.2", 5, 0, 0, InterpOpInt)
+OPDEF(INTOP_J_THIS_HELPER_3, "j.this.helper.3", 6, 0, 0, InterpOpInt)
+OPDEF(INTOP_J_THIS_HELPER_4, "j.this.helper.4", 7, 0, 0, InterpOpInt)
+OPDEF(INTOP_J_THIS_HELPER_5, "j.this.helper.5", 8, 0, 0, InterpOpInt)
 
 // IROPS, instructions that are not emitted/executed. An exception is INTOP_NOP, which the optimizing compiler emits.
 OPDEF(INTOP_NOP, "nop", 1, 0, 0, InterpOpNoArgs)

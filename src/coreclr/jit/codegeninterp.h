@@ -436,6 +436,7 @@ class InterpCodeGen
     void    EmitCallPInvoke(int32_t dst, CORINFO_METHOD_HANDLE method, bool suppressGCTransition);
     void    EmitJmp(GenTreeVal* jmp);
     void    EmitReturnFrom(int32_t src);
+    void    EmitZeroStruct(int32_t dst, unsigned size);
     void    EmitReturnSuspend(GenTree* continuation);
     int32_t AsyncResumeInfoItem(size_t state);
     void    EmitReturnStruct(int32_t src, ClassLayout* layout);

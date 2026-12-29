@@ -100,11 +100,11 @@
                     INTOP_NEXT;
                 }
                 // Calls of JIT helpers with integer arguments
-#define J_HELPER(n, types, args) J_HELPER_THEN(INTOP_J_HELPER_ ## n, n, types, args, INTOP_NEXT)
-#define J_HELPER_THEN(op, n, types, args, next) \
+#define J_HELPER_CASE(op, n, check, types, args, next) \
                 INTOP_CASE(op) \
                 { \
                     typedef int64_t (*HELPER) types; \
+                    check; \
                     HELPER helper = GetPossiblyIndirectHelper<HELPER>(pMethod, ip[2]); \
                     const int32_t* operands = ip; \
                     ip += 3 + (n); \
@@ -114,7 +114,11 @@
                     next; \
                 }
 #define J_ARG(n) LoadInterpOperand(stack, operands[3 + (n)])
-                J_HELPER(0, (), ())
+#define J_HELPER_THEN(op, n, types, args, next) J_HELPER_CASE(op, n, , types, args, next)
+#define J_HELPER(n, types, args) \
+                J_HELPER_THEN(INTOP_J_HELPER_ ## n, n, types, args, INTOP_NEXT) \
+                J_HELPER_CASE(INTOP_J_THIS_HELPER_ ## n, n, NULL_CHECK_SMALL(LOCAL_VAR(ip[3], void*)), types, args, INTOP_NEXT)
+                J_HELPER_THEN(INTOP_J_HELPER_0, 0, (), (), INTOP_NEXT)
                 J_HELPER(1, (int64_t), (J_ARG(0)))
                 J_HELPER(2, (int64_t, int64_t), (J_ARG(0), J_ARG(1)))
                 J_HELPER(3, (int64_t, int64_t, int64_t), (J_ARG(0), J_ARG(1), J_ARG(2)))
@@ -159,6 +163,7 @@
 #undef J_VECTOR
 #undef J_LDABS_VT
 #undef J_HELPER_THEN
+#undef J_HELPER_CASE
 #undef J_HELPER
 #undef J_ARG
                 // Calls of managed methods that have machine code, see InterpCallShape

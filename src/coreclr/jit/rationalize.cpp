@@ -2204,17 +2204,35 @@ void Rationalizer::SanityCheckRational()
 #endif // DEBUG
 
 #ifdef TARGET_INTERP
+// Whether a value has only bits that a small integer type can have. The result of a bitwise operator on two such values has too.
+static bool IsExtendedFrom(var_types type, GenTree* value, Compiler* compiler, int depth = 0)
+{
+    if (value->OperIs(GT_AND, GT_OR, GT_XOR) && (depth < 4))
+    {
+        const bool first = IsExtendedFrom(type, value->gtGetOp1(), compiler, depth + 1);
+        // AND can only clear bits
+        if ((first || (value->OperIs(GT_AND) && varTypeIsUnsigned(type))) &&
+            ((first && value->OperIs(GT_AND) && varTypeIsUnsigned(type)) ||
+             IsExtendedFrom(type, value->gtGetOp2(), compiler, depth + 1)))
+        {
+            return true;
+        }
+    }
+    return IntegralRange::ForType(type).Contains(IntegralRange::ForNode(value, compiler));
+}
+
 //------------------------------------------------------------------------
 // IsRedundantSmallCast: Is the operand of a cast to a small integer type extended already?
 //
 // Arguments:
 //    cast - The cast. If its operand is a load, the type of the load can change.
+//    user - The node that uses the value
 //
 // Notes:
 //    Most of these casts disappear in morph, but not if there is a range check between the cast and the load. The
 //    native targets load and extend with one instruction, see ContainCheckCast. The interpreter has no such pass.
 //
-bool Rationalizer::IsRedundantSmallCast(GenTreeCast* cast)
+bool Rationalizer::IsRedundantSmallCast(GenTreeCast* cast, GenTree* user)
 {
     GenTree* const  value = cast->CastOp();
     const var_types type  = cast->CastToType();
@@ -2228,7 +2246,11 @@ bool Rationalizer::IsRedundantSmallCast(GenTreeCast* cast)
         value->ChangeType(type);
         return true;
     }
-    return IntegralRange::ForType(type).Contains(IntegralRange::ForNode(value, m_compiler));
+    if (user->OperIs(GT_RETURN) && (type == m_compiler->info.compRetType))
+    {
+        return true; // The instruction for the return extends the value
+    }
+    return IsExtendedFrom(type, value, m_compiler);
 }
 #endif // TARGET_INTERP
 
@@ -2427,7 +2449,7 @@ Compiler::fgWalkResult Rationalizer::RewriteNode(GenTree** useEdge, Compiler::Ge
                 m_compiler->fgSimpleLowerCastOfSmpOp(BlockRange(), node->AsCast());
             }
 #ifdef TARGET_INTERP
-            if (!use.IsDummyUse() && IsRedundantSmallCast(node->AsCast()))
+            if (!use.IsDummyUse() && IsRedundantSmallCast(node->AsCast(), use.User()))
             {
                 GenTree* const value = node->AsCast()->CastOp();
                 BlockRange().Remove(node);
