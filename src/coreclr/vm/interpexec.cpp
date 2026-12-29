@@ -1380,6 +1380,60 @@ template <typename THelper> static THelper GetPossiblyIndirectHelper(const Inter
     return (THelper)addr;
 }
 
+template <int size> static FORCEINLINE void CopyBytes(void* dst, const void* src)
+{
+#ifdef _MSC_VER
+    struct { int8_t bytes[size]; } value;
+    memcpy(&value, src, size);
+    memcpy(dst, &value, size);
+#else
+    // The compiler would merge memcpy calls of several sizes into one that is not inlined
+    typedef uint8_t Chunk __attribute__((vector_size(16), aligned(1), may_alias));
+    Chunk chunks[size / 16];
+    for (int i = 0; i < size / 16; i++)
+    {
+        chunks[i] = ((const Chunk*)src)[i];
+    }
+    for (int i = 0; i < size / 16; i++)
+    {
+        ((Chunk*)dst)[i] = chunks[i];
+    }
+#endif // _MSC_VER
+}
+
+// Copy a struct to or from a frame. The sizes of the vector types don't need the call of memmove.
+static FORCEINLINE void CopyStruct(void* dst, const void* src, int32_t size)
+{
+    switch (size)
+    {
+        case 16:
+            CopyBytes<16>(dst, src);
+            break;
+        case 32:
+            CopyBytes<32>(dst, src);
+            break;
+        case 64:
+            CopyBytes<64>(dst, src);
+            break;
+        default:
+            memmove(dst, src, size);
+            break;
+    }
+}
+
+// Load the value for an integer register. If it has only 4 bytes, the lowest bit of the offset is set: to load 8 bytes
+// that were just written as 4 takes a processor many times as long.
+static FORCEINLINE int64_t LoadInterpOperand(const int8_t* stack, int32_t operand)
+{
+    if ((operand & 1) != 0)
+    {
+        return *(const int32_t*)(stack + operand - 1);
+    }
+    return *(const int64_t*)(stack + operand);
+}
+
+#include "interpcallshapes.inl"
+
 // Counts bits like System.Numerics.BitOperations: a value of 0 has as many leading and trailing zeros as it has bits.
 template <typename T> static FORCEINLINE int32_t PopCount(T value)
 {
@@ -2432,9 +2486,9 @@ static FORCEINLINE void ZeroSlots(int8_t* start, int32_t count)
     for (; count > 0; count--)
     {
         *slot++ = 0;
-#if USE_HANDLER_FUNCTIONS
+#ifndef _MSC_VER
         __asm__ volatile("" : "+r"(slot)); // The compiler would call memset, but there are only a few slots
-#endif // USE_HANDLER_FUNCTIONS
+#endif // !_MSC_VER
     }
 }
 
@@ -2487,6 +2541,13 @@ static const int32_t* StartFirstFrame(InterpreterFrame* pInterpreterFrame, Inter
         // Since filters run in their own frame, we need to clear the global variables
         // so that GC doesn't pick garbage in variables that were not yet written to.
         memset(pFrame->pStack, 0, pMethod->allocaSize);
+    }
+    else if (UNLIKELY(g_TrapReturningThreads) && pMethod->pollOnEntry && (pExceptionClauseArgs == NULL))
+    {
+        // Machine code and bytecode can call each other for a long time
+        _ASSERTE(InterpGetOpcode(*ip) != INTOP_J_ENTRY); // It would have to zero the slots first
+        pFrame->ip = ip;
+        InterpHandleThreadTrap();
     }
     return ip;
 }
@@ -2718,7 +2779,7 @@ SWITCH_OPCODE:
                     MEMORY(int64_t, pFrame->pRetVal) = (uint16_t)LOCAL_VAR(ip[1], int32_t);
                     INTOP_EXIT_FRAME;
                 INTOP_CASE(INTOP_RET_VT)
-                    memmove(pFrame->pRetVal, LOCAL_VAR_ADDR(ip[1], void), ip[2]);
+                    CopyStruct(pFrame->pRetVal, LOCAL_VAR_ADDR(ip[1], void), ip[2]);
                     INTOP_EXIT_FRAME_NO_LOCALLOC;
                 INTOP_CASE(INTOP_RET_LOCALLOC)
                     MEMORY(int64_t, pFrame->pRetVal) = LOCAL_VAR(ip[1], int64_t);
@@ -2736,7 +2797,7 @@ SWITCH_OPCODE:
                     INTOP_NEXT;
 
                 INTOP_CASE(INTOP_MOV_VT)
-                    memmove(LOCAL_VAR_ADDR(ip[1], void), LOCAL_VAR_ADDR(ip[2], void), ip[3]);
+                    CopyStruct(LOCAL_VAR_ADDR(ip[1], void), LOCAL_VAR_ADDR(ip[2], void), ip[3]);
                     ip += 4;
                     INTOP_NEXT;
 
@@ -3330,7 +3391,7 @@ SWITCH_OPCODE:
                 {
                     char *src = LOCAL_VAR(ip[2], char*);
                     NULL_CHECK_SMALL(src);
-                    memcpy(LOCAL_VAR_ADDR(ip[1], void), (char*)src + ip[3], ip[4]);
+                    CopyStruct(LOCAL_VAR_ADDR(ip[1], void), (char*)src + ip[3], ip[4]);
                     ip += 5;
                     INTOP_NEXT;
                 }
@@ -3339,7 +3400,7 @@ SWITCH_OPCODE:
                 {
                     char *dest = LOCAL_VAR(ip[1], char*);
                     NULL_CHECK_SMALL(dest);
-                    memcpyNoGCRefs(dest + ip[3], LOCAL_VAR_ADDR(ip[2], void), ip[4]);
+                    CopyStruct(dest + ip[3], LOCAL_VAR_ADDR(ip[2], void), ip[4]);
                     ip += 5;
                     INTOP_NEXT;
                 }
@@ -5768,7 +5829,8 @@ extern "C" void CallInterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMe
 extern "C" DECLSPEC_NORETURN void ResumeInterpExecLoop(InterpreterFrame* pInterpreterFrame, InterpMethodContextFrame* pFrame, const int32_t* ip, InterpThreadContext* pThreadContext,
     InterpExecLoopFunction* pFunction, TADDR resumeFP, TADDR resumeSP);
 
-NOINLINE static void InterpExecClauseOrGrowStack(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFirstFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs)
+// Executes an exception clause, grows the stack or polls for a GC first
+NOINLINE static void InterpExecRareStart(InterpreterFrame *pInterpreterFrame, InterpMethodContextFrame *pFirstFrame, InterpThreadContext *pThreadContext, ExceptionClauseArgs *pExceptionClauseArgs)
 {
     WRAPPER_NO_CONTRACT;
 
@@ -5786,9 +5848,9 @@ void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFr
     InterpByteCodeStart* pCode = pFirstFrame->startIp;
     _ASSERTE(pCode->Method->CheckIntegrity());
     int8_t* pFrameEnd = pFirstFrame->pStack + pCode->Method->allocaSize;
-    if (UNLIKELY((pExceptionClauseArgs != NULL) || (pFrameEnd > pThreadContext->pStackEnd)))
+    if (UNLIKELY((pExceptionClauseArgs != NULL) || (pFrameEnd > pThreadContext->pStackEnd) || g_TrapReturningThreads))
     {
-        InterpExecClauseOrGrowStack(pInterpreterFrame, pFirstFrame, pThreadContext, pExceptionClauseArgs);
+        InterpExecRareStart(pInterpreterFrame, pFirstFrame, pThreadContext, pExceptionClauseArgs);
         return;
     }
 

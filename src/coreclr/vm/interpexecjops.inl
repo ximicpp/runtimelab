@@ -49,6 +49,13 @@
                     ip += 6;
                     INTOP_NEXT;
                 }
+                INTOP_CASE(INTOP_J_LDABS_VT)
+                {
+                    const void* src = (const void*)(((uint64_t)(uint32_t)ip[2]) | ((uint64_t)(uint32_t)ip[3] << 32));
+                    CopyStruct(LOCAL_VAR_ADDR(ip[1], void), src, ip[4]);
+                    ip += 5;
+                    INTOP_NEXT;
+                }
                 // Calls of JIT helpers with integer arguments
 #define J_HELPER(n, types, args) \
                 INTOP_CASE(INTOP_J_HELPER_ ## n) \
@@ -62,7 +69,7 @@
                     LOCAL_VAR(operands[1], int64_t) = result; \
                     INTOP_NEXT; \
                 }
-#define J_ARG(n) LOCAL_VAR(operands[3 + (n)], int64_t)
+#define J_ARG(n) LoadInterpOperand(stack, operands[3 + (n)])
                 J_HELPER(0, (), ())
                 J_HELPER(1, (int64_t), (J_ARG(0)))
                 J_HELPER(2, (int64_t, int64_t), (J_ARG(0), J_ARG(1)))
@@ -71,3 +78,27 @@
                 J_HELPER(5, (int64_t, int64_t, int64_t, int64_t, int64_t), (J_ARG(0), J_ARG(1), J_ARG(2), J_ARG(3), J_ARG(4)))
 #undef J_HELPER
 #undef J_ARG
+                // Calls of managed methods that have machine code, see InterpCallShape
+#ifdef INTERP_CALL_SHAPES
+#define J_CALL(n) \
+                INTOP_CASE(INTOP_J_CALL_ ## n) \
+                { \
+                    PCODE target = GetPossiblyIndirectHelper<PCODE>(pMethod, ip[2]); \
+                    const int32_t* operands = ip; \
+                    ip += 4 + (n); \
+                    pFrame->ip = ip; \
+                    s_shapeCallers.callers[operands[3]](target, operands + 4, stack, LOCAL_VAR_ADDR(operands[1], int8_t)); \
+                    INTOP_NEXT; \
+                }
+#else
+#define J_CALL(n) \
+                INTOP_CASE(INTOP_J_CALL_ ## n) \
+                { \
+                    UNREACHABLE(); \
+                    INTOP_NEXT; \
+                }
+#endif // INTERP_CALL_SHAPES
+                J_CALL(4)
+                J_CALL(8)
+                J_CALL(16)
+#undef J_CALL

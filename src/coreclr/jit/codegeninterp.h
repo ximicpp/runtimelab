@@ -5,6 +5,7 @@
 #define _CODEGENINTERP_H_
 
 #include "intopsshared.h"
+#include "interpcallshapes.h"
 
 struct InterpByteCodeStart;
 struct InterpAsyncSuspendData;
@@ -265,7 +266,14 @@ class InterpCodeGen
     BasicBlock* m_block                = nullptr;
     int32_t     m_lastInstr            = -1; // start of the last instruction in the same block
     int32_t     m_prevInstr            = -1; // start of the one before it
+    // The addresses for TryEmitDirectCall, in the order of the calls
+    jitstd::vector<CORINFO_CONST_LOOKUP> m_directTargets;
+    size_t                               m_directTargetCount = 0;
+
     bool        m_hasCall              = false;
+    bool        m_mayCallBytecode      = false;
+    bool        m_usesRetBufAddr       = false;
+    bool        m_pollOnEntry          = false;
     bool        m_inLoop               = false;
     bool        m_inFilter             = false; // the current block is part of an exception filter
     bool        m_blockHasLabelMapping = false;
@@ -319,6 +327,7 @@ class InterpCodeGen
     int32_t   Constant(int64_t value, bool is8);
     void      EmitConstant(int32_t dst, int64_t value, bool is8);
     int32_t   LocalOffset(GenTreeLclVarCommon* node);
+    int32_t   LocalPlace(GenTreeLclVarCommon* node);
     bool      IsSmallInPlace(LclVarDsc* varDsc);
     bool      IsSmallRegister(LclVarDsc* varDsc);
     bool      IsExtendedOnLoad(LclVarDsc* varDsc);
@@ -327,6 +336,47 @@ class InterpCodeGen
     bool      StaysInOsrSlot(unsigned lclNum);
     bool      IsLiveAtOsrEntry(unsigned lclNum);
     bool      HasLocallocMemory();
+    // The registers and stack slots for the arguments of a call of machine code
+    struct CallShape
+    {
+        static const int MaxOperands = 16;
+        enum Kind : int8_t
+        {
+            Int,
+            Float,
+            Stack
+        };
+        struct Operand
+        {
+            int8_t  arg; // the number of the argument, without the return buffer
+            Kind    kind;
+            bool    isFourBytes;
+            int32_t offset; // of the part in the argument
+            int32_t slot;   // the frame offset of its value
+        };
+        Operand operands[MaxOperands];
+        int     count;
+        int     index; // of the shape
+#ifdef INTERP_CALL_SHAPES
+        InterpCallShape shape;
+#endif
+
+        // Set the part of an argument at this offset, or all parts of a struct (offset -1) that is in one place.
+        void SetOperand(int arg, int offset, int32_t slot)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if ((operands[i].arg == arg) && ((offset < 0) || (operands[i].offset == offset)))
+                {
+                    operands[i].slot = slot + ((offset < 0) ? operands[i].offset : 0);
+                }
+            }
+        }
+
+        bool IsPassedInFields(int arg, GenTreeFieldList* fields);
+        bool HasPartialUnit(int arg, unsigned size);
+    };
+
     bool      IsImm(GenTree* node, int32_t* value);
     AddrMode  GetAddr(GenTree* addr);
     bool      MatchAddr(GenTree* addr, AddrMode* am, bool mark, int32_t root);
@@ -393,6 +443,10 @@ class InterpCodeGen
     void    EmitCall(GenTreeCall* call, int32_t dst);
     bool    TryEmitHelper(GenTreeCall* call, int32_t dst);
     bool    TryEmitDirectCall(GenTreeCall* call, int32_t dst);
+    bool    GetCallShape(GenTreeCall* call, CallShape* result);
+    void    EmitStructOperands(CallShape* shape, int index, int32_t slot, CallArg& arg);
+    void    EmitShapeCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const CallShape& shape);
+    int32_t RegisterOperand(int32_t slot, bool isFourBytes);
     void    EmitHelperCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const int32_t* args, int count);
     void    EmitArg(int32_t dst, CallArg& arg);
     void    CheckFrameSize(int32_t size);
@@ -423,6 +477,7 @@ class InterpCodeGen
 
 public:
     static const int MaxHelperArgs = 5; // see INTOP_J_HELPER_5
+    static const int FourBytes     = 1; // set in the offset of an operand for a register, see LoadInterpOperand
 
     InterpCodeGen(Compiler* compiler);
     void CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize);

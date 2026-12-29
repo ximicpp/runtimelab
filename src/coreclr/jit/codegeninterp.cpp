@@ -14,6 +14,8 @@
 
 #define INTERPRETER_COMPILER_INTERNAL
 #include "interpmethod.h"
+#include "interpcallshapes.h"
+#include <minipal/cpufeatures.h>
 
 struct InterpHelperDataBits
 {
@@ -64,6 +66,7 @@ InterpCodeGen::InterpCodeGen(Compiler* compiler)
     , m_ilMappings(compiler->getAllocator(CMK_Codegen))
     , m_asyncResumeInfos(compiler->getAllocator(CMK_Codegen))
     , m_toRelease(compiler->getAllocator(CMK_Codegen))
+    , m_directTargets(compiler->getAllocator(CMK_Codegen))
 {
     for (int i = 0; i < TK_Count; i++)
     {
@@ -470,7 +473,7 @@ InterpCodeGen::NodeInfo& InterpCodeGen::Info(GenTree* node)
     return m_nodes[index];
 }
 
-int32_t InterpCodeGen::LocalOffset(GenTreeLclVarCommon* node)
+int32_t InterpCodeGen::LocalPlace(GenTreeLclVarCommon* node)
 {
     int32_t offset = m_lclOffset[node->GetLclNum()];
     if (offset < 0)
@@ -478,6 +481,20 @@ int32_t InterpCodeGen::LocalOffset(GenTreeLclVarCommon* node)
         Bailout("local without a home");
     }
     return offset + (int32_t)node->GetLclOffs();
+}
+
+// LocalOffset: Get the frame offset of a local for an instruction that accesses it
+int32_t InterpCodeGen::LocalOffset(GenTreeLclVarCommon* node)
+{
+    if (node->GetLclNum() == m_compiler->info.compRetBuffArg)
+    {
+        if (m_final && !m_usesRetBufAddr)
+        {
+            Bailout("return buffer"); // The first pass didn't need its address
+        }
+        m_usesRetBufAddr = true;
+    }
+    return LocalPlace(node);
 }
 
 // Fields that live inside a struct do not have a slot of their own, so small stores must not touch the rest.
@@ -1135,7 +1152,7 @@ bool InterpCodeGen::CanMoveLocalRead(int32_t from, int32_t to, GenTreeLclVarComm
         return true;
     }
     LclVarDsc* varDsc  = m_compiler->lvaGetDesc(lcl);
-    int32_t    lo      = LocalOffset(lcl);
+    int32_t    lo      = LocalPlace(lcl);
     int32_t    hi      = lo + (varTypeIsStruct(lcl) ? (int32_t)lcl->GetLayout(m_compiler)->GetSize()
                                                     : (int32_t)genTypeSize(genActualType(lcl)));
     bool       exposed = IsExposed(varDsc);
@@ -1146,7 +1163,7 @@ bool InterpCodeGen::CanMoveLocalRead(int32_t from, int32_t to, GenTreeLclVarComm
         if (node->OperIsLocalStore())
         {
             GenTreeLclVarCommon* store = node->AsLclVarCommon();
-            int32_t              start = LocalOffset(store);
+            int32_t              start = LocalPlace(store);
             int32_t              size  = varTypeIsStruct(store) ? (int32_t)store->GetLayout(m_compiler)->GetSize()
                                                                 : max((int32_t)genTypeSize(genActualType(store)), 4);
             if ((start < hi) && (lo < start + size))
@@ -1179,7 +1196,7 @@ bool InterpCodeGen::CanMoveLocalRead(int32_t from, int32_t to, GenTreeLclVarComm
                 if ((retBuf != nullptr) && retBuf->GetNode()->OperIs(GT_LCL_ADDR))
                 {
                     GenTreeLclVarCommon* def   = retBuf->GetNode()->AsLclVarCommon();
-                    int32_t              start = LocalOffset(def);
+                    int32_t              start = LocalPlace(def);
                     int32_t size = (int32_t)m_compiler->typGetObjLayout(node->AsCall()->gtRetClsHnd)->GetSize();
                     if ((start < hi) && (lo < start + size))
                     {
@@ -1753,6 +1770,18 @@ void InterpCodeGen::EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout
         if ((size == 8) && IsScaledIndex(am, TYP_LONG))
         {
             EmitLoad(TYP_LONG, dst, am);
+            return;
+        }
+        if (am.isAbs && !IsNullPage(am.offset))
+        {
+            if ((size == 4) || (size == 8))
+            {
+                EmitLoad((size == 4) ? TYP_INT : TYP_LONG, dst, am);
+            }
+            else
+            {
+                Emit(INTOP_J_LDABS_VT, dst, (int32_t)am.offset, (int32_t)((int64_t)am.offset >> 32), (int32_t)size);
+            }
             return;
         }
         int32_t offset;
@@ -2749,11 +2778,18 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
         int32_t  src  = Use(node);
         if ((genTypeSize(genActualType(node)) == 4) && !node->OperIs(GT_CNS_INT))
         {
-            // The handler passes whole 64-bit slots. Extend the value, native helpers may rely on it.
-            int32_t temp = AllocTemp(TK_Other);
-            m_toRelease.push_back(EncodeRelease(TK_Other, temp));
-            Emit(varTypeIsUnsigned(arg.GetSignatureType()) ? INTOP_CONV_I8_U4 : INTOP_CONV_I8_I4, temp, src);
-            src = temp;
+            // Extend the value to 64 bits, native helpers may rely on it. The handler does it for signed values.
+            if (varTypeIsUnsigned(arg.GetSignatureType()))
+            {
+                int32_t temp = AllocTemp(TK_Other);
+                m_toRelease.push_back(EncodeRelease(TK_Other, temp));
+                Emit(INTOP_CONV_I8_U4, temp, src);
+                src = temp;
+            }
+            else
+            {
+                src = RegisterOperand(src, true);
+            }
         }
         args[count++] = src;
     }
@@ -2761,6 +2797,20 @@ bool InterpCodeGen::TryEmitHelper(GenTreeCall* call, int32_t dst)
     m_compiler->info.compCompHnd->getHelperFtn(helper, &lookup, nullptr);
     EmitHelperCall(dst, lookup, args, count);
     return true;
+}
+
+// RegisterOperand: Get the operand for a value that a call loads into a register, see LoadInterpOperand. The lowest bit
+// is only free if the offset is even. The fields of a struct without padding can be anywhere.
+int32_t InterpCodeGen::RegisterOperand(int32_t slot, bool isFourBytes)
+{
+    if ((slot & FourBytes) != 0)
+    {
+        int32_t temp = AllocTemp(TK_Other);
+        m_toRelease.push_back(EncodeRelease(TK_Other, temp));
+        Emit(isFourBytes ? INTOP_MOV_4 : INTOP_MOV_8, temp, slot);
+        slot = temp;
+    }
+    return slot + (isFourBytes ? FourBytes : 0);
 }
 
 // EmitHelperCall: Call machine code with integer arguments. The handler loads them from their slots into registers.
@@ -2777,23 +2827,24 @@ void InterpCodeGen::EmitHelperCall(int32_t dst, const CORINFO_CONST_LOOKUP& targ
 }
 
 //------------------------------------------------------------------------
-// TryEmitDirectCall: Call a method that has machine code in the same way as a helper. This saves the call stub and the
-// copy of the arguments, about half of the instructions of such a call.
+// TryEmitDirectCall: Call a method that has machine code without a call stub. This also saves the copy of the
+// arguments, about half of the instructions of such a call.
 //
-// The arguments have to be integers or references, and the result can't be a struct or a floating-point number. Other
-// calls use INTOP_CALL. So do calls of a method that nothing has called yet: it may turn out that its precompiled code
-// can't be used, and a call of its entry point would then enter the interpreter again.
+// If all arguments and the result are integers or references, INTOP_J_HELPER_<n> calls the method in the same way as a
+// helper. INTOP_J_CALL_<n> passes floating-point numbers and structs, see InterpCallShape. Other calls use INTOP_CALL.
+// So do calls of a method that nothing has called yet: it may turn out that its precompiled code can't be used, and a
+// call of its entry point would then enter the interpreter again.
 //
 bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
 {
     if (INDEBUG((JitConfig.JitInterpDirectCalls() == 0) ||)(call->gtCallType != CT_USER_FUNC) ||
         (call->gtControlExpr != nullptr) || call->IsVirtual() || call->IsDelegateInvoke() || call->IsPInvoke() ||
-        call->IsAsync() || call->IsTailCall() || varTypeIsStruct(call) || varTypeIsFloating(call) ||
-        call->gtArgs.HasRetBuffer())
+        call->IsAsync() || call->IsTailCall())
     {
         return false;
     }
-    int count = 0;
+    int  count   = 0;
+    bool allInts = (call->gtRetClsHnd == NO_CLASS_HANDLE) && !varTypeIsFloating(call);
     for (CallArg& arg : call->gtArgs.Args())
     {
         switch (arg.GetWellKnownArg())
@@ -2802,32 +2853,57 @@ bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
             case WellKnownArg::ThisPointer:
             case WellKnownArg::InstParam:
                 break;
+            case WellKnownArg::RetBuffer:
+                continue;
             default:
                 return false;
         }
-        if ((count == MaxHelperArgs) || varTypeIsStruct(arg.GetSignatureType()) || varTypeIsStruct(arg.GetNode()) ||
-            varTypeIsFloating(arg.GetSignatureType()))
-        {
-            return false;
-        }
+        allInts &= !varTypeIsStruct(arg.GetSignatureType()) && !varTypeIsStruct(arg.GetNode()) &&
+                   !varTypeIsFloating(arg.GetSignatureType());
         count++;
     }
+    allInts &= (count <= MaxHelperArgs);
 
-    CORINFO_CONST_LOOKUP target;
-    m_compiler->info.compCompHnd->getFunctionEntryPoint(call->gtCallMethHnd, &target);
+    CallShape shape;
+    if (!allInts && !GetCallShape(call, &shape))
+    {
+        return false;
+    }
+
+    // Both passes have to do the same, but another thread can call the method for the first time in between.
+    if (!m_final)
+    {
+        CORINFO_CONST_LOOKUP lookup;
+        m_compiler->info.compCompHnd->getFunctionEntryPoint(call->gtCallMethHnd, &lookup);
+        m_directTargets.push_back(lookup);
+    }
+    const CORINFO_CONST_LOOKUP target = m_directTargets[m_directTargetCount++];
     if (target.addr == nullptr)
     {
         return false;
     }
 
     int32_t args[MaxHelperArgs];
-    int32_t next = m_callArgs;
-    count        = 0;
+    int32_t next     = m_callArgs;
+    int32_t thisSlot = 0;
+    count            = 0;
     for (CallArg& arg : call->gtArgs.Args())
     {
+        if (arg.GetWellKnownArg() == WellKnownArg::RetBuffer)
+        {
+            continue;
+        }
         GenTree*  node = arg.GetNode();
         var_types type = arg.GetSignatureType();
-        int32_t   src  = UseAs(type, node);
+        int32_t   src;
+        if (varTypeIsStruct(type))
+        {
+            int32_t slot = PlaceArg(&next, arg.GetSignatureLayout());
+            EmitStructOperands(&shape, count, slot, arg);
+            count++;
+            continue;
+        }
+        src = UseAs(type, node);
         if (varTypeIsSmall(type) && !node->IsCnsIntOrI())
         {
             // The callee expects small integers to be extended to 32 bits. The upper half of the register is undefined
@@ -2837,7 +2913,19 @@ bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
             Emit(LocalLoadOp(type), temp, src);
             src = temp;
         }
-        args[count++] = src;
+        if (count == 0)
+        {
+            thisSlot = src;
+        }
+        if (allInts)
+        {
+            args[count] = RegisterOperand(src, genTypeSize(type) <= 4);
+        }
+        else
+        {
+            shape.SetOperand(count, 0, src);
+        }
+        count++;
         PlaceArg(&next, nullptr);
     }
     // The values of the arguments can be in the slots of the outgoing arguments, see ArgumentSlot.
@@ -2845,12 +2933,270 @@ bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
 
     if (call->NeedsNullCheck())
     {
-        Emit(INTOP_J_NULLCHECK, args[0]);
+        Emit(INTOP_J_NULLCHECK, thisSlot);
     }
     // Managed methods return small integers extended to 32 bits. FCalls return 32 bits (FC_BOOL_RET and similar types).
-    EmitHelperCall(dst, target, args, count);
+    if (allInts)
+    {
+        EmitHelperCall(dst, target, args, count);
+    }
+    else
+    {
+        EmitShapeCall(dst, target, shape);
+    }
     EndCallSite();
     return true;
+}
+
+#ifdef INTERP_CALL_SHAPES
+// HasAvx: Whether the processor can run the shapes that need it, see InterpCallShape::inPairs
+static bool HasAvx()
+{
+    static int s_features = -1; // Several threads can compute the same value
+    if (s_features == -1)
+    {
+        s_features = minipal_getcpufeatures();
+    }
+    return (s_features & XArchIntrinsicConstants_Avx) != 0;
+}
+#endif
+
+//------------------------------------------------------------------------
+// GetCallShape: Find out in which registers the native calling convention passes the arguments of a call, and where
+// the result is.
+//
+// Return Value:
+//    false if there is no shape for this call. It needs a call stub then.
+//
+bool InterpCodeGen::GetCallShape(GenTreeCall* call, CallShape* result)
+{
+#ifdef INTERP_CALL_SHAPES
+    ICorJitInfo* const jitInfo = m_compiler->info.compCompHnd;
+    InterpCallShape&   shape   = result->shape;
+    shape                      = {};
+    result->count              = 0;
+
+    if (call->gtRetClsHnd != NO_CLASS_HANDLE)
+    {
+        SYSTEMV_AMD64_CORINFO_STRUCT_REG_PASSING_DESCRIPTOR desc;
+        jitInfo->getSystemVAmd64PassStructInRegisterDescriptor(call->gtRetClsHnd, &desc);
+        if (!desc.passedInRegisters)
+        {
+            shape.result = call->gtArgs.HasThisPointer() ? InterpCallShape::Buffer1 : InterpCallShape::Buffer0;
+        }
+        else if (desc.eightByteCount == 1)
+        {
+            shape.result = desc.IsSseSlot(0) ? InterpCallShape::Float : InterpCallShape::Int;
+        }
+        else if (desc.IsSseSlot(0))
+        {
+            shape.result = desc.IsSseSlot(1) ? InterpCallShape::FloatFloat : InterpCallShape::FloatInt;
+        }
+        else
+        {
+            shape.result = desc.IsSseSlot(1) ? InterpCallShape::IntFloat : InterpCallShape::IntInt;
+        }
+    }
+    else
+    {
+        shape.result = varTypeIsFloating(call) ? InterpCallShape::Float : InterpCallShape::Int;
+    }
+
+    const int maxInts   = shape.HasBuffer() ? 5 : 6;
+    const int maxFloats = 8;
+    bool      lastWhole = true;
+    int       index     = 0;
+    for (CallArg& arg : call->gtArgs.Args())
+    {
+        if (arg.GetWellKnownArg() == WellKnownArg::RetBuffer)
+        {
+            continue;
+        }
+
+        const var_types type = arg.GetSignatureType();
+        auto            add  = [&](CallShape::Kind kind, int offset, bool isFourBytes) {
+            if (result->count == CallShape::MaxOperands)
+            {
+                return false;
+            }
+            result->operands[result->count++] = {(int8_t)index, kind, isFourBytes, offset, -1};
+            return true;
+        };
+
+        if (varTypeIsStruct(type))
+        {
+            SYSTEMV_AMD64_CORINFO_STRUCT_REG_PASSING_DESCRIPTOR desc;
+            jitInfo->getSystemVAmd64PassStructInRegisterDescriptor(arg.GetSignatureClassHandle(), &desc);
+            if (desc.passedInRegisters)
+            {
+                for (int i = 0; i < desc.eightByteCount; i++)
+                {
+                    const bool isFloat = desc.IsSseSlot(i);
+                    (isFloat ? shape.floats : shape.ints)++;
+                    if (!add(isFloat ? CallShape::Float : CallShape::Int, desc.eightByteOffsets[i],
+                             desc.eightByteSizes[i] == 4))
+                    {
+                        return false;
+                    }
+                }
+            }
+            else
+            {
+                const int size = (int)arg.GetSignatureLayout()->GetSize();
+                if (!lastWhole)
+                {
+                    return false; // The next argument would start in the middle of a unit
+                }
+                lastWhole = (size % InterpCallShape::StackUnit) == 0;
+                shape.inPairs |= size >= 2 * InterpCallShape::StackUnit;
+                for (int offset = 0; offset < size; offset += InterpCallShape::StackUnit)
+                {
+                    shape.stackUnits++;
+                    if (!add(CallShape::Stack, offset, false))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        else if (varTypeIsFloating(type))
+        {
+            shape.floats++;
+            if (!add(CallShape::Float, 0, type == TYP_FLOAT))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            shape.ints++;
+            if (!add(CallShape::Int, 0, genTypeSize(type) <= 4))
+            {
+                return false;
+            }
+        }
+        // If the registers don't suffice, a later argument can still get one. These calls are rare.
+        if ((shape.ints > maxInts) || (shape.floats > maxFloats))
+        {
+            return false;
+        }
+        index++;
+    }
+    result->index  = shape.Encode();
+    return (result->index >= 0) && (!shape.inPairs || HasAvx());
+#else
+    return false;
+#endif // INTERP_CALL_SHAPES
+}
+
+// IsPassedInFields: Whether each register for a struct argument gets exactly one of these fields
+bool InterpCodeGen::CallShape::IsPassedInFields(int arg, GenTreeFieldList* fields)
+{
+    int numParts = 0;
+    for (int i = 0; i < count; i++)
+    {
+        if (operands[i].arg == arg)
+        {
+            if (operands[i].kind == Stack)
+            {
+                return false;
+            }
+            numParts++;
+        }
+    }
+    for (GenTreeFieldList::Use& use : fields->Uses())
+    {
+        if ((use.GetOffset() % 8) != 0)
+        {
+            return false;
+        }
+        numParts--;
+    }
+    return numParts == 0;
+}
+
+// HasPartialUnit: Whether the last unit that the argument takes on the stack also contains what is behind the struct
+bool InterpCodeGen::CallShape::HasPartialUnit(int arg, unsigned size)
+{
+#ifdef INTERP_CALL_SHAPES
+    for (int i = 0; i < count; i++)
+    {
+        if ((operands[i].arg == arg) && (operands[i].kind == Stack))
+        {
+            return (size % InterpCallShape::StackUnit) != 0;
+        }
+    }
+#endif
+    return false;
+}
+
+// EmitStructOperands: Compute a struct argument and set the operands for its parts
+void InterpCodeGen::EmitStructOperands(CallShape* shape, int index, int32_t slot, CallArg& arg)
+{
+    GenTree* node = arg.GetNode();
+    int32_t  src  = slot;
+    if (node->OperIs(GT_FIELD_LIST) && shape->IsPassedInFields(index, node->AsFieldList()))
+    {
+        for (GenTreeFieldList::Use& use : node->AsFieldList()->Uses())
+        {
+            shape->SetOperand(index, (int)use.GetOffset(), Use(use.GetNode()));
+        }
+        return;
+    }
+    const bool isInFrame = varTypeIsStruct(node) ? node->OperIs(GT_LCL_VAR, GT_LCL_FLD)
+                                                 : (!node->OperIs(GT_FIELD_LIST) && !node->IsIntegralConst(0));
+    if (isInFrame && !shape->HasPartialUnit(index, arg.GetSignatureLayout()->GetSize()))
+    {
+        src = Use(node);
+    }
+    else
+    {
+        EmitArg(slot, arg);
+    }
+    shape->SetOperand(index, -1, src);
+}
+
+// EmitShapeCall: Call machine code, see InterpCallShape
+void InterpCodeGen::EmitShapeCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const CallShape& shape)
+{
+#ifdef INTERP_CALL_SHAPES
+    const int    numOperands = shape.shape.NumOperands();
+    InterpOpcode op          = INTOP_J_CALL_16;
+    int          size        = 16;
+    if (numOperands <= 8)
+    {
+        op   = (numOperands <= 4) ? INTOP_J_CALL_4 : INTOP_J_CALL_8;
+        size = (numOperands <= 4) ? 4 : 8;
+    }
+    assert(numOperands <= size);
+
+    // If the shape has more registers than the method has arguments, they get the last value again.
+    int32_t   operands[16] = {};
+    const int first[]      = {0, shape.shape.ints, shape.shape.ints + shape.shape.floats, numOperands};
+    int       next[]       = {first[0], first[1], first[2]};
+    for (int i = 0; i < shape.count; i++)
+    {
+        const CallShape::Operand& operand = shape.operands[i];
+        assert(operand.slot >= 0);
+        operands[next[operand.kind]++] =
+            (operand.kind == CallShape::Stack) ? operand.slot : RegisterOperand(operand.slot, operand.isFourBytes);
+    }
+    for (int kind = 0; kind < 3; kind++)
+    {
+        for (; next[kind] < first[kind + 1]; next[kind]++)
+        {
+            assert(next[kind] > first[kind]);
+            operands[next[kind]] = operands[next[kind] - 1];
+        }
+    }
+    Emit(op, dst, HelperData(target), shape.index);
+    for (int i = 0; i < size; i++)
+    {
+        Emit(operands[i]);
+    }
+#else
+    unreached();
+#endif // INTERP_CALL_SHAPES
 }
 
 //------------------------------------------------------------------------
@@ -3024,6 +3370,29 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         dst = AllocReturnHome();
     }
 
+    auto copyResult = [&]() {
+        if (retTemp < 0)
+        {
+            return;
+        }
+        // The buffer is somewhere else, copy the result there.
+        unsigned size = retBufLayout->GetSize();
+        if (retAddr.isLocal)
+        {
+            EmitStructMove(retAddr.localOffset, retTemp, size);
+            return;
+        }
+        int32_t addr = Use(retBuf->GetNode());
+        if (retBufLayout->HasGCPtr())
+        {
+            Emit(INTOP_STIND_VT, addr, retTemp, 0, DataItem(retBufLayout->GetClassHandle()));
+        }
+        else
+        {
+            Emit(INTOP_STIND_VT_NOREF, addr, retTemp, 0, (int32_t)size);
+        }
+    };
+
     CORINFO_METHOD_HANDLE method = call->gtCallMethHnd;
     if (call->IsHelperCall())
     {
@@ -3041,8 +3410,18 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
     }
     else if (TryEmitDirectCall(call, dst))
     {
+#ifdef DEBUG
+        if (m_final && ((retBuf != nullptr) || varTypeIsStruct(call)))
+        {
+            m_structResults.push_back(
+                {m_lastInstr, (int32_t)m_compiler->typGetObjLayout(call->gtRetClsHnd)->GetSize()});
+        }
+#endif
+        copyResult();
         return;
     }
+
+    m_mayCallBytecode = true;
 
     // The target of an indirect call must be computed before the arguments are moved.
     int32_t target = -1;
@@ -3196,25 +3575,7 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         return;
     }
 
-    if (retTemp >= 0)
-    {
-        // The buffer is somewhere else, copy the result there.
-        unsigned size = retBufLayout->GetSize();
-        if (retAddr.isLocal)
-        {
-            EmitStructMove(retAddr.localOffset, retTemp, size);
-            return;
-        }
-        int32_t addr = Use(retBuf->GetNode());
-        if (retBufLayout->HasGCPtr())
-        {
-            Emit(INTOP_STIND_VT, addr, retTemp, 0, DataItem(retBufLayout->GetClassHandle()));
-        }
-        else
-        {
-            Emit(INTOP_STIND_VT_NOREF, addr, retTemp, 0, (int32_t)size);
-        }
-    }
+    copyResult();
 }
 
 void InterpCodeGen::EmitCallPInvoke(int32_t dst, CORINFO_METHOD_HANDLE method, bool suppressGCTransition)
@@ -3240,6 +3601,7 @@ void InterpCodeGen::EmitJmp(GenTreeVal* jmp)
     CORINFO_METHOD_HANDLE method = (CORINFO_METHOD_HANDLE)jmp->gtVal1;
 
     m_hasCall         = true;
+    m_mayCallBytecode = true;
     int32_t dst       = AllocReturnHome();
     int32_t next      = m_callArgs;
     size_t  numRanges = m_argRanges.size();
@@ -6008,20 +6370,27 @@ void InterpCodeGen::EmitAll()
     {
         m_structTemps[i].inUse = false;
     }
-    m_blockOffset = new (comp, CMK_Codegen) int32_t[comp->fgBBNumMax + 1];
+    m_directTargetCount = 0;
+    m_pollOnEntry       = false;
+    m_blockOffset       = new (comp, CMK_Codegen) int32_t[comp->fgBBNumMax + 1];
     for (unsigned i = 0; i <= comp->fgBBNumMax; i++)
     {
         m_blockOffset[i] = -1;
     }
 
-    // A method without calls cannot be part of a recursion that never reaches a GC poll
+    // A method that calls no bytecode can only be part of a recursion that goes through machine code. The GC poll is
+    // where machine code calls bytecode then.
     if (comp->opts.IsOSR())
     {
         EmitOsrEntry();
     }
-    else if (m_hasCall || (m_zeroStart != m_zeroEnd))
+    else if (m_mayCallBytecode || (m_zeroStart != m_zeroEnd))
     {
         Emit(INTOP_J_ENTRY, m_zeroStart, (m_zeroEnd - m_zeroStart) / 8);
+    }
+    else
+    {
+        m_pollOnEntry = true;
     }
     if (comp->opts.IsReversePInvoke() && comp->compHasSecretStubArgument() &&
         (m_lclOffset[comp->lvaGetSecretStubArgumentVar()] >= 0))
@@ -6040,8 +6409,10 @@ void InterpCodeGen::EmitAll()
             Emit(INTOP_LDC_I4, offset, (int32_t)m_consts[i].value);
         }
     }
-    if ((comp->info.compRetBuffArg != BAD_VAR_NUM) && (m_lclOffset[comp->info.compRetBuffArg] >= 0))
+    if (m_usesRetBufAddr || (!m_final && (comp->info.compRetBuffArg != BAD_VAR_NUM) &&
+                             (m_lclOffset[comp->info.compRetBuffArg] >= 0)))
     {
+        // Results are written straight to m_retHome, so only few methods use the address.
         Emit(INTOP_LDLOCA, m_lclOffset[comp->info.compRetBuffArg], m_retHome);
     }
 
@@ -6130,10 +6501,30 @@ void InterpCodeGen::CheckDeadRefTable()
             case INTOP_J_HELPER_5:
                 for (int32_t i = 0; i < opcode - INTOP_J_HELPER_0; i++)
                 {
-                    visit(code[start + 3 + i], 8, read);
+                    visit(code[start + 3 + i] & ~FourBytes, 8, read);
                 }
                 visit(code[start + 1], 8, write);
                 break;
+#ifdef INTERP_CALL_SHAPES
+            case INTOP_J_CALL_4:
+            case INTOP_J_CALL_8:
+            case INTOP_J_CALL_16:
+            {
+                const InterpCallShape shape = InterpCallShape::Decode(code[start + 3]);
+                for (int i = 0; i < shape.NumOperands(); i++)
+                {
+                    visit(code[start + 4 + i] & ~FourBytes,
+                          (i < shape.ints + shape.floats) ? 8 : InterpCallShape::StackUnit, read);
+                }
+                int32_t written = 8;
+                for (const StructResult& result : m_structResults)
+                {
+                    written = (result.start == start) ? result.size : written;
+                }
+                visit(code[start + 1], written, write);
+                break;
+            }
+#endif
             case INTOP_J_MOV_12:
             case INTOP_J_MOV_16:
             case INTOP_J_LDIND_I4_X2:
@@ -6162,6 +6553,7 @@ void InterpCodeGen::CheckDeadRefTable()
                 resultSize = operandSize = code[start + 3];
                 break;
             case INTOP_LDIND_VT:
+            case INTOP_J_LDABS_VT:
                 resultSize = code[start + 4];
                 break;
             case INTOP_STIND_VT_NOREF:
@@ -6667,6 +7059,7 @@ void InterpCodeGen::BuildOutput(void** methodCodePtr, uint32_t* methodCodeSize)
                      comp->opts.IsReversePInvoke() && comp->compHasSecretStubArgument(),
                      /* isOptimized */ true, (int32_t)m_code.size(), /* tierCounter */ 0);
     method->hasCombinedInstructions = m_hasCombinedInstructions;
+    method->pollOnEntry             = m_pollOnEntry;
     if (!m_deadRefTable.empty())
     {
         memcpy(base + deadSlotsOffset, m_deadRefTable.data(), m_deadRefTable.size());
