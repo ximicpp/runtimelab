@@ -953,10 +953,11 @@ CONFIG_INTEGER(JitInterpArrayToSpan, "JitInterpArrayToSpan", 1)
 CONFIG_INTEGER(JitInterpByteOrder, "JitInterpByteOrder", 1)
 // Keep small fields of promoted structs as 32-bit values, and remove casts of small integers that change nothing
 CONFIG_INTEGER(JitInterpSmallFields, "JitInterpSmallFields", 1)
-// Inline a method that has machine code only up to this size (bytes of IL) and without loops, -1: no limit. The second
-// limit is for methods whose calls need a call stub.
-RELEASE_CONFIG_INTEGER(JitInterpInlineCompiledMax, "JitInterpInlineCompiledMax", 40)
-RELEASE_CONFIG_INTEGER(JitInterpInlineCompiledMaxStub, "JitInterpInlineCompiledMaxStub", 64)
+// Inline a method that has machine code only if the interpreter executes up to this number of instructions for it, see
+// CompiledCalleeCost. The other limits are for methods whose calls need a call stub, and for instance methods of structs.
+RELEASE_CONFIG_INTEGER(JitInterpInlineCompiledMax, "JitInterpInlineCompiledMax", 6)
+RELEASE_CONFIG_INTEGER(JitInterpInlineCompiledMaxStub, "JitInterpInlineCompiledMaxStub", 12)
+RELEASE_CONFIG_INTEGER(JitInterpInlineCompiledMaxStruct, "JitInterpInlineCompiledMaxStruct", 16)
 #endif // defined(TARGET_INTERP)
 
 // Allow to enregister locals with struct type.

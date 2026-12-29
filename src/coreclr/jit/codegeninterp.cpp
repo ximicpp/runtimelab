@@ -3517,69 +3517,281 @@ void InterpCodeGen::EmitShapeCall(int32_t dst, const CORINFO_CONST_LOOKUP& targe
 }
 
 //------------------------------------------------------------------------
-// impIsCompiledCalleeTooLarge: Check if a call of a method that has machine code is faster than interpreting the method
-// as a part of the caller.
+// CompiledCalleeCost: Estimates how many instructions the interpreter would execute for a callee that has machine code
 //
 // Arguments:
-//   method   - the callee, it has machine code
-//   methAttr - its attributes
-//   methInfo - its method info
+//   compiler - the compiler for the callee
+//   methAttr - the attributes of the callee
 //
 // Notes:
-//   The call takes about as long as three simple statements. With a call stub it takes twice as long. The limit is a
-//   bit higher, because many small methods consist of a call, such as Dictionary<K, V>.TryGetValue.
+//   A direct call of the machine code takes about as long as two or three instructions of the interpreter. If the
+//   callee is small, inlining it is still better: the caller doesn't have to pass arguments, and its locals don't need
+//   an address.
 //
-//   fgFindJumpTargets makes an exception for methods that can call bytecode, see impMayCallBytecode. It also rejects
-//   methods with loops.
+//   IL instructions that only provide an operand don't count, and neither does code that only throws an exception. The
+//   size of the IL would be a bad measure: in GenericEqualityComparer<int>.Equals, 40 bytes check integers for null.
 //
-//   Instance methods of structs have no limit. If they are inlined, the struct no longer needs an address, and its
-//   fields can be independent locals. An example is List<T>.Enumerator.
-//
-bool Compiler::impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method,
-                                           unsigned              methAttr,
-                                           CORINFO_METHOD_INFO*  methInfo)
+CompiledCalleeCost::CompiledCalleeCost(Compiler* compiler, unsigned methAttr)
+    : m_compiler(compiler)
+    , m_methAttr(methAttr)
 {
-    if (methInfo->ILCodeSize <= (unsigned)JitConfig.JitInterpInlineCompiledMax())
-    {
-        return false;
-    }
-    if (((methAttr & CORINFO_FLG_STATIC) == 0) &&
-        ((info.compCompHnd->getClassAttribs(info.compCompHnd->getMethodClass(method)) & CORINFO_FLG_VALUECLASS) != 0))
-    {
-        return false;
-    }
-    if (methInfo->ILCodeSize > (unsigned)JitConfig.JitInterpInlineCompiledMaxStub())
-    {
-        return true;
-    }
-
-    // Does the call need a stub? See InterpCodeGen::TryEmitDirectCall.
-    CORINFO_SIG_INFO* sig  = &methInfo->args;
-    auto              fits = [](CorInfoType type) {
-        return !varTypeIsStruct(JITtype2varType(type)) && !varTypeIsFloating(JITtype2varType(type));
-    };
-    if (INDEBUG((JitConfig.JitInterpDirectCalls() == 0) ||) !fits(sig->retType) ||
-        ((sig->totalILArgs() + (sig->hasTypeArg() ? 1 : 0)) > InterpCodeGen::MaxHelperArgs))
-    {
-        return false;
-    }
-    CORINFO_ARG_LIST_HANDLE arg = sig->args;
-    for (unsigned i = 0; i < sig->numArgs; i++, arg = info.compCompHnd->getArgNext(arg))
-    {
-        CORINFO_CLASS_HANDLE argClass;
-        if (!fits(strip(info.compCompHnd->getArgType(sig, arg, &argClass))))
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 //------------------------------------------------------------------------
-// impMayCallBytecode: Check if a virtual call in a method that has machine code is likely to call bytecode.
+// NoteCall: Count a call or callvirt instruction of the callee
 //
 // Arguments:
-//   resolvedToken - the target of the callvirt instruction
+//   opcode      - CEE_CALL or CEE_CALLVIRT
+//   method      - its target
+//   isIntrinsic - whether the target is an intrinsic
+//
+void CompiledCalleeCost::NoteCall(OPCODE opcode, CORINFO_RESOLVED_TOKEN* method, bool isIntrinsic)
+{
+    if (isIntrinsic)
+    {
+        const NamedIntrinsic ni = m_compiler->lookupNamedIntrinsic(method->hMethod);
+        if (((ni >= NI_System_Type_get_IsEnum) && (ni <= NI_System_Type_GetGenericTypeDefinition)) ||
+            (ni == NI_System_Runtime_CompilerServices_RuntimeHelpers_IsReferenceOrContainsReferences) ||
+            (ni == NI_System_Runtime_CompilerServices_RuntimeHelpers_IsKnownConstant) || (ni == NI_SRCS_UNSAFE_As) ||
+            (ni == NI_SRCS_UNSAFE_AsPointer) || (ni == NI_SRCS_UNSAFE_AsRef) || (ni == NI_SRCS_UNSAFE_BitCast) ||
+            (ni == NI_SRCS_UNSAFE_NullRef) || (ni == NI_SRCS_UNSAFE_SizeOf) || (ni == NI_SRCS_UNSAFE_SkipInit))
+        {
+            return; // Only the compiler needs these
+        }
+        if ((ni != NI_Illegal) && (ni != NI_System_MemoryExtensions_AsSpan) && (ni != NI_System_String_op_Implicit))
+        {
+            m_cost++;
+            return;
+        }
+    }
+
+    const unsigned attribs = m_compiler->info.compCompHnd->getMethodAttribs(method->hMethod);
+    if (opcode == CEE_CALLVIRT)
+    {
+        if (MayCallBytecode(method))
+        {
+            m_mayCallBytecode = true;
+        }
+        if ((attribs & (CORINFO_FLG_VIRTUAL | CORINFO_FLG_FINAL)) == CORINFO_FLG_VIRTUAL)
+        {
+            m_cost += CostOfCall;
+            return;
+        }
+    }
+    AddCall(method->hMethod, attribs);
+}
+
+//------------------------------------------------------------------------
+// NoteNewObj: Count a newobj instruction of the callee, NoteOpcode has counted the allocation
+//
+// Arguments:
+//   token   - the token in the IL
+//   codeEnd - the end of the IL
+//
+void CompiledCalleeCost::NoteNewObj(const BYTE* token, const BYTE* codeEnd)
+{
+    const BYTE* next = token + sizeof(mdToken);
+    if ((next < codeEnd) && (*next != CEE_THROW)) // Don't load the class of an exception
+    {
+        CORINFO_RESOLVED_TOKEN constructor;
+        m_compiler->impResolveToken(token, &constructor, CORINFO_TOKENKIND_NewObj);
+        AddCall(constructor.hMethod, m_compiler->info.compCompHnd->getMethodAttribs(constructor.hMethod));
+    }
+}
+
+//------------------------------------------------------------------------
+// AddCall: Count a call with a known target, which can be inlined too
+//
+// Notes:
+//   If the target has no machine code, the machine code of the callee can contain a copy of it. If it's not small, the
+//   interpreter would have to execute all of it. An example is Matrix4x4.Transpose.
+//
+void CompiledCalleeCost::AddCall(CORINFO_METHOD_HANDLE method, unsigned attribs)
+{
+    CORINFO_METHOD_INFO info;
+    if (((attribs & CORINFO_FLG_ABSTRACT) != 0) || !m_compiler->info.compCompHnd->getMethodInfo(method, &info))
+    {
+        m_cost += CostOfCall;
+        return;
+    }
+
+    const unsigned size = info.ILCodeSize;
+    if (size <= MaxSmallILSize)
+    {
+        if ((info.args.retType == CORINFO_TYPE_VOID) && (info.ILCode[size - 1] == CEE_THROW))
+        {
+            m_cost = m_branchCost; // Most likely a method that only throws an exception for its caller
+            return;
+        }
+        m_cost += 1 + size / 8;
+    }
+    else
+    {
+        const bool isForceInline = (attribs & CORINFO_FLG_FORCEINLINE) != 0;
+        if (((attribs & CORINFO_FLG_COMPILED) == 0) && (isForceInline || (size <= DEFAULT_MAX_INLINE_SIZE)))
+        {
+            m_containsCopy = true;
+        }
+        m_cost += isForceInline ? (1 + size / 8) : CostOfCall;
+    }
+}
+
+//------------------------------------------------------------------------
+// NoteOpcode: Count an IL instruction of the callee
+//
+// Arguments:
+//   opcode     - the instruction
+//   prevOpcode - the instruction before it
+//
+void CompiledCalleeCost::NoteOpcode(OPCODE opcode, OPCODE prevOpcode)
+{
+    switch (opcode)
+    {
+        case CEE_THROW:
+        case CEE_RETHROW:
+            m_cost = m_branchCost;
+            break;
+
+        case CEE_RET:
+            // What follows is the target of a branch. If branches join again without a return, both sides count.
+            m_maxCost = max(m_maxCost, m_cost);
+            m_cost    = m_branchCost;
+            break;
+
+        case CEE_BRTRUE:
+        case CEE_BRTRUE_S:
+        case CEE_BRFALSE:
+        case CEE_BRFALSE_S:
+            // `box T, brtrue` has a constant result if T is a value type. Otherwise, it's a check for null.
+            m_cost += (prevOpcode == CEE_BOX) ? 0 : 1;
+            m_branchCost = m_cost;
+            break;
+
+        case CEE_STOBJ:
+            m_cost += (prevOpcode == CEE_LDOBJ) ? 0 : 1; // `ldobj, stobj` is one copy
+            break;
+
+        case CEE_NOP:
+        case CEE_LDNULL:
+        case CEE_LDSTR:
+        case CEE_LDTOKEN:
+        case CEE_LDFLDA:
+        case CEE_SIZEOF:
+        case CEE_DUP:
+        case CEE_POP:
+        case CEE_BOX:
+        case CEE_BR:
+        case CEE_BR_S:
+        case CEE_LEAVE:
+        case CEE_LEAVE_S:
+        case CEE_LDARG:
+        case CEE_LDARGA:
+        case CEE_STARG:
+        case CEE_LDLOC:
+        case CEE_LDLOCA:
+        case CEE_STLOC:
+        case CEE_CONV_I1:
+        case CEE_CONV_I2:
+        case CEE_CONV_I4:
+        case CEE_CONV_I8:
+        case CEE_CONV_U1:
+        case CEE_CONV_U2:
+        case CEE_CONV_U4:
+        case CEE_CONV_U8:
+        case CEE_CONV_I:
+        case CEE_CONV_U:
+        case CEE_CONSTRAINED:
+        case CEE_READONLY:
+        case CEE_UNALIGNED:
+        case CEE_VOLATILE:
+        case CEE_TAILCALL:
+        case CEE_CALL: // see NoteCall
+        case CEE_CALLVIRT:
+            break;
+
+        default:
+            if (((opcode >= CEE_LDARG_0) && (opcode <= CEE_STLOC_S)) ||
+                ((opcode >= CEE_LDC_I4_M1) && (opcode <= CEE_LDC_R8)))
+            {
+                break;
+            }
+            m_cost++;
+            if ((opcode >= CEE_BEQ_S) && (opcode <= CEE_SWITCH))
+            {
+                m_branchCost = m_cost;
+            }
+            break;
+    }
+}
+
+//------------------------------------------------------------------------
+// IsTooHigh: Whether to call the machine code instead of inlining the callee
+//
+// Notes:
+//   A callee that calls a delegate or an overridden method has no limit, see MayCallBytecode. fgFindJumpTargets
+//   rejects loops and members that depend on the hardware.
+//
+bool CompiledCalleeCost::IsTooHigh()
+{
+    return !m_mayCallBytecode && (m_containsCopy || (m_maxCost > GetLimit()));
+}
+
+unsigned CompiledCalleeCost::GetLimit()
+{
+    ICorJitInfo* const jitInfo = m_compiler->info.compCompHnd;
+    if (((m_methAttr & CORINFO_FLG_STATIC) == 0) &&
+        ((jitInfo->getClassAttribs(jitInfo->getMethodClass(m_compiler->info.compMethodHnd)) &
+          CORINFO_FLG_VALUECLASS) != 0))
+    {
+        // If the callee is inlined, the struct no longer needs an address, and its fields can be independent locals.
+        // An example is List<T>.Enumerator.
+        return (unsigned)JitConfig.JitInterpInlineCompiledMaxStruct();
+    }
+    return (unsigned)(NeedsCallStub() ? JitConfig.JitInterpInlineCompiledMaxStub()
+                                      : JitConfig.JitInterpInlineCompiledMax());
+}
+
+//------------------------------------------------------------------------
+// NeedsCallStub: Whether a call of the callee needs a call stub, see InterpCodeGen::TryEmitDirectCall
+//
+bool CompiledCalleeCost::NeedsCallStub()
+{
+    CORINFO_SIG_INFO* sig     = &m_compiler->info.compMethodInfo->args;
+    const unsigned    numArgs = sig->totalILArgs() + (sig->hasTypeArg() ? 1 : 0);
+#ifdef DEBUG
+    if (JitConfig.JitInterpDirectCalls() == 0)
+    {
+        return true;
+    }
+#endif
+#ifdef INTERP_CALL_SHAPES
+    return numArgs > 6; // Few other signatures have no shape
+#else
+    auto fits = [](CorInfoType type) {
+        return !varTypeIsStruct(JITtype2varType(type)) && !varTypeIsFloating(JITtype2varType(type));
+    };
+    if (!fits(sig->retType) || (numArgs > InterpCodeGen::MaxHelperArgs))
+    {
+        return true;
+    }
+    CORINFO_ARG_LIST_HANDLE arg = sig->args;
+    for (unsigned i = 0; i < sig->numArgs; i++, arg = m_compiler->info.compCompHnd->getArgNext(arg))
+    {
+        CORINFO_CLASS_HANDLE argClass;
+        if (!fits(strip(m_compiler->info.compCompHnd->getArgType(sig, arg, &argClass))))
+        {
+            return true;
+        }
+    }
+    return false;
+#endif // INTERP_CALL_SHAPES
+}
+
+//------------------------------------------------------------------------
+// MayCallBytecode: Check if a virtual call in the callee is likely to call bytecode.
+//
+// Arguments:
+//   method - the target of the callvirt instruction
 //
 // Return Value:
 //   true for calls of delegates, which often come from the caller, and for virtual methods that the class of the method
@@ -3590,9 +3802,10 @@ bool Compiler::impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method,
 //   A call from machine code into bytecode takes several times as long as a call between interpreted methods, and the
 //   optimizer can't inline its target.
 //
-bool Compiler::impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken)
+bool CompiledCalleeCost::MayCallBytecode(CORINFO_RESOLVED_TOKEN* method)
 {
-    const unsigned attribs = info.compCompHnd->getMethodAttribs(resolvedToken->hMethod);
+    ICorJitInfo* const jitInfo = m_compiler->info.compCompHnd;
+    const unsigned attribs = jitInfo->getMethodAttribs(method->hMethod);
     if ((attribs & CORINFO_FLG_DELEGATE_INVOKE) != 0)
     {
         return true;
@@ -3604,15 +3817,15 @@ bool Compiler::impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken)
 
     // In shared generic code, compClassHnd is the shared class. The token has the class of the caller, for example
     // Base<string>, but its method belongs to the shared class.
-    CORINFO_CLASS_HANDLE declaringClass = info.compCompHnd->getMethodClass(resolvedToken->hMethod);
-    if (declaringClass == impGetObjectClass())
+    CORINFO_CLASS_HANDLE declaringClass = jitInfo->getMethodClass(method->hMethod);
+    if (declaringClass == m_compiler->impGetObjectClass())
     {
         return false;
     }
-    CORINFO_CLASS_HANDLE cls = info.compClassHnd;
-    while ((cls != NO_CLASS_HANDLE) && (cls != resolvedToken->hClass) && (cls != declaringClass))
+    CORINFO_CLASS_HANDLE cls = m_compiler->info.compClassHnd;
+    while ((cls != NO_CLASS_HANDLE) && (cls != method->hClass) && (cls != declaringClass))
     {
-        cls = info.compCompHnd->getParentType(cls);
+        cls = jitInfo->getParentType(cls);
     }
     return cls != NO_CLASS_HANDLE;
 }

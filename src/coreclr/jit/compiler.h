@@ -2895,6 +2895,38 @@ XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
 
 struct HWIntrinsicInfo;
 
+#ifdef TARGET_INTERP
+// Decides whether to inline a method that has machine code. The inlined copy is interpreted, so this counts what the
+// interpreter would execute. fgFindJumpTargets passes the IL of the callee.
+class CompiledCalleeCost
+{
+public:
+    CompiledCalleeCost(Compiler* compiler, unsigned methAttr);
+
+    void NoteCall(OPCODE opcode, CORINFO_RESOLVED_TOKEN* method, bool isIntrinsic);
+    void NoteNewObj(const BYTE* token, const BYTE* codeEnd);
+    void NoteOpcode(OPCODE opcode, OPCODE prevOpcode);
+    bool IsTooHigh();
+
+private:
+    void     AddCall(CORINFO_METHOD_HANDLE method, unsigned attribs);
+    bool     MayCallBytecode(CORINFO_RESOLVED_TOKEN* method);
+    bool     NeedsCallStub();
+    unsigned GetLimit();
+
+    static const unsigned CostOfCall     = 3;
+    static const unsigned MaxSmallILSize = 32; // The optimizer usually inlines methods of this size
+
+    Compiler* m_compiler;
+    unsigned  m_methAttr;
+    unsigned  m_cost            = 0;     // instructions up to here
+    unsigned  m_branchCost      = 0;     // instructions up to the last branch
+    unsigned  m_maxCost         = 0;     // instructions on the way to a return, at most
+    bool      m_mayCallBytecode = false;
+    bool      m_containsCopy    = false; // the machine code of the callee can contain another method
+};
+#endif // TARGET_INTERP
+
 class Compiler
 {
 #ifdef DEBUG
@@ -2919,6 +2951,9 @@ class Compiler
     friend class CSE_Heuristic;
     friend class CodeGenInterface;
     friend class CodeGen;
+#ifdef TARGET_INTERP
+    friend class CompiledCalleeCost;
+#endif
     friend class LclVarDsc;
     friend class TempDsc;
     friend class LIR;
@@ -6005,8 +6040,6 @@ private:
                         InlineResult*         inlineResult);
 
 #ifdef TARGET_INTERP
-    bool impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method, unsigned methAttr, CORINFO_METHOD_INFO* methInfo);
-    bool impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken);
     CORINFO_CLASS_HANDLE impGetClassOfReturnedField(InlineCandidateInfo* candidate, bool* isExact, bool* isNonNull);
 #endif // TARGET_INTERP
 

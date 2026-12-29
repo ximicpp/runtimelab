@@ -336,6 +336,36 @@ public unsafe class InterpreterDirectCalls
         if (KnowsMachineCode)
         {
             Repeat(i => Assert.Equal("Large", CallLarge(i)));
+            Repeat(i => Assert.Equal("LargeAggressive", CallLargeAggressive(i)));
+        }
+    }
+
+    // The machine code of a callee contains what the compiler has inlined there. An inlined copy would call or interpret it.
+    [Fact]
+    public static void CalleesWithInlinedCode()
+    {
+        if (KnowsMachineCode)
+        {
+            Repeat(i => Assert.Equal("CallsInlined", CallCallsInlined(i)));
+        }
+    }
+
+    // Neither code that throws exceptions nor checks that only the compiler needs make a callee large, and the fields of a
+    // struct are faster if its methods are inlined
+    [Fact]
+    public static void SmallCallees()
+    {
+        Repeat(i =>
+        {
+            CallChecksArgument(i);
+            CallChecksForNull(i);
+            CallSmall(i);
+        });
+        if (KnowsMachineCode && Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") == "2")
+        {
+            Assert.Equal(nameof(CallChecksArgument), CallChecksArgument(1));
+            Assert.Equal(nameof(CallChecksForNull), CallChecksForNull(1));
+            Assert.Equal(nameof(CallSmall), CallSmall(1));
         }
     }
 
@@ -388,6 +418,33 @@ public unsafe class InterpreterDirectCalls
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static string CallLarge(int i) => Compiled.Large(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallLargeAggressive(int i) => Compiled.LargeAggressive(i, 5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallCallsInlined(int i)
+    {
+        CompiledStruct s = default;
+        string name = s.CallsInlined(i);
+        Assert.NotEqual(0, s.Field);
+        return name;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallSmall(int i)
+    {
+        CompiledStruct s = default;
+        string name = s.Small(i);
+        Assert.Equal((i * 3 + 1) ^ (i * 5 + 2) ^ i, s.Field);
+        return name;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallChecksForNull(int i) => Compiled.ChecksForNull(i, i + 1, i + 2);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallChecksArgument(int i) => Compiled.ChecksArgument(i);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static string CallLoop(int i) => Compiled.Loop(i & 3);

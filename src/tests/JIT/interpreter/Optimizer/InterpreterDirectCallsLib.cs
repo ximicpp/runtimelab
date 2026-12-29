@@ -118,11 +118,47 @@ public class CompiledMiddle : CompiledBase<string>
     }
 }
 
+public struct CompiledStruct
+{
+    public int Field;
+
+    // Small, but the method that it calls is not, and the only machine code of that method is the copy in this one
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public string CallsInlined(int x)
+    {
+        string name = Compiled.CallerName();
+        Field += Inlined(x);
+        return name;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Inlined(int x)
+    {
+        x = x * 3 + 1;
+        x ^= x >> 5;
+        x = x * 5 + 2;
+        x ^= x >> 7;
+        x = x * 7 + 3;
+        x ^= x >> 9;
+        return x * 11 + 4;
+    }
+
+    // Has the same number of instructions
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public string Small(int x)
+    {
+        string name = Compiled.CallerName();
+        Field += (x * 3 + 1) ^ (x * 5 + 2) ^ x;
+        return name;
+    }
+}
+
 public static class Compiled
 {
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int NoArguments() => ++s_calls;
     public static int s_calls;
+    private static string s_name;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static long Five(long a, int b, object c, ref int d, nuint e)
@@ -256,6 +292,63 @@ public static class Compiled
         s_calls += x; // not a tail call
         return name;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string LargeAggressive(int x, int kind)
+    {
+        if (kind == 0)
+        {
+            x = x * 3 + 1;
+        }
+        else if (kind == 1)
+        {
+            x = x * 5 + 2;
+        }
+        else if (kind == 2)
+        {
+            x = x * 7 + 3;
+        }
+        string name = CallerName();
+        s_calls += x;
+        return name;
+    }
+
+    // Large, but only because it checks its argument
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string ChecksArgument(int x)
+    {
+        if (x < 0)
+        {
+            s_calls++;
+            throw new ArgumentOutOfRangeException(nameof(x), x, "The number must not be negative");
+        }
+        string name = CallerName();
+        s_name = name; // not a tail call
+        return name;
+    }
+
+    // Large, but the checks need no code if T is a value type
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string ChecksForNull<T>(T x, T y, T z)
+    {
+        if (x == null)
+        {
+            x = y;
+        }
+        if (y == null)
+        {
+            y = x;
+        }
+        if (z == null)
+        {
+            ThrowInvalidArgument(nameof(z));
+        }
+        string name = CallerName();
+        s_name = name;
+        return name;
+    }
+
+    private static void ThrowInvalidArgument(string name) => throw new ArgumentException(null, name);
 
     // Like Large, but the delegate can be interpreted
     public static string CallsDelegate(Func<int, int> onCall, int x, int kind)

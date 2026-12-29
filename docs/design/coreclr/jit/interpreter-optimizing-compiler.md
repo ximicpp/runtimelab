@@ -273,18 +273,30 @@ to the optimizer with `CORINFO_FLG_COMPILED` (`MethodDesc::IsExpectedToRunMachin
 has called the method before. Otherwise it looks for the method in the ReadyToRun images. Such code can still be rejected later,
 for example because the processor lacks an instruction set. Then the callee is interpreted and only not inlined as often.
 
-A callee with machine code is only inlined up to 40 bytes of IL (`Compiler::impIsCompiledCalleeTooLarge`). A [direct call](#calls)
-takes about as long as three simple statements, whether the code was used recently or not. Calls that need a call stub are slower,
-so the limit is 64 bytes for them. Instance methods of structs don't have this limit: if they are inlined, the fields of the
-struct can be independent locals. Without this exception, loops over a `List<T>` took 20 % longer. A callee that calls a delegate
-or a virtual method of its own class or base classes doesn't have it either (`Compiler::impMayCallBytecode`): the target is often
-in the interpreted code, for example the override of a precompiled base class, and a call from machine code into bytecode takes
-about 20 ns. A callee with a loop is never inlined, because the call is faster even if the loop runs only once. None of this applies to
-methods with `AggressiveInlining`.
+A callee with machine code is only inlined if the interpreter would execute few instructions for it (`CompiledCalleeCost`). A
+[direct call](#calls) takes about as long as two or three instructions, whether the code was used recently or not. The estimate
+counts the IL instructions on the way to a return; if two branches join again before it, both count. Loads of locals and constants,
+casts of integers, checks that only the compiler needs (such as `typeof(T) == typeof(char)` or a null check of a boxed `T`), and
+code that only throws an exception are free. A call counts as three instructions, or less if its target is small.
 
-A callee with machine code is not inlined if it calls one of the [hardware-dependent members](#hardware-dependent-members). The
-machine code contains the instructions of the hardware, but the inlined copy would call each of these members. Rotating a vector by
-a quaternion took more than ten times as long with inlining.
+- The limit is 6 instructions. This also holds for methods with `AggressiveInlining`: `List<T>.Add` is twice as fast if its machine
+  code is called.
+- The limit is 12 if the call needs a call stub, which takes much longer.
+- It is 16 for instance methods of structs. If they are inlined, the fields of the struct can be independent locals. Without this
+  exception, loops over an `ImmutableArray<T>` took almost three times as long.
+- There is no limit for a callee that calls a delegate or a virtual method of its own class or base classes: the target is often in
+  the interpreted code, for example the override of a precompiled base class, and a call from machine code into bytecode takes about
+  20 ns.
+- A callee with a loop is never inlined, because the call is faster even if the loop runs only once.
+
+The machine code of a callee can contain copies of other methods. If the optimizer inlined the callee, it would have to inline or
+call these methods, too. There are two rules for this:
+
+- A callee is not inlined if it calls a method that has no machine code of its own, unless this method is small, or so large that no
+  compiler would have inlined it. `Matrix4x4.Transpose` took more than ten times as long with inlining.
+- A callee is not inlined if it calls one of the [hardware-dependent members](#hardware-dependent-members). The machine code
+  contains the instructions of the hardware, but the inlined copy would call each of these members. Rotating a vector by a
+  quaternion took more than ten times as long with inlining.
 
 Inlining also stops when the method has about 200 locals, instead of about 900. Callees of up to 32 bytes of IL are still inlined
 until it has about 500, because the call is the largest part of their cost. The memory that the largest compilation needs
