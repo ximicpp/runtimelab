@@ -435,6 +435,15 @@ HRESULT ProfilingAPIUtility::InitializeProfiling()
     // NULL out / initialize members of the global profapi structure
     g_profControlBlock.Init();
 
+#ifdef FEATURE_INTERPRETER
+    // ReJIT after an attach needs all calls to go through a precode. With the interpreter, precompiled code is never compiled
+    // again, so its calls would pay for that until the process ends. Setting ProfApi_RejitOnAttach explicitly keeps it.
+    if (g_pConfig->EnableInterpreter() && !CLRConfig::IsConfigOptionSpecified(W("ProfApi_RejitOnAttach")))
+    {
+        g_profControlBlock.fRejitOnAttachEnabled = false;
+    }
+#endif // FEATURE_INTERPRETER
+
     if (CLRConfig::GetConfigValue(CLRConfig::EXTERNAL_EnableDiagnostics) == 0)
     {
         LOG((LF_CORPROF, LL_INFO10, "**PROF: Profiling disabled via EnableDiagnostics config.\n"));
