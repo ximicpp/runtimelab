@@ -727,6 +727,13 @@ OPDEF(INTOP_J_THIS_HELPER_2, "j.this.helper.2", 5, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_THIS_HELPER_3, "j.this.helper.3", 6, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_THIS_HELPER_4, "j.this.helper.4", 7, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_THIS_HELPER_5, "j.this.helper.5", 8, 0, 0, InterpOpInt)
+// Compare the first 8 bytes of an object, its type, with a 64-bit constant or with a slot
+OPDEF(INTOP_J_BEQ_TYPE_IMM, "j.beq.type.imm", 5, 0, 1, InterpOpBranch)
+OPDEF(INTOP_J_BNE_TYPE_IMM, "j.bne.type.imm", 5, 0, 1, InterpOpBranch)
+OPDEF(INTOP_J_BEQ_TYPE, "j.beq.type", 4, 0, 2, InterpOpBranch)
+OPDEF(INTOP_J_BNE_TYPE, "j.bne.type", 4, 0, 2, InterpOpBranch)
+OPDEF(INTOP_J_BEQ_I8_IMM8, "j.beq.i8.imm8", 5, 0, 1, InterpOpBranch)
+OPDEF(INTOP_J_BNE_I8_IMM8, "j.bne.i8.imm8", 5, 0, 1, InterpOpBranch)
 
 // IROPS, instructions that are not emitted/executed. An exception is INTOP_NOP, which the optimizing compiler emits.
 OPDEF(INTOP_NOP, "nop", 1, 0, 0, InterpOpNoArgs)

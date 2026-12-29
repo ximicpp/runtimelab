@@ -336,6 +336,15 @@ INSTRUCTION_BRANCH(BRTRUE_I8, VAR(1, int64_t) != 0)
 INSTRUCTION_INTEGER_BRANCHES(I4, int32_t, uint32_t)
 INSTRUCTION_INTEGER_BRANCHES(I8, int64_t, uint64_t)
 #undef INSTRUCTION_INTEGER_BRANCHES
+#define IMM8(operand) ((int64_t)(uint32_t)IMM(operand) + ((int64_t)IMM(operand + 1) << 32))
+#define INSTRUCTION_TYPE_BRANCHES(name, op) \
+    INSTRUCTION_OF_KIND(Branch, J_B ## name ## _TYPE_IMM, NOT_NULL(1), BRANCH_IF(MEMORY(int64_t, VAR(1, char*)) op IMM8(2))) \
+    INSTRUCTION_OF_KIND(Branch, J_B ## name ## _TYPE, NOT_NULL(1), BRANCH_IF(MEMORY(int64_t, VAR(1, char*)) op VAR(2, int64_t))) \
+    INSTRUCTION_BRANCH(J_B ## name ## _I8_IMM8, VAR(1, int64_t) op IMM8(2))
+INSTRUCTION_TYPE_BRANCHES(EQ, ==)
+INSTRUCTION_TYPE_BRANCHES(NE, !=)
+#undef INSTRUCTION_TYPE_BRANCHES
+#undef IMM8
 // The comparisons are false for a NaN, so the unordered branches (UN) use the opposite one.
 #define INSTRUCTION_FLOATING_BRANCHES(suffix, type) \
     INSTRUCTION_BRANCH(BEQ_ ## suffix, VAR(1, type) == VAR(2, type)) \

@@ -2480,7 +2480,31 @@ void InterpCodeGen::EmitJTrue(GenTree* node)
     bool    hasImm = ((t == 0) || ((t == 1) && (cond <= RC_NE))) && IsImm(op2, &imm);
     int32_t last   = m_lastInstr;
     int32_t a      = Use(op1);
-    int32_t b      = hasImm ? imm : Use(op2);
+    const bool isImm8 = (t == 1) && (cond <= RC_NE) && !hasImm && op2->OperIs(GT_CNS_INT);
+    int32_t    b      = hasImm ? imm : isImm8 ? 0 : Use(op2);
+
+    // Usually this compares the type of an object. At a back edge, the object has to be read before the poll for GC.
+    int32_t base;
+    int32_t offset;
+    if ((t == 1) && (cond <= RC_NE) && !hasImm && !loop && IsLastInstr(INTOP_LDIND_I8, 4) &&
+        (m_code[m_lastInstr + 3] == 0) && (a != b) && TryFoldLoad(INTOP_LDIND_I8, a, &base, &offset))
+    {
+        static const InterpOpcode typeOps[2][2] = {{INTOP_J_BEQ_TYPE, INTOP_J_BNE_TYPE},
+                                                   {INTOP_J_BEQ_TYPE_IMM, INTOP_J_BNE_TYPE_IMM}};
+        Emit(typeOps[isImm8][cond], base);
+        if (isImm8)
+        {
+            Emit((int32_t)ConstantBits(op2));
+            Emit((int32_t)(ConstantBits(op2) >> 32));
+        }
+        else
+        {
+            Emit(b);
+        }
+        EmitTarget(m_lastInstr, target);
+        EmitJump(other);
+        return;
+    }
 
     // i += step; if (i < limit) goto loop
     if (loop && (t == 0) && (last >= 0) && (last == m_lastInstr) && (m_code[last] == INTOP_ADD_I4_IMM) &&
@@ -2510,7 +2534,15 @@ void InterpCodeGen::EmitJTrue(GenTree* node)
         {
             Op(INTOP_SAFEPOINT);
         }
-        Emit(hasImm ? immOps[t][cond] : regOps[t][cond], a, b);
+        if (isImm8)
+        {
+            Emit((cond == RC_EQ) ? INTOP_J_BEQ_I8_IMM8 : INTOP_J_BNE_I8_IMM8, a, (int32_t)ConstantBits(op2),
+                 (int32_t)(ConstantBits(op2) >> 32));
+        }
+        else
+        {
+            Emit(hasImm ? immOps[t][cond] : regOps[t][cond], a, b);
+        }
     }
     EmitTarget(m_lastInstr, target);
     EmitJump(other);
@@ -6804,6 +6836,42 @@ void InterpCodeGen::PatchBranches()
         int32_t target = m_blockOffset[m_relocs[i].target->bbNum];
         assert(target >= 0);
         m_code[m_relocs[i].patchIndex] = target - m_relocs[i].instrIndex;
+    }
+
+    // Go straight to the end of a chain of jumps. All jumps to an earlier block poll for GC, those are INTOP_J_BR_POLL.
+    for (const BranchReloc& reloc : m_relocs)
+    {
+        int32_t target = m_blockOffset[reloc.target->bbNum];
+        while (m_code[target] == INTOP_BR)
+        {
+            target += m_code[target + 1];
+        }
+        m_code[reloc.patchIndex] = target - reloc.instrIndex;
+    }
+
+    // Return at once instead of jumping to a return
+    for (const BranchReloc& reloc : m_relocs)
+    {
+        const int32_t instr = reloc.instrIndex;
+        if ((reloc.patchIndex != instr + 1) || (m_code[instr] != INTOP_BR))
+        {
+            continue; // For INTOP_SWITCH, instrIndex is the slot of the offset
+        }
+        const int32_t target = instr + m_code[instr + 1];
+        switch (m_code[target])
+        {
+            case INTOP_RET:
+            case INTOP_RET_I1:
+            case INTOP_RET_U1:
+            case INTOP_RET_I2:
+            case INTOP_RET_U2:
+            case INTOP_J_RET_4:
+                m_code[instr]     = m_code[target];
+                m_code[instr + 1] = m_code[target + 1];
+                break;
+            default:
+                break;
+        }
     }
 }
 
