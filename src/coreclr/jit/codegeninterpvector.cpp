@@ -758,8 +758,13 @@ void InterpCodeGen::EmitVectorCall(GenTreeCall* call, int32_t dst)
             AddrMode      am      = GetAddr(args[next]->GetNode());
             if (vector.hasIndex)
             {
-                // Only the base and a constant are contained in this case, see AnalyzeBlock
-                assert(!am.isLocal && !am.isAbs && (am.index == nullptr));
+                if (am.isLocal || am.isAbs)
+                {
+                    // A constant or a local, such as the return buffer. They are contained in any case.
+                    am      = AddrMode();
+                    am.base = args[next]->GetNode();
+                }
+                assert(am.index == nullptr); // See AnalyzeBlock
                 GenTree* const index = args[next + 1]->GetNode();
                 assert(genTypeSize(index) == 8);
                 am.scale = ElementSize(vector.type);
