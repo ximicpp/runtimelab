@@ -364,13 +364,14 @@ class InterpCodeGen
 #endif
 
         // Set the part of an argument at this offset, or all parts of a struct (offset -1) that is in one place.
-        void SetOperand(int arg, int offset, int32_t slot)
+        void SetOperand(int arg, int offset, int32_t slot, bool isFourBytes = false)
         {
             for (int i = 0; i < count; i++)
             {
                 if ((operands[i].arg == arg) && ((offset < 0) || (operands[i].offset == offset)))
                 {
                     operands[i].slot = slot + ((offset < 0) ? operands[i].offset : 0);
+                    operands[i].isFourBytes |= isFourBytes;
                 }
             }
         }

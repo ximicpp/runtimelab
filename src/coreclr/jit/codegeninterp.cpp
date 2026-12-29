@@ -3527,7 +3527,8 @@ void InterpCodeGen::EmitStructOperands(CallShape* shape, int index, int32_t slot
     {
         for (GenTreeFieldList::Use& use : node->AsFieldList()->Uses())
         {
-            shape->SetOperand(index, (int)use.GetOffset(), Use(use.GetNode()));
+            // Load what was stored: reading 8 bytes just after a store of 4 bytes waits for the store
+            shape->SetOperand(index, (int)use.GetOffset(), Use(use.GetNode()), genTypeSize(use.GetType()) <= 4);
         }
         return;
     }
