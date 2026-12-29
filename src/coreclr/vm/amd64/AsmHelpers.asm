@@ -18,6 +18,7 @@ ifdef FEATURE_INTERPRETER
 extern ExecuteInterpretedMethod:proc
 extern GetInterpThreadContextWithPossiblyMissingThreadOrCallStub:proc
 extern CallInterpreterFuncletWorker:proc
+extern g_processorHasAvx:byte
 endif
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -405,6 +406,13 @@ NESTED_ENTRY InterpreterStub, _TEXT
         __InterpreterStubArgumentRegistersOffset = __PWTB_ArgumentRegisters
         ; IR bytecode address
         mov             rbx, METHODDESC_REGISTER
+
+        ; Compiled code can call with values in the upper halves of the vector registers. Each SSE instruction of the
+        ; runtime would then have to keep them, which is slow.
+        cmp             byte ptr [g_processorHasAvx], 0
+        je              UpperHalvesAreClear
+        vzeroupper
+UpperHalvesAreClear:
 
         INLINE_GETTHREAD r10; thrashes rax and r11
         test            r10, r10

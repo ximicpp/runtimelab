@@ -1451,6 +1451,11 @@ extern "C" DWORD64 __stdcall GetDataCacheZeroIDReg();
 extern "C" uint64_t GetSveLengthFromOS();
 #endif
 
+#if defined(TARGET_AMD64) && defined(FEATURE_INTERPRETER)
+extern "C" bool g_processorHasAvx; // for InterpreterStub
+bool g_processorHasAvx = false;
+#endif
+
 void EEJitManager::SetCpuInfo()
 {
     LIMITED_METHOD_CONTRACT;
@@ -1462,6 +1467,10 @@ void EEJitManager::SetCpuInfo()
     CORJIT_FLAGS CPUCompileFlags;
 
     int cpuFeatures = minipal_getcpufeatures();
+
+#if defined(TARGET_AMD64) && defined(FEATURE_INTERPRETER)
+    g_processorHasAvx = (cpuFeatures & XArchIntrinsicConstants_Avx) != 0;
+#endif
 
     if ((cpuFeatures & IntrinsicConstants_Invalid) != 0)
     {

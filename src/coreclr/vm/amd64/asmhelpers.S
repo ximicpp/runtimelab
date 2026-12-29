@@ -349,6 +349,13 @@ NESTED_ENTRY InterpreterStub, _TEXT, NoHandler
         // IR bytecode address
         mov             rbx, METHODDESC_REGISTER
 
+        // Compiled code can call with values in the upper halves of the vector registers. Each SSE instruction of the
+        // runtime would then have to keep them, which is slow.
+        cmp             byte ptr [rip + C_FUNC(g_processorHasAvx)], 0
+        je              LOCAL_LABEL(UpperHalvesAreClear)
+        vzeroupper
+LOCAL_LABEL(UpperHalvesAreClear):
+
         INLINE_GETTHREAD // result in rax, it can thrash all argument registers as it can call a helper
         mov             r10, rax
         test            rax, rax
