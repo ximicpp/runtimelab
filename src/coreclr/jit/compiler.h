@@ -7920,6 +7920,7 @@ public:
     PhaseStatus optRangeCheckCloning();
 #ifdef TARGET_INTERP
     PhaseStatus optCombineByteLoads();
+    PhaseStatus optConvertArraysToSpans();
 #endif // TARGET_INTERP
     PhaseStatus optBoundsCheckCoalesce();
     void optCloneLoop(FlowGraphNaturalLoop* loop, LoopCloneContext* context);

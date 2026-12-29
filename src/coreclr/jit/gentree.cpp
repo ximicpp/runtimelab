@@ -7210,6 +7210,14 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                             costSz = 12;
                             break;
 
+#ifdef TARGET_INTERP
+                        case NI_INTERP_ArrayDataOrNull:
+                        case NI_INTERP_ArrayLengthOrZero:
+                            costEx = 3;
+                            costSz = 4;
+                            break;
+#endif
+
                         case NI_System_Math_Abs:
                         {
 #if defined(TARGET_XARCH)
@@ -7719,6 +7727,10 @@ unsigned Compiler::gtSetEvalOrder(GenTree* tree)
                     // both by user calls and by morph's float -> small int saturating clamp.
                     case NI_System_Math_MaxNative:
                     case NI_System_Math_MinNative:
+#ifdef TARGET_INTERP
+                    case NI_INTERP_ArrayDataOrNull:
+                    case NI_INTERP_ArrayLengthOrZero:
+#endif
                     {
                         level++;
                         break;
@@ -15281,6 +15293,14 @@ void Compiler::gtDispTree(GenTree*                    tree,
 
             switch (intrinsic->gtIntrinsicName)
             {
+#ifdef TARGET_INTERP
+                case NI_INTERP_ArrayDataOrNull:
+                    printf(" array data or null");
+                    break;
+                case NI_INTERP_ArrayLengthOrZero:
+                    printf(" array length or zero");
+                    break;
+#endif
                 case NI_System_Math_Abs:
                     printf(" abs");
                     break;

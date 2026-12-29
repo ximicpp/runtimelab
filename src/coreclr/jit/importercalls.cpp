@@ -9949,6 +9949,8 @@ bool Compiler::IsTargetIntrinsic(NamedIntrinsic intrinsicName)
 #elif defined(TARGET_INTERP)
     switch (intrinsicName)
     {
+        case NI_INTERP_ArrayDataOrNull:
+        case NI_INTERP_ArrayLengthOrZero:
         case NI_System_Math_Abs:
         case NI_System_Math_Ceiling:
         case NI_System_Math_Floor:

@@ -114,6 +114,7 @@ endif(CLR_CMAKE_TARGET_WIN32)
 set( JIT_SOURCES
   abi.cpp
   alloc.cpp
+  arraytospan.cpp
   assertionprop.cpp
   async.cpp
   asyncanalysis.cpp

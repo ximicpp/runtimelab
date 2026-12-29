@@ -259,6 +259,31 @@ INSTRUCTION_VALUE(J_LEAX8, char*, VAR(2, char*) + VAR(3, int64_t) * (int64_t)IMM
 
 // Checks and array elements
 CHECKED_INSTRUCTION(J_NULLCHECK, NOT_NULL(1), NO_RESULT)
+
+// The conversion of an array or a string to a span, which is empty for null
+INSTRUCTION(J_ARRAY_DATA,
+    char* array = VAR(2, char*);
+    SET_RESULT(char*, (array != NULL) ? array + IMM(3) : NULL))
+INSTRUCTION(J_ARRAY_LENGTH,
+    char* array = VAR(2, char*);
+    SET_RESULT(int32_t, (array != NULL) ? *(int32_t*)(array + IMM(3)) : 0))
+#define SET_SPAN(array, lengthOperand, offset) \
+    int32_t length = 0; \
+    if (array != NULL) \
+    { \
+        length = *(int32_t*)(array + ArrayBase::GetOffsetOfNumComponents()); \
+        array += offset; \
+    } \
+    *(int32_t*)LOCAL_SLOT(lengthOperand) = length; \
+    SET_RESULT(char*, array)
+INSTRUCTION(J_ARRAY_SPAN,
+    char* array = VAR(2, char*);
+    SET_SPAN(array, 3, IMM(4)))
+CHECKED_INSTRUCTION(J_LDIND_ARRAY_SPAN, NOT_NULL(2),
+    char* array = *(char* volatile*)(VAR(2, char*) + IMM(5));
+    *(char**)LOCAL_SLOT(4) = array;
+    SET_SPAN(array, 3, IMM(6)))
+#undef SET_SPAN
 CHECKED_INSTRUCTION(J_BOUNDS, THROW_IF(VAR(1, uint32_t) >= VAR(2, uint32_t), kIndexOutOfRangeException), NO_RESULT)
 CHECKED_INSTRUCTION(J_BOUNDS_ARR, ELEMENT(2, 1), NO_RESULT)
 CHECKED_VALUE(J_LDELEM_U1, int32_t, ELEMENT(2, 3), *ELEMENT_ADDRESS(2, 3, uint8_t))

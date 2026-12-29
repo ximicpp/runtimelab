@@ -947,6 +947,8 @@ CONFIG_INTEGER(JitInterpOsrPoison, "JitInterpOsrPoison", 0)
 CONFIG_INTEGER(JitInterpDirectCalls, "JitInterpDirectCalls", 1)
 // Use the instruction for vectors instead of calls, see codegeninterpvector.cpp
 RELEASE_CONFIG_INTEGER(JitInterpVectors, "JitInterpVectors", 1)
+// Convert arrays and strings to spans without a branch, see arraytospan.cpp
+CONFIG_INTEGER(JitInterpArrayToSpan, "JitInterpArrayToSpan", 1)
 // Use the instructions that swap bytes, also for integers that shifts and ORs put together from bytes
 CONFIG_INTEGER(JitInterpByteOrder, "JitInterpByteOrder", 1)
 // Keep small fields of promoted structs as 32-bit values, and remove casts of small integers that change nothing

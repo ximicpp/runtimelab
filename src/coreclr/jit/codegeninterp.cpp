@@ -2646,6 +2646,42 @@ void InterpCodeGen::EmitCast(GenTreeCast* cast, int32_t dst)
     Emit(opcode, dst, src);
 }
 
+//------------------------------------------------------------------------
+// EmitArrayToSpan: Emit one of the values that optConvertArraysToSpans makes: the address of the data or null, or the
+// length or 0. If both are next to each other, they become one instruction, also with the load of the array before them.
+//
+void InterpCodeGen::EmitArrayToSpan(GenTreeIntrinsic* node, int32_t dst)
+{
+    const int32_t array  = Use(node->gtGetOp1());
+    const int32_t offset = (int32_t)node->gtGetOp2()->AsIntCon()->IconValue();
+    if (node->gtIntrinsicName == NI_INTERP_ArrayDataOrNull)
+    {
+        Emit(INTOP_J_ARRAY_DATA, dst, array, offset);
+        return;
+    }
+    if (!m_final || !IsLastInstr(INTOP_J_ARRAY_DATA, 4) || (m_code[m_lastInstr + 2] != array) ||
+        (m_code[m_lastInstr + 1] == array))
+    {
+        Emit(INTOP_J_ARRAY_LENGTH, dst, array, offset);
+        return;
+    }
+
+    const int32_t address    = m_code[m_lastInstr + 1];
+    const int32_t dataOffset = m_code[m_lastInstr + 3];
+    RemoveLastInstr();
+    if (IsLastInstr(INTOP_LDIND_I8, 4) && (m_code[m_lastInstr + 1] == array))
+    {
+        const int32_t object      = m_code[m_lastInstr + 2];
+        const int32_t fieldOffset = m_code[m_lastInstr + 3];
+        RemoveLastInstr();
+        // The array can be used again, so its slot gets the value too
+        Emit(INTOP_J_LDIND_ARRAY_SPAN, address, object, dst, array, fieldOffset);
+        Emit(dataOffset);
+        return;
+    }
+    Emit(INTOP_J_ARRAY_SPAN, address, array, dst, dataOffset);
+}
+
 void InterpCodeGen::EmitIntrinsic(GenTreeIntrinsic* node, int32_t dst)
 {
     bool         r4 = node->TypeIs(TYP_FLOAT);
@@ -2653,6 +2689,10 @@ void InterpCodeGen::EmitIntrinsic(GenTreeIntrinsic* node, int32_t dst)
     InterpOpcode op;
     switch (node->gtIntrinsicName)
     {
+        case NI_INTERP_ArrayDataOrNull:
+        case NI_INTERP_ArrayLengthOrZero:
+            EmitArrayToSpan(node, dst);
+            return;
         case NI_System_Math_Sqrt:
             op = r4 ? INTOP_SQRT_R4 : INTOP_SQRT_R8;
             break;
@@ -6827,6 +6867,13 @@ void InterpCodeGen::CheckDeadRefTable()
                 break;
             case INTOP_J_LDC_16:
                 resultSize = 16;
+                break;
+            case INTOP_J_LDIND_ARRAY_SPAN:
+                visit(code[start + 4], 8, write);
+                FALLTHROUGH;
+            case INTOP_J_ARRAY_SPAN:
+                visit(code[start + 2], 8, read);
+                visit(code[start + 3], 8, write);
                 break;
             case INTOP_STIND_VT_NOREF:
                 operandSize = code[start + 4];

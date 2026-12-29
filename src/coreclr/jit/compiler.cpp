@@ -5031,6 +5031,12 @@ void Compiler::compCompile(void** methodCodePtr, uint32_t* methodCodeSize, JitFl
         //
         DoPhase(this, PHASE_IF_CONVERSION, &Compiler::optIfConversion);
 
+#ifdef TARGET_INTERP
+        // Remove the branch from the conversion of an array to a span
+        //
+        DoPhase(this, PHASE_CONVERT_ARRAYS_TO_SPANS, &Compiler::optConvertArraysToSpans);
+#endif // TARGET_INTERP
+
         // Run flow optimizations before reordering blocks
         //
         DoPhase(this, PHASE_OPTIMIZE_PRE_LAYOUT, &Compiler::optOptimizePreLayout);

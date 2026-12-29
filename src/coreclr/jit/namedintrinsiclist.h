@@ -324,6 +324,14 @@ enum NamedIntrinsic : unsigned short
     NI_System_SZArrayHelper_GetEnumerator,
     NI_System_Array_T_GetEnumerator,
     NI_System_Collections_Generic_IEnumerable_GetEnumerator,
+
+#ifdef TARGET_INTERP
+    //
+    // Values without a branch for the conversion of an array to a span, see arraytospan.cpp
+    //
+    NI_INTERP_ArrayDataOrNull,
+    NI_INTERP_ArrayLengthOrZero,
+#endif
 };
 
 #endif // _NAMEDINTRINSICLIST_H_

@@ -697,6 +697,13 @@ OPDEF(INTOP_J_MOV_I8_I1, "j.mov.i8.i1", 3, 1, 1, InterpOpNoArgs)
 OPDEF(INTOP_J_MOV_I8_U1, "j.mov.i8.u1", 3, 1, 1, InterpOpNoArgs)
 OPDEF(INTOP_J_MOV_I8_I2, "j.mov.i8.i2", 3, 1, 1, InterpOpNoArgs)
 OPDEF(INTOP_J_MOV_I8_U2, "j.mov.i8.u2", 3, 1, 1, InterpOpNoArgs)
+// For an array or a string that can be null: address of the data or null, length or 0, or both. Result, array, offset
+OPDEF(INTOP_J_ARRAY_DATA, "j.array.data", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_ARRAY_LENGTH, "j.array.length", 4, 1, 1, InterpOpInt)
+// Address, array, length (a result too), offset
+OPDEF(INTOP_J_ARRAY_SPAN, "j.array.span", 5, 1, 1, InterpOpTwoInts)
+// The same with the array from a field. Address, object, length, array (results too), offset of the field, offset
+OPDEF(INTOP_J_LDIND_ARRAY_SPAN, "j.ldind.array.span", 7, 1, 1, InterpOpThreeInts)
 
 // IROPS, instructions that are not emitted/executed. An exception is INTOP_NOP, which the optimizing compiler emits.
 OPDEF(INTOP_NOP, "nop", 1, 0, 0, InterpOpNoArgs)

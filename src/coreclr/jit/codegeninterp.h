@@ -429,6 +429,7 @@ class InterpCodeGen
     void    EmitCompareValue(GenTree* node, int32_t dst);
     void    EmitCast(GenTreeCast* cast, int32_t dst);
     void    EmitIntrinsic(GenTreeIntrinsic* node, int32_t dst);
+    void    EmitArrayToSpan(GenTreeIntrinsic* node, int32_t dst);
     void    EmitJTrue(GenTree* node);
     void    EmitSwitch(GenTree* node);
     void    EmitReturn(GenTree* node);
