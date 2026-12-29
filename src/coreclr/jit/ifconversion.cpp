@@ -518,6 +518,25 @@ bool OptIfConversionDsc::optIfConvert(int* pReachabilityBudget)
     }
 #endif
 
+#ifdef TARGET_INTERP
+    // There is no instruction for a SELECT. If the values are 0 and 1, the result is the comparison itself. That is one
+    // instruction instead of up to three, in a loop too.
+    if (m_elseOperation.block == nullptr)
+    {
+        return false;
+    }
+    auto getValue = [=](const IfConvertOperation& operation) {
+        return (m_mainOper == GT_STORE_LCL_VAR) ? operation.node->AsLclVar()->Data()
+                                                : operation.node->AsOp()->GetReturnValue();
+    };
+    GenTree* const thenValue = getValue(m_thenOperation);
+    GenTree* const elseValue = getValue(m_elseOperation);
+    if (!(thenValue->IsIntegralConst(0) && elseValue->IsIntegralConst(1)) &&
+        !(thenValue->IsIntegralConst(1) && elseValue->IsIntegralConst(0)))
+    {
+        return false;
+    }
+#else  // !TARGET_INTERP
     // Using SELECT nodes means that both Then and Else operations are fully evaluated.
     // Put a limit on the original source and destinations.
     if (!m_compiler->compStressCompile(Compiler::STRESS_IF_CONVERSION_COST, 25))
@@ -578,6 +597,7 @@ bool OptIfConversionDsc::optIfConvert(int* pReachabilityBudget)
             return false;
         }
     }
+#endif // !TARGET_INTERP
 
     // Get the SELECT inputs.
     GenTree* selectTrueInput;
@@ -1045,7 +1065,8 @@ PhaseStatus Compiler::optIfConversion()
     assert(!fgSsaValid);
     optReachableBitVecTraits = nullptr;
 
-#if defined(TARGET_ARM64) || defined(TARGET_XARCH) || defined(TARGET_RISCV64) || defined(TARGET_WASMARCH)
+#if defined(TARGET_ARM64) || defined(TARGET_XARCH) || defined(TARGET_RISCV64) || defined(TARGET_WASMARCH) ||             \
+    defined(TARGET_INTERP)
     // Reverse iterate through the blocks.
     BasicBlock* block = fgLastBB;
 

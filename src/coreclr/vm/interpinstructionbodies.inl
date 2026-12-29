@@ -310,6 +310,16 @@ INSTRUCTION_COMPARE_IMM(GT_UN_I4, uint32_t, >)
 INSTRUCTION_COMPARE_IMM(GE_UN_I4, uint32_t, >=)
 #undef INSTRUCTION_COMPARE_IMM
 INSTRUCTION_VALUE(J_SHL_I8_U4_IMM, uint64_t, (uint64_t)VAR(2, uint32_t) << (IMM(3) & 63))
+// Signed division by a power of two rounds to zero, so a negative dividend gets the divisor - 1 added
+#define INSTRUCTION_DIVIDE_BY_POWER(suffix, type, utype, bits) \
+    INSTRUCTION_VALUE(J_DIV_ ## suffix ## _POW2, type, \
+        (VAR(2, type) + (type)((utype)(VAR(2, type) >> (bits - 1)) >> (bits - IMM(3)))) >> IMM(3)) \
+    INSTRUCTION_VALUE(J_REM_ ## suffix ## _POW2, type, \
+        VAR(2, type) - (type)((utype)(VAR(2, type) + (type)((utype)(VAR(2, type) >> (bits - 1)) >> (bits - IMM(3)))) & \
+            ((utype)-1 << IMM(3))))
+INSTRUCTION_DIVIDE_BY_POWER(I4, int32_t, uint32_t, 32)
+INSTRUCTION_DIVIDE_BY_POWER(I8, int64_t, uint64_t, 64)
+#undef INSTRUCTION_DIVIDE_BY_POWER
 
 // Branches. J_BL* is the back edge of a loop.
 #define INSTRUCTION_BRANCH(name, ...) INSTRUCTION_OF_KIND(Branch, name, NO_CHECK, BRANCH_IF(__VA_ARGS__))

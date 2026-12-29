@@ -734,6 +734,11 @@ OPDEF(INTOP_J_BEQ_TYPE, "j.beq.type", 4, 0, 2, InterpOpBranch)
 OPDEF(INTOP_J_BNE_TYPE, "j.bne.type", 4, 0, 2, InterpOpBranch)
 OPDEF(INTOP_J_BEQ_I8_IMM8, "j.beq.i8.imm8", 5, 0, 1, InterpOpBranch)
 OPDEF(INTOP_J_BNE_I8_IMM8, "j.bne.i8.imm8", 5, 0, 1, InterpOpBranch)
+// Signed division by a power of two. Result, dividend, number of bits
+OPDEF(INTOP_J_DIV_I4_POW2, "j.div.i4.pow2", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_DIV_I8_POW2, "j.div.i8.pow2", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_REM_I4_POW2, "j.rem.i4.pow2", 4, 1, 1, InterpOpInt)
+OPDEF(INTOP_J_REM_I8_POW2, "j.rem.i8.pow2", 4, 1, 1, InterpOpInt)
 
 // IROPS, instructions that are not emitted/executed. An exception is INTOP_NOP, which the optimizing compiler emits.
 OPDEF(INTOP_NOP, "nop", 1, 0, 0, InterpOpNoArgs)

@@ -2178,6 +2178,30 @@ void InterpCodeGen::EmitBinary(GenTree* node, int32_t dst)
             case GT_RSZ:
                 op = is8 ? INTOP_J_SHR_UN_I8_IMM : INTOP_J_SHR_UN_I4_IMM;
                 break;
+            case GT_DIV:
+            case GT_MOD:
+                // A division takes a processor 10 to 40 cycles
+                if ((imm > 1) && isPow2(imm))
+                {
+                    op    = node->OperIs(GT_DIV) ? (is8 ? INTOP_J_DIV_I8_POW2 : INTOP_J_DIV_I4_POW2)
+                                                 : (is8 ? INTOP_J_REM_I8_POW2 : INTOP_J_REM_I4_POW2);
+                    value = genLog2((unsigned)imm);
+                }
+                break;
+            case GT_UDIV:
+                if ((imm > 1) && isPow2(imm))
+                {
+                    op    = is8 ? INTOP_J_SHR_UN_I8_IMM : INTOP_J_SHR_UN_I4_IMM;
+                    value = genLog2((unsigned)imm);
+                }
+                break;
+            case GT_UMOD:
+                if ((imm > 1) && isPow2(imm))
+                {
+                    op    = is8 ? INTOP_J_AND_I8_IMM : INTOP_J_AND_I4_IMM;
+                    value = imm - 1;
+                }
+                break;
             default:
                 break;
         }
