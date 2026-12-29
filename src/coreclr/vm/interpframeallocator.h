@@ -52,10 +52,12 @@ public:
     ~FrameDataAllocator();
 
     void *Alloc(InterpMethodContextFrame *pFrame, size_t size);
+    bool HasInfos() const { return infosLen > 0; }
+
     void PopInfo(InterpMethodContextFrame *pFrame)
     {
         // Few methods use localloc
-        if (infosLen > 0)
+        if (UNLIKELY(infosLen > 0))
         {
             PopLastInfo(pFrame);
         }

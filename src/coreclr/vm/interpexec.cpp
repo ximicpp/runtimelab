@@ -1370,19 +1370,20 @@ template <typename THelper> static THelper GetPossiblyIndirectHelper(const Inter
     memcpy(&data, &_data, sizeof(_data));
 
     void* addr = pMethod->pDataItems[data.addressDataItemIndex];
-    switch (data.accessType)
+    if (UNLIKELY(data.accessType != IAT_VALUE))
     {
-        case IAT_VALUE:
-            break;
-        case IAT_PVALUE:
-            addr = *(void**)addr;
-            break;
-        case IAT_PPVALUE:
-            addr = **(void***)addr;
-            break;
-        default:
-            COMPlusThrowHR(COR_E_EXECUTIONENGINE);
-            break;
+        switch (data.accessType)
+        {
+            case IAT_PVALUE:
+                addr = *(void**)addr;
+                break;
+            case IAT_PPVALUE:
+                addr = **(void***)addr;
+                break;
+            default:
+                COMPlusThrowHR(COR_E_EXECUTIONENGINE);
+                break;
+        }
     }
 
 #ifdef FEATURE_PORTABLE_ENTRYPOINTS
@@ -1557,7 +1558,7 @@ static FORCEINLINE void ZeroStruct(void* start, int32_t size)
 // that were just written as 4 takes a processor many times as long.
 static FORCEINLINE int64_t LoadInterpOperand(const int8_t* stack, int32_t operand)
 {
-    if ((operand & 1) != 0)
+    if (UNLIKELY((operand & 1) != 0))
     {
         // The callee ignores the upper half, unless the value stands for a conversion to 64 bits, see EmitHelperCall
         return *(const uint32_t*)(stack + operand - 1);

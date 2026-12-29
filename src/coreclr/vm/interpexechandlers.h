@@ -196,6 +196,18 @@ FORCEINLINE Handler* GetHandler(const char* firstHandler, uint64_t slot)
 // The method of the first frame returns, so InterpExecMethod does too
 #define INTOP_RETURN do { pThreadContext->pStackPointer = pFrame->pStack; return; } while (0)
 
+// Few methods use localloc. Without the call that frees its memory, a return needs no native frame.
+#undef INTOP_EXIT_FRAME
+#define INTOP_EXIT_FRAME \
+    do \
+    { \
+        if (UNLIKELY(pThreadContext->frameDataAllocator.HasInfos())) \
+        { \
+            JUMP_TO_HANDLER(ExitFrameWithLocalloc); \
+        } \
+        INTOP_EXIT_FRAME_NO_LOCALLOC; \
+    } while (0)
+
 // Rare calls are in functions of their own, so the handlers don't need a native frame for them
 #undef INTERP_THROW
 #define INTERP_THROW(exType) do { words1 = (uint64_t)(exType); JUMP_TO_HANDLER(ThrowException); } while (0)
@@ -352,7 +364,7 @@ FORCEINLINE Handler* GetHandler(const char* firstHandler, uint64_t slot)
 #define OPDEF(a,b,c,d,e,f) HANDLER_SECTION HANDLER_ALIGNMENT static Handler Handler_ ## a;
 #include "intops.def"
 #undef OPDEF
-HANDLER_ALIGNMENT static Handler CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallWithoutCode, CallVirt, CallI, CallDelegate, HandleContinuation;
+HANDLER_ALIGNMENT static Handler ExitFrameWithLocalloc, CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallWithoutCode, CallVirt, CallI, CallDelegate, HandleContinuation;
 #ifdef INTERP_CALL_SHAPES
 HANDLER_ALIGNMENT static Handler CallShape;
 #endif // INTERP_CALL_SHAPES
@@ -392,6 +404,13 @@ static NOINLINE HANDLER_FUNCTION PollCallee(HANDLER_PARAMETERS)
         InterpHandleThreadTrap();
     }
     JUMP_TO_HANDLER(GetHandler(firstHandler, words1));
+}
+
+static NOINLINE HANDLER_FUNCTION ExitFrameWithLocalloc(HANDLER_PARAMETERS)
+{
+    pThreadContext->frameDataAllocator.PopInfo(pFrame);
+    const int32_t* ip;
+    INTOP_EXIT_FRAME_NO_LOCALLOC;
 }
 
 #endif // _INTERPEXECHANDLERS_H_
