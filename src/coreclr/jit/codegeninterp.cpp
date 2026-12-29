@@ -3301,6 +3301,66 @@ bool Compiler::impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken)
 }
 
 //------------------------------------------------------------------------
+// impGetClassOfReturnedField: Get the class of the result if a method only returns a field, as most properties do.
+//
+// Arguments:
+//   candidate - the call that is going to be inlined
+//   isExact   - [OUT] whether the class is exact, only changed if there is a result
+//   isNonNull - [OUT] whether the result can't be null, only changed if there is a result
+//
+// Return Value:
+//   The class of the field, or NO_CLASS_HANDLE if the method does anything else.
+//
+// Notes:
+//   The class can say more than the signature: `IEnumerable<int> Items => _array;`. Late devirtualization finds it out
+//   as well, but then virtual calls with the result have a guessed target already. The check of the guess and the call
+//   behind it would stay, and hide the class of their result from the calls that follow.
+//
+CORINFO_CLASS_HANDLE Compiler::impGetClassOfReturnedField(InlineCandidateInfo* candidate,
+                                                          bool*                isExact,
+                                                          bool*                isNonNull)
+{
+    const CORINFO_METHOD_INFO& method   = candidate->methInfo;
+    const BYTE*                code     = method.ILCode;
+    const bool                 isStatic = method.ILCodeSize == 6;
+    if ((!isStatic && (method.ILCodeSize != 7)) || (method.EHcount != 0) ||
+        (candidate->exactContextHandle == METHOD_BEING_COMPILED_CONTEXT()))
+    {
+        return NO_CLASS_HANDLE;
+    }
+    if (!isStatic && (*code++ != CEE_LDARG_0))
+    {
+        return NO_CLASS_HANDLE;
+    }
+    if ((code[0] != (isStatic ? CEE_LDSFLD : CEE_LDFLD)) || (code[5] != CEE_RET))
+    {
+        return NO_CLASS_HANDLE;
+    }
+
+    CORINFO_CLASS_HANDLE result      = NO_CLASS_HANDLE;
+    bool                 fieldExact  = false;
+    bool                 fieldNoNull = false;
+    // The token can be invalid. The inliner finds that out later.
+    const bool success = eeRunFunctorWithErrorTrap([&]() {
+        CORINFO_RESOLVED_TOKEN token;
+        memset(&token, 0, sizeof(token));
+        token.tokenContext = candidate->exactContextHandle;
+        token.tokenScope   = method.scope;
+        token.token        = getU4LittleEndian(code + 1);
+        token.tokenType    = CORINFO_TOKENKIND_Field;
+        info.compCompHnd->resolveToken(&token);
+        result = gtGetFieldClassHandle(token.hField, &fieldExact, &fieldNoNull);
+    });
+    if (!success || (result == NO_CLASS_HANDLE))
+    {
+        return NO_CLASS_HANDLE;
+    }
+    *isExact   = fieldExact;
+    *isNonNull = fieldNoNull;
+    return result;
+}
+
+//------------------------------------------------------------------------
 // IsMarshaledPInvoke: Whether a P/Invoke method is called through its IL stub. Otherwise, INTOP_CALL_PINVOKE calls
 // the native function directly.
 //

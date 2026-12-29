@@ -22093,6 +22093,16 @@ CORINFO_CLASS_HANDLE Compiler::gtGetClassHandle(GenTree* tree, bool* pIsExact, b
                         objClass = sig.retTypeClass;
                     }
                 }
+
+#ifdef TARGET_INTERP
+                // A guess about the class would hide what late devirtualization finds out after the call is inlined.
+                CORINFO_CLASS_HANDLE fieldClass = impGetClassOfReturnedField(inlInfo, pIsExact, pIsNonNull);
+                if ((fieldClass != NO_CLASS_HANDLE) &&
+                    (*pIsExact || info.compCompHnd->isMoreSpecificType(objClass, fieldClass)))
+                {
+                    objClass = fieldClass;
+                }
+#endif // TARGET_INTERP
             }
             else if (call->gtCallType == CT_USER_FUNC)
             {

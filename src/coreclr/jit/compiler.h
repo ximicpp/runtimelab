@@ -6001,6 +6001,7 @@ private:
 #ifdef TARGET_INTERP
     bool impIsCompiledCalleeTooLarge(CORINFO_METHOD_HANDLE method, unsigned methAttr, CORINFO_METHOD_INFO* methInfo);
     bool impMayCallBytecode(CORINFO_RESOLVED_TOKEN* resolvedToken);
+    CORINFO_CLASS_HANDLE impGetClassOfReturnedField(InlineCandidateInfo* candidate, bool* isExact, bool* isNonNull);
 #endif // TARGET_INTERP
 
     void impCheckCanInline(GenTreeCall*           call,

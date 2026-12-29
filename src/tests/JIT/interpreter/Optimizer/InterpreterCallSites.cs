@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -520,6 +521,109 @@ public class InterpreterCallSites
         Assert.Throws<NullReferenceException>(() => CallInterfaceMethod(null, 1));
         Assert.Throws<NullReferenceException>(() => CallInSharedCode(null, "abc", 1));
         Assert.Throws<NullReferenceException>(() => CallDelegateTarget(null, 1));
+    }
+
+    private sealed class Numbers : IEnumerable<int>
+    {
+        public IEnumerator<int> GetEnumerator() => new Enumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private sealed class Enumerator : IEnumerator<int>
+        {
+            public int Current { get; private set; }
+            object IEnumerator.Current => Current;
+            public bool MoveNext() => ++Current <= 10;
+            public void Reset() => throw new NotSupportedException();
+            public void Dispose() { }
+        }
+    }
+
+    private sealed class NumbersOwner
+    {
+        private static Numbers s_numbers = new Numbers();
+        private readonly Numbers _numbers = new Numbers();
+        private IEnumerable<int> _anyNumbers = new Numbers();
+
+        public Numbers Numbers => _numbers;
+        public IEnumerable<int> Interface => _numbers;
+        public static IEnumerable<int> StaticInterface => s_numbers;
+        public IEnumerable<int> AnyNumbers => _anyNumbers;
+        public void Replace() => _anyNumbers = new int[] { 1, 2, 3 };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int AddField(NumbersOwner owner)
+    {
+        int sum = 0;
+        foreach (int number in (IEnumerable<int>)owner.Numbers)
+        {
+            sum += number;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int AddInterface(NumbersOwner owner)
+    {
+        int sum = 0;
+        foreach (int number in owner.Interface)
+        {
+            sum += number;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int AddStaticInterface(NumbersOwner owner)
+    {
+        int sum = 0;
+        foreach (int number in NumbersOwner.StaticInterface)
+        {
+            sum += number;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int AddAnyNumbers(NumbersOwner owner)
+    {
+        int sum = 0;
+        foreach (int number in owner.AnyNumbers)
+        {
+            sum += number;
+        }
+        return sum;
+    }
+
+    // The type of the field behind a property is better than a guess: the enumerator doesn't need an object.
+    [Fact]
+    public static void ReturnedFields()
+    {
+        var owner = new NumbersOwner();
+        for (int i = 0; i < Calls; i++)
+        {
+            Assert.Equal(55, AddField(owner));
+            Assert.Equal(55, AddInterface(owner));
+            Assert.Equal(55, AddStaticInterface(owner));
+            Assert.Equal(55, AddAnyNumbers(owner));
+        }
+
+        if (Allocates(AddField, owner) == 0)
+        {
+            Assert.Equal(0, Allocates(AddInterface, owner));
+            Assert.Equal(0, Allocates(AddStaticInterface, owner));
+        }
+
+        owner.Replace();
+        Assert.Equal(6, AddAnyNumbers(owner));
+        Assert.Throws<NullReferenceException>(() => AddInterface(null));
+    }
+
+    private static long Allocates(Func<NumbersOwner, int> add, NumbersOwner owner)
+    {
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        add(owner);
+        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
     // A remembered call must notice the end of the stack too
