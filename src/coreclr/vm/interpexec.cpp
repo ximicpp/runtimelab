@@ -1258,12 +1258,27 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
     }
 #endif // !USE_HANDLER_FUNCTIONS
 
+// Returns pActual. If it is pExpected, which it usually is, the CPU predicts the branch and goes on with pExpected instead of waiting
+// for the load of pActual. The frames of an InterpExecMethod lie one after the other, so a chain of calls and returns would
+// otherwise wait for one load after the other.
+static FORCEINLINE InterpMethodContextFrame* PredictFrame(InterpMethodContextFrame* pActual, InterpMethodContextFrame* pExpected)
+{
+#if defined(__GNUC__) && !defined(TARGET_WASM)
+    if (LIKELY(pActual == pExpected))
+    {
+        __asm__ ("" : "+r" (pExpected)); // or the compiler uses pActual
+        return pExpected;
+    }
+#endif
+    return pActual;
+}
+
 // Calls a method with bytecode if there is a frame for it and room on the stack. ip is the address of the next instruction.
 // This calls no function and uses only block-local state.
 #define INTOP_ENTER_METHOD(pTargetIp, pArgs, pRet) \
     do \
     { \
-        InterpMethodContextFrame* pChildFrame = pFrame->pNext; \
+        InterpMethodContextFrame* pChildFrame = PredictFrame(pFrame->pNext, pFrame - 1); \
         InterpMethod* pTargetMethod = (pTargetIp)->Method; \
         int8_t* pFrameEnd = (pArgs) + pTargetMethod->allocaSize; \
         if (LIKELY((TADDR)pFrame > frameListEnd && pChildFrame != NULL && pFrameEnd <= pThreadContext->pStackEnd)) \
@@ -1287,7 +1302,7 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
 #define INTOP_ENTER_REMEMBERED_CODE(pTargetIp, pArgs, pRet, pNextIp) \
     do \
     { \
-        InterpMethodContextFrame* pChildFrame = pFrame->pNext; \
+        InterpMethodContextFrame* pChildFrame = PredictFrame(pFrame->pNext, pFrame - 1); \
         int32_t callFrameSize = VolatileLoadWithoutBarrier(&(pTargetIp)->callFrameSize); \
         if (LIKELY((TADDR)pFrame > frameListEnd && pChildFrame != NULL && callFrameSize <= pThreadContext->pStackEnd - (pArgs))) \
         { \
@@ -1315,7 +1330,7 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
 #define INTOP_EXIT_FRAME_NO_LOCALLOC \
     do \
     { \
-        InterpMethodContextFrame* pParentFrame = pFrame->pParent; \
+        InterpMethodContextFrame* pParentFrame = PredictFrame(pFrame->pParent, pFrame + 1); \
         if (UNLIKELY(pParentFrame == NULL || pParentFrame->ip == NULL)) \
         { \
             INTOP_RETURN; \
