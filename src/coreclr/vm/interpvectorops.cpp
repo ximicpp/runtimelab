@@ -138,6 +138,38 @@ namespace
         }
     }
 
+    // Writes the elements of a result. The next instruction usually reads all of them at once. It would have to wait if they had
+    // been written in several pieces, which compilers like to do for the smaller sizes.
+    template <size_t Size, typename T> void StoreElements(uint8_t* result, const T* elements)
+    {
+#if defined(__GNUC__) && (defined(TARGET_AMD64) || defined(TARGET_ARM64))
+#ifdef TARGET_AMD64
+#define IN_ONE_REGISTER(value) __asm__("" : "+x"(value))
+#else
+#define IN_ONE_REGISTER(value) __asm__("" : "+w"(value))
+#endif
+        if constexpr (Size == 16)
+        {
+            typedef T Vector __attribute__((vector_size(16)));
+            Vector vector;
+            memcpy(&vector, elements, Size);
+            IN_ONE_REGISTER(vector);
+            memcpy(result, &vector, Size);
+        }
+        else
+        {
+            double low; // the first 8 bytes, whatever they are
+            memcpy(&low, elements, sizeof(low));
+            IN_ONE_REGISTER(low);
+            memcpy(result, &low, sizeof(low));
+            memcpy(result + sizeof(low), (const uint8_t*)elements + sizeof(low), Size - sizeof(low));
+        }
+#undef IN_ONE_REGISTER
+#else
+        memcpy(result, elements, Size);
+#endif
+    }
+
     template <Op op, typename T, size_t Size>
     void Elements(uint8_t* result, const uint8_t* a, const uint8_t* b, const uint8_t* c, int32_t shift)
     {
@@ -152,7 +184,7 @@ namespace
         {
             r[i] = Element<op, T>(x[i], y[i], z[i], shift);
         }
-        memcpy(result, r, Size);
+        StoreElements<Size>(result, r);
     }
 
     // Calls action(offset, std::integral_constant<size_t, Size>()) for each part of a vector
@@ -343,7 +375,7 @@ namespace
                 {
                     element = value;
                 }
-                memcpy(r + offset, values, sizeof(values));
+                StoreElements<sizeof(values)>(r + offset, values);
             });
         }
         else if constexpr (op == Op::Normalize)
@@ -356,7 +388,7 @@ namespace
                 {
                     element /= length;
                 }
-                memcpy(r + offset, values, sizeof(values));
+                StoreElements<sizeof(values)>(r + offset, values);
             });
         }
         else if constexpr (op == Op::Sum)
