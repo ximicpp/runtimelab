@@ -358,12 +358,14 @@ public unsafe class InterpreterDirectCalls
         Repeat(i =>
         {
             CallChecksArgument(i);
+            CallForwards(i);
             CallChecksForNull(i);
             CallSmall(i);
         });
         if (KnowsMachineCode && Environment.GetEnvironmentVariable("DOTNET_InterpTieredCompilation") == "2")
         {
             Assert.Equal(nameof(CallChecksArgument), CallChecksArgument(1));
+            Assert.Equal(nameof(CallForwards), CallForwards(1));
             Assert.Equal(nameof(CallChecksForNull), CallChecksForNull(1));
             Assert.Equal(nameof(CallSmall), CallSmall(1));
         }
@@ -445,6 +447,9 @@ public unsafe class InterpreterDirectCalls
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static string CallChecksArgument(int i) => Compiled.ChecksArgument(i);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallForwards(int i) => Compiled.ForwardsToChecksArgument(i);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static string CallLoop(int i) => Compiled.Loop(i & 3);

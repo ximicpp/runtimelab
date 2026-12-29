@@ -3668,6 +3668,7 @@ void CompiledCalleeCost::NoteNewObj(const BYTE* token, const BYTE* codeEnd)
         CORINFO_RESOLVED_TOKEN constructor;
         m_compiler->impResolveToken(token, &constructor, CORINFO_TOKENKIND_NewObj);
         AddCall(constructor.hMethod, m_compiler->info.compCompHnd->getMethodAttribs(constructor.hMethod));
+        m_discount = 0;
     }
 }
 
@@ -3677,6 +3678,11 @@ void CompiledCalleeCost::NoteNewObj(const BYTE* token, const BYTE* codeEnd)
 // Notes:
 //   If the target has no machine code, the machine code of the callee can contain a copy of it. If it's not small, the
 //   interpreter would have to execute all of it. An example is Matrix4x4.Transpose.
+//
+//   If the callee does little more than calling another method with its own arguments, the call counts like the one that
+//   it replaces, because the optimizer decides about the other method again. An example is
+//   BinaryPrimitives.ReadInt32LittleEndian. It calls MemoryMarshal.Read<T>, which often has no machine code, and is
+//   larger than other small methods because of checks that only the compiler needs.
 //
 void CompiledCalleeCost::AddCall(CORINFO_METHOD_HANDLE method, unsigned attribs)
 {
@@ -3688,23 +3694,26 @@ void CompiledCalleeCost::AddCall(CORINFO_METHOD_HANDLE method, unsigned attribs)
     }
 
     const unsigned size = info.ILCodeSize;
-    if (size <= MaxSmallILSize)
+    if ((size <= MaxSmallILSize) && (info.args.retType == CORINFO_TYPE_VOID) && (info.ILCode[size - 1] == CEE_THROW))
     {
-        if ((info.args.retType == CORINFO_TYPE_VOID) && (info.ILCode[size - 1] == CEE_THROW))
-        {
-            m_cost = m_branchCost; // Most likely a method that only throws an exception for its caller
-            return;
-        }
-        m_cost += 1 + size / 8;
+        EndPath(); // Most likely a method that only throws an exception for its caller
+        return;
     }
-    else
+
+    const bool     isForceInline = (attribs & CORINFO_FLG_FORCEINLINE) != 0;
+    const unsigned cost          = (isForceInline || (size <= MaxSmallILSize)) ? (1 + (size - 1) / 8) : CostOfCall;
+    m_cost += cost;
+
+    const bool isForwarded =
+        (m_numCalls == 0) && (info.args.totalILArgs() <= m_compiler->info.compMethodInfo->args.totalILArgs());
+    m_discount = (isForwarded && (cost > CostOfCall)) ? (cost - CostOfCall) : 0;
+    m_numCalls++;
+
+    const unsigned maxSize = (isForwarded && isForceInline) ? (2 * MaxSmallILSize) : MaxSmallILSize;
+    if (((attribs & CORINFO_FLG_COMPILED) == 0) && (size > maxSize) &&
+        (isForceInline || (size <= DEFAULT_MAX_INLINE_SIZE)))
     {
-        const bool isForceInline = (attribs & CORINFO_FLG_FORCEINLINE) != 0;
-        if (((attribs & CORINFO_FLG_COMPILED) == 0) && (isForceInline || (size <= DEFAULT_MAX_INLINE_SIZE)))
-        {
-            m_containsCopy = true;
-        }
-        m_cost += isForceInline ? (1 + size / 8) : CostOfCall;
+        m_containsCopy = true;
     }
 }
 
@@ -3721,13 +3730,12 @@ void CompiledCalleeCost::NoteOpcode(OPCODE opcode, OPCODE prevOpcode)
     {
         case CEE_THROW:
         case CEE_RETHROW:
-            m_cost = m_branchCost;
+            EndPath();
             break;
 
         case CEE_RET:
-            // What follows is the target of a branch. If branches join again without a return, both sides count.
-            m_maxCost = max(m_maxCost, m_cost);
-            m_cost    = m_branchCost;
+            m_maxCost = max(m_maxCost, m_cost - m_discount);
+            EndPath();
             break;
 
         case CEE_BRTRUE:
@@ -3806,6 +3814,13 @@ void CompiledCalleeCost::NoteOpcode(OPCODE opcode, OPCODE prevOpcode)
 bool CompiledCalleeCost::IsTooHigh()
 {
     return !m_mayCallBytecode && (m_containsCopy || (m_maxCost > GetLimit()));
+}
+
+// What follows is the target of a branch. If branches join again without a return, both sides count.
+void CompiledCalleeCost::EndPath()
+{
+    m_cost     = m_branchCost;
+    m_discount = 0;
 }
 
 unsigned CompiledCalleeCost::GetLimit()

@@ -2912,6 +2912,7 @@ private:
     void     AddCall(CORINFO_METHOD_HANDLE method, unsigned attribs);
     bool     MayCallBytecode(CORINFO_RESOLVED_TOKEN* method);
     bool     NeedsCallStub();
+    void     EndPath();
     unsigned GetLimit();
 
     static const unsigned CostOfCall     = 3;
@@ -2922,6 +2923,8 @@ private:
     unsigned  m_cost            = 0;     // instructions up to here
     unsigned  m_branchCost      = 0;     // instructions up to the last branch
     unsigned  m_maxCost         = 0;     // instructions on the way to a return, at most
+    unsigned  m_discount        = 0;     // how much less the call counts if it's the only one, see AddCall
+    unsigned  m_numCalls        = 0;
     bool      m_mayCallBytecode = false;
     bool      m_containsCopy    = false; // the machine code of the callee can contain another method
 };

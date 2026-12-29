@@ -327,6 +327,9 @@ public static class Compiled
         return name;
     }
 
+    // The machine code contains the other method, but the optimizer decides about that one again
+    public static string ForwardsToChecksArgument(int x) => ChecksArgument(x);
+
     // Large, but the checks need no code if T is a value type
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static string ChecksForNull<T>(T x, T y, T z)

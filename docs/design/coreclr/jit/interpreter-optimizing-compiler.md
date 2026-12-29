@@ -277,7 +277,10 @@ A callee with machine code is only inlined if the interpreter would execute few 
 [direct call](#calls) takes about as long as two or three instructions, whether the code was used recently or not. The estimate
 counts the IL instructions on the way to a return; if two branches join again before it, both count. Loads of locals and constants,
 casts of integers, checks that only the compiler needs (such as `typeof(T) == typeof(char)` or a null check of a boxed `T`), and
-code that only throws an exception are free. A call counts as three instructions, or less if its target is small.
+code that only throws an exception are free. A call counts as three instructions, less if its target is small, or more if its
+target is large and marked with `AggressiveInlining`. If a callee only passes its arguments on to another method, as
+`BinaryPrimitives.ReadInt32LittleEndian` does, the call never counts more than three, because the optimizer decides about the other
+method again.
 
 - The limit is 6 instructions. This also holds for methods with `AggressiveInlining`: `List<T>.Add` is twice as fast if its machine
   code is called.
