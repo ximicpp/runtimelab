@@ -229,12 +229,13 @@ struct InterpByteCodeStart
 
 // The data items of calls. A call site remembers the bytecode of its target, so that the next call reads neither the
 // MethodDesc nor the InterpMethod of the callee. What it remembers is freed together with the bytecode of the caller.
-// pCode is NULL or belongs to the target that the fields before it name, and these don't change once they are set. So a
-// thread can read the fields in any order.
+// pCode and pShape are NULL or belong to the target that the fields before them name, and these don't change once they are
+// set. So a thread can read the fields in any order. A target with machine code has a pShape, see CallStubHeader::HasShape.
 struct InterpCallTarget // INTOP_CALL, INTOP_CALL_NULLCHECK. The call sites of a method share it if they call the same method.
 {
     COMPILER_SHARED_TYPE(CORINFO_METHOD_HANDLE, DPTR(MethodDesc), methodHnd);
     InterpByteCodeStart* pCode;
+    const size_t* pShape;
 };
 
 struct InterpVirtualCallSite // INTOP_CALLVIRT, INTOP_CALLVIRT_TAIL
@@ -244,6 +245,7 @@ struct InterpVirtualCallSite // INTOP_CALLVIRT, INTOP_CALLVIRT_TAIL
     // The type of the object in the first call. It stays NULL if the type could be unloaded before the caller.
     COMPILER_SHARED_TYPE(CORINFO_CLASS_HANDLE, DPTR(MethodTable), firstType);
     InterpByteCodeStart* pCode;
+    const size_t* pShape;
     size_t guessILOffset;
 };
 
@@ -254,6 +256,7 @@ struct InterpDelegateCallSite // INTOP_CALLDELEGATE, INTOP_CALLDELEGATE_TAIL
     // the caller. NULL if there was no such delegate yet.
     size_t firstEntryPoint;
     InterpByteCodeStart* pCode;
+    const size_t* pShape;
     size_t guessILOffset;
 };
 #define INTERP_UNKNOWN_ENTRY_POINT ((size_t)1)

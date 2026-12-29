@@ -5,9 +5,17 @@
 #define CALLSTUBGENERATOR_H
 
 #include "callingconvention.h"
+#include "interpcallshapes.h"
 
 class MethodDesc;
 class AllocMemTracker;
+
+#ifdef INTERP_CALL_SHAPES
+// Calls machine code, see InterpCallShape. The operands are the offsets in the frame of the values for the integer
+// registers, for the floating-point registers and for the stack, in this order.
+typedef void (*InterpShapeCaller)(PCODE target, const int32_t* operands, int8_t* stack, int8_t* result);
+InterpShapeCaller GetInterpShapeCaller(int index);
+#endif // INTERP_CALL_SHAPES
 
 // This is a header for a call stub that translates arguments from the interpreter stack to the CPU registers and native
 // stack, invokes the target method, and translates the return value back to the interpreter stack.
@@ -26,6 +34,9 @@ struct CallStubHeader
     bool HasContinuationRet; // Indicates whether the stub supports returning a continuation
     bool HasSwiftError; // Indicates whether the stub has a Swift error parameter
     bool HasSwiftReturnLowering; // Indicates whether the stub uses Swift lowered return registers
+#ifdef INTERP_CALL_SHAPES
+    bool HasShape; // Whether an InterpShapeCaller and its operands follow the target method slot
+#endif // INTERP_CALL_SHAPES
     // This is a pointer to a helper function that invokes the target method. There are several
     // versions of this function, depending on the return type of the target method.
     InvokeFunctionPtr Invoke;
@@ -43,8 +54,42 @@ struct CallStubHeader
         HasContinuationRet = hasContinuationRet;
         HasSwiftError = hasSwiftError;
         HasSwiftReturnLowering = hasSwiftReturnLowering;
+#ifdef INTERP_CALL_SHAPES
+        HasShape = numRoutines > targetSlotIndex + 1;
+#endif // INTERP_CALL_SHAPES
 
         memcpy(Routines, pRoutines, NumRoutines * sizeof(PCODE));
+    }
+
+#ifdef INTERP_CALL_SHAPES
+    // The target, the InterpShapeCaller and its operands
+    const size_t* GetShape() const
+    {
+        LIMITED_METHOD_CONTRACT;
+        _ASSERTE(HasShape);
+        return (const size_t*)&Routines[TargetSlotIndex];
+    }
+
+    static FORCEINLINE void InvokeShape(const size_t* pShape, PCODE target, int8_t* pArgs, int8_t* pRet)
+    {
+        WRAPPER_NO_CONTRACT;
+        ((InterpShapeCaller)pShape[1])(target, (const int32_t*)&pShape[2], pArgs, pRet);
+    }
+#endif // INTERP_CALL_SHAPES
+
+    // Call the target without the routines, which takes about half the time. Returns false if they are necessary.
+    FORCEINLINE bool TryInvokeShape(PCODE target, int8_t* pArgs, int8_t* pRet)
+    {
+        WRAPPER_NO_CONTRACT;
+
+#ifdef INTERP_CALL_SHAPES
+        if (HasShape)
+        {
+            InvokeShape(GetShape(), target, pArgs, pRet);
+            return true;
+        }
+#endif // INTERP_CALL_SHAPES
+        return false;
     }
 
     // Set the address of the target method to call.
@@ -176,6 +221,36 @@ class CallStubGenerator
     int m_totalStackSize = 0;
 
     CallStubHeader::InvokeFunctionPtr m_pInvokeFunction = NULL;
+#ifdef INTERP_CALL_SHAPES
+    // The values that a call loads into registers, see InterpCallShape
+    struct ShapeOperands
+    {
+        static const int MaxInts   = 6;
+        static const int MaxFloats = 8;
+
+        int32_t ints[MaxInts];
+        int32_t floats[MaxFloats];
+        int     numInts;
+        int     numFloats;
+        bool    isComplete; // Whether all arguments are in registers
+
+        void Add(bool isFloat, int32_t offset, int size)
+        {
+            LIMITED_METHOD_CONTRACT;
+
+            int& count = isFloat ? numFloats : numInts;
+            if (count == (isFloat ? MaxFloats : MaxInts))
+            {
+                isComplete = false;
+                return;
+            }
+            (isFloat ? floats : ints)[count++] = offset + ((size <= 4) ? InterpCallShape::FourBytes : 0);
+        }
+    };
+    ShapeOperands m_shapeOperands;
+
+    void AddShape(ReturnType returnType, PCODE *pRoutines);
+#endif // INTERP_CALL_SHAPES
     bool m_interpreterToNative = false;
 #if defined(TARGET_RISCV64) || defined(TARGET_LOONGARCH64)
     // Bitmask of the argument registers that carry integers of 32 bits or less and must be sign-extended
@@ -267,6 +342,10 @@ private:
         // Use numArgs * 8 as a conservative estimate for arg lowering plus 9 for return.
         baseSize += (numArgs * 8 + 9) * sizeof(PCODE);
 #endif
+#ifdef INTERP_CALL_SHAPES
+        // The address of the shape's caller and two operands per slot
+        baseSize += (1 + (ShapeOperands::MaxInts + ShapeOperands::MaxFloats) / 2) * sizeof(PCODE);
+#endif // INTERP_CALL_SHAPES
 #if defined(TARGET_RISCV64) || defined(TARGET_LOONGARCH64)
         // Struct fields moved one by one: up to 4 slots per argument. Sign extension of narrow integers: 2 slots per
         // stack argument plus 2 slots for the argument registers. FpStructInRegistersInfo of the return value: 1 slot.

@@ -2312,6 +2312,12 @@ void CallStubGenerator::ComputeCallStubWorker(bool hasUnmanagedCallConv, CorInfo
     m_totalStackSize = argIt.SizeOfArgStack();
     LOG2((LF2_INTERPRETER, LL_INFO10000, "ComputeCallStub\n"));
     int numArgs = sig.NumFixedArgs() + (sig.HasThis() ? 1 : 0);
+#ifdef INTERP_CALL_SHAPES
+    // Only the routines can pass arguments on the stack and return a continuation. Native code may return small integers
+    // that aren't extended to 32 bits.
+    m_shapeOperands            = {};
+    m_shapeOperands.isComplete = !hasUnmanagedCallConv && !sig.IsAsyncCall() && (m_totalStackSize == 0);
+#endif // INTERP_CALL_SHAPES
 
     if (argIt.HasThis())
     {
@@ -2321,6 +2327,9 @@ void CallStubGenerator::ComputeCallStubWorker(bool hasUnmanagedCallConv, CorInfo
         // CLR ABI specifies that unlike the native Windows x64 calling convention, it is passed in the first argument register.
         m_r1 = 0;
         m_currentRoutineType = RoutineType::GPReg;
+#ifdef INTERP_CALL_SHAPES
+        m_shapeOperands.Add(false, interpreterStackOffset, INTERP_STACK_SLOT_SIZE);
+#endif // INTERP_CALL_SHAPES
         interpreterStackOffset += INTERP_STACK_SLOT_SIZE;
     }
 
@@ -2331,6 +2340,9 @@ void CallStubGenerator::ComputeCallStubWorker(bool hasUnmanagedCallConv, CorInfo
         ArgLocDesc paramArgLocDesc;
         argIt.GetParamTypeLoc(&paramArgLocDesc);
         ProcessArgument<ArgIteratorType>(NULL, paramArgLocDesc, pRoutines);
+#ifdef INTERP_CALL_SHAPES
+        m_shapeOperands.Add(false, interpreterStackOffset, INTERP_STACK_SLOT_SIZE);
+#endif // INTERP_CALL_SHAPES
         interpreterStackOffset += INTERP_STACK_SLOT_SIZE;
     }
 
@@ -2512,6 +2524,10 @@ void CallStubGenerator::ComputeCallStubWorker(bool hasUnmanagedCallConv, CorInfo
                         break;
                 }
                 ProcessArgument(&argIt, argLocDescEightByte, pRoutines);
+#ifdef INTERP_CALL_SHAPES
+                m_shapeOperands.Add(eightByteType == SystemVClassificationTypeSSE, interpreterStackOffset - interpStackSlotSize + i * 8,
+                                    argLocDescForStructInRegs->m_eightByteInfo.GetEightByteSize(i));
+#endif // INTERP_CALL_SHAPES
             }
         }
         else
@@ -2533,6 +2549,9 @@ void CallStubGenerator::ComputeCallStubWorker(bool hasUnmanagedCallConv, CorInfo
 #endif // TARGET_RISCV64 || TARGET_LOONGARCH64
         {
             ProcessArgument(&argIt, argLocDesc, pRoutines);
+#ifdef INTERP_CALL_SHAPES
+            m_shapeOperands.Add(argLocDesc.m_cFloatReg != 0, interpreterStackOffset - interpStackSlotSize, argIt.GetArgSize());
+#endif // INTERP_CALL_SHAPES
         }
 
 #if defined(TARGET_RISCV64) || defined(TARGET_LOONGARCH64)
@@ -2601,6 +2620,9 @@ void CallStubGenerator::ComputeCallStubWorker(bool hasUnmanagedCallConv, CorInfo
             pRoutines[m_routineIndex++] = PackFpStructInRegistersInfo(m_fpStructReturnInfo);
         }
 #endif // TARGET_RISCV64 || TARGET_LOONGARCH64
+#ifdef INTERP_CALL_SHAPES
+        AddShape(returnType, pRoutines);
+#endif // INTERP_CALL_SHAPES
     }
     else
     {
@@ -2649,6 +2671,75 @@ void CallStubGenerator::ComputeCallStubWorker(bool hasUnmanagedCallConv, CorInfo
         }
     }
 }
+
+#ifdef INTERP_CALL_SHAPES
+// Add the function that passes arguments of this shape, and its operands, if there is one. See CallStubHeader::TryInvokeShape.
+void CallStubGenerator::AddShape(ReturnType returnType, PCODE *pRoutines)
+{
+    LIMITED_METHOD_CONTRACT;
+
+    if (!m_shapeOperands.isComplete)
+    {
+        return;
+    }
+
+    InterpCallShape shape = {m_shapeOperands.numInts, m_shapeOperands.numFloats, 0, false, InterpCallShape::Int};
+    switch (returnType)
+    {
+        case ReturnTypeVoid:
+            shape.result = InterpCallShape::Void;
+            break;
+        // Managed code extends small integers to 32 bits
+        case ReturnTypeI1:
+        case ReturnTypeU1:
+        case ReturnTypeI2:
+        case ReturnTypeU2:
+        case ReturnTypeI8:
+            break;
+        case ReturnTypeDouble:
+            shape.result = InterpCallShape::Float;
+            break;
+        case ReturnTypeI8I8:
+            shape.result = InterpCallShape::IntInt;
+            break;
+        case ReturnTypeDoubleDouble:
+            shape.result = InterpCallShape::FloatFloat;
+            break;
+        case ReturnTypeI8Double:
+            shape.result = InterpCallShape::IntFloat;
+            break;
+        case ReturnTypeDoubleI8:
+            shape.result = InterpCallShape::FloatInt;
+            break;
+        case ReturnTypeBuffArg1:
+            shape.result = InterpCallShape::Buffer0;
+            break;
+        case ReturnTypeBuffArg2:
+            shape.result = InterpCallShape::Buffer1;
+            break;
+        default:
+            return;
+    }
+
+    const int index = shape.Encode();
+    if (index < 0)
+    {
+        return;
+    }
+
+    pRoutines[m_routineIndex++] = (PCODE)GetInterpShapeCaller(index);
+    int32_t* operands = (int32_t*)&pRoutines[m_routineIndex];
+    for (int i = 0; i < shape.ints + shape.floats; i++)
+    {
+        const bool     isFloat = i >= shape.ints;
+        const int32_t* values  = isFloat ? m_shapeOperands.floats : m_shapeOperands.ints;
+        const int      count   = isFloat ? m_shapeOperands.numFloats : m_shapeOperands.numInts;
+        // If the shape has more registers than the method has arguments, they get the last value again
+        operands[i] = values[min(isFloat ? (i - shape.ints) : i, count - 1)];
+    }
+    m_routineIndex += (shape.ints + shape.floats + 1) / 2;
+}
+#endif // INTERP_CALL_SHAPES
 
 // Process the argument described by argLocDesc. This function is called for each argument in the method signature.
 // It updates the ranges of registers and emits entries into the routines array at discontinuities.

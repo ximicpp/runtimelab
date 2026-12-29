@@ -631,6 +631,10 @@ static FORCEINLINE void InvokeCompiledMethod(MethodDesc *pMD, int8_t *pArgs, int
     {
         pHeader = InvokeManagedMethodHelper(pMD, (PCODE)NULL);
     }
+    if (pHeader->TryInvokeShape(pHeader->GetTarget(), pArgs, pRet))
+    {
+        return;
+    }
 
     Object** pContinuationRet = pHeader->HasContinuationRet ? (Object**)pInterpreterFrame->GetContinuationPtr() : &pThreadContext->unusedContinuation;
     pHeader->Invoke(pHeader->Routines, pArgs, pRet, pHeader->TotalStackSize, pContinuationRet);
@@ -674,6 +678,10 @@ void InvokeDelegateInvokeMethod(MethodDesc *pMDDelegateInvoke, int8_t *pArgs, in
     if (stubHeaderTemplate == NULL)
     {
         stubHeaderTemplate = InvokeDelegateInvokeMethodHelper(pMDDelegateInvoke);
+    }
+    if (stubHeaderTemplate->TryInvokeShape(target, pArgs, pRet))
+    {
+        return;
     }
 
     // CallStubHeaders encode their destination addresses in the Routines array, so they need to be
@@ -728,9 +736,14 @@ void InvokeCalliStub(PCODE ftn, InterpreterCalliCookie cookie, int8_t *pArgs, in
     }
     CONTRACTL_END
 
+    CallStubHeader* stubHeaderTemplate = (CallStubHeader*)cookie;
+    if (stubHeaderTemplate->TryInvokeShape(ftn, pArgs, pRet))
+    {
+        return;
+    }
+
     // CallStubHeaders encode their destination addresses in the Routines array, so they need to be
     // copied to a local buffer before we can actually set their target address.
-    CallStubHeader* stubHeaderTemplate = (CallStubHeader*)cookie;
     size_t templateSize = stubHeaderTemplate->GetSize();
     uint8_t* actualCallStub = (uint8_t*)alloca(templateSize);
     memcpy(actualCallStub, stubHeaderTemplate, templateSize);
@@ -2411,6 +2424,36 @@ static FORCEINLINE_NONDEBUG void RememberInterpreterCode(InterpByteCodeStart** p
     }
 }
 
+// The same for a target that has machine code. Its first call through the call site creates the call stub.
+static FORCEINLINE_NONDEBUG void RememberShape(const size_t** ppShape, MethodDesc* pMD, InterpByteCodeStart* pTargetIp)
+{
+    LIMITED_METHOD_CONTRACT;
+
+#ifdef INTERP_CALL_SHAPES
+    if ((TADDR)pTargetIp == INTERPRETER_CODE_POISON)
+    {
+        CallStubHeader* pHeader = pMD->GetCalliCookie();
+        if ((pHeader != NULL) && pHeader->HasShape && !pMD->IsLCGMethod()) // A DynamicMethod is freed on its own
+        {
+            VolatileStore(ppShape, pHeader->GetShape());
+        }
+    }
+#endif // INTERP_CALL_SHAPES
+}
+
+#ifdef INTERP_CALL_SHAPES
+// Calls the machine code that a call site remembers
+#define INTOP_CALL_REMEMBERED_SHAPE(ppShape, length) \
+    pShape = VolatileLoadWithoutBarrier(ppShape); \
+    if (LIKELY(pShape != NULL)) \
+    { \
+        ip += (length); \
+        INTOP_GOTO(CALL_SHAPE); \
+    }
+#else
+#define INTOP_CALL_REMEMBERED_SHAPE(ppShape, length)
+#endif // INTERP_CALL_SHAPES
+
 #if USE_HANDLER_FUNCTIONS
 static InterpOpcode GetFirstInstruction(InterpOpcode opcode)
 {
@@ -2738,6 +2781,9 @@ void InterpExecMethod(InterpreterFrame *pInterpreterFrame, InterpMethodContextFr
     bool frameNeedsTailcallUpdate;
     bool isGenericContinuation;
     MethodDesc* targetMethod;
+#ifdef INTERP_CALL_SHAPES
+    const size_t* pShape;
+#endif // INTERP_CALL_SHAPES
     uint32_t opcode;
 
 MAIN_LOOP:
@@ -3990,6 +4036,7 @@ SWITCH_OPCODE:
                             {
                                 INTOP_ENTER_REMEMBERED_CODE(pTargetIp, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t), ip + 5);
                             }
+                            INTOP_CALL_REMEMBERED_SHAPE(&pSite->pShape, 5);
                         }
                         size_t dispatchToken = VolatileLoadWithoutBarrier(&pSite->dispatchToken);
                         if (LIKELY(dispatchToken != 0))
@@ -4005,7 +4052,9 @@ SWITCH_OPCODE:
                                 targetMethod = pCacheEntry->pTargetMD;
                                 if (isFirstType)
                                 {
-                                    RememberInterpreterCode(&pSite->pCode, targetMethod->GetInterpreterCodeOrPoison());
+                                    InterpByteCodeStart* pTargetIp = targetMethod->GetInterpreterCodeOrPoison();
+                                    RememberInterpreterCode(&pSite->pCode, pTargetIp);
+                                    RememberShape(&pSite->pShape, targetMethod, pTargetIp);
                                 }
                                 ip += 5;
                                 INTOP_GOTO(CALL_INTERP_METHOD);
@@ -4252,6 +4301,15 @@ INTOP_LABEL(CALLI_OR_TAIL)
                                 INTOP_ENTER_REMEMBERED_CODE(pTargetIp, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t), ip + 5);
                                 LOCAL_VAR(callArgsOffset, DelegateObject*) = pDelegate;
                             }
+#ifdef INTERP_CALL_SHAPES
+                            pShape = VolatileLoadWithoutBarrier(&pSite->pShape);
+                            if (LIKELY(pShape != NULL))
+                            {
+                                LOCAL_VAR(callArgsOffset, Object*) = OBJECTREFToObject(pDelegate->GetTarget());
+                                ip += 5;
+                                INTOP_GOTO(CALL_SHAPE);
+                            }
+#endif // INTERP_CALL_SHAPES
                         }
                         else
                         {
@@ -4264,7 +4322,9 @@ INTOP_LABEL(CALLI_OR_TAIL)
                             targetMethod = pCacheEntry->pTargetMD;
                             if (firstEntryPoint == targetAddress)
                             {
-                                RememberInterpreterCode(&pSite->pCode, targetMethod->GetInterpreterCodeOrPoison());
+                                InterpByteCodeStart* pTargetIp = targetMethod->GetInterpreterCodeOrPoison();
+                                RememberInterpreterCode(&pSite->pCode, pTargetIp);
+                                RememberShape(&pSite->pShape, targetMethod, pTargetIp);
                             }
                             LOCAL_VAR(callArgsOffset, Object*) = OBJECTREFToObject(pDelegate->GetTarget());
                             ip += 5;
@@ -4404,10 +4464,12 @@ INTOP_LABEL(CALL_WITHOUT_CODE)
                     callArgsOffset = ip[2];
                     InterpCallTarget* pTarget = (InterpCallTarget*)&pMethod->pDataItems[ip[3]];
                     ip += 4;
+                    INTOP_CALL_REMEMBERED_SHAPE(&pTarget->pShape, 0);
                     targetMethod = pTarget->methodHnd;
                     InterpByteCodeStart* pTargetIp = targetMethod->GetInterpreterCodeOrPoison();
                     if ((TADDR)pTargetIp == INTERPRETER_CODE_POISON)
                     {
+                        RememberShape(&pTarget->pShape, targetMethod, pTargetIp);
                         INTOP_GOTO(CALL_COMPILED_METHOD);
                     }
                     if (LIKELY(pTargetIp != NULL))
@@ -4438,7 +4500,10 @@ INTOP_LABEL(CALL_WITHOUT_CODE)
                         {
                             INTOP_ENTER_REMEMBERED_CODE(pTargetIp, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t), ip);
                         }
-                        RememberInterpreterCode(&pTarget->pCode, pTarget->methodHnd->GetInterpreterCodeOrPoison());
+                        INTOP_CALL_REMEMBERED_SHAPE(&pTarget->pShape, 0);
+                        pTargetIp = pTarget->methodHnd->GetInterpreterCodeOrPoison();
+                        RememberInterpreterCode(&pTarget->pCode, pTargetIp);
+                        RememberShape(&pTarget->pShape, pTarget->methodHnd, pTargetIp);
                     }
 #if !USE_HANDLER_FUNCTIONS
 CALL_INTERP_SLOT:
@@ -4470,6 +4535,14 @@ INTOP_LABEL(CALL_COMPILED_METHOD)
                     InvokeCompiledMethod(targetMethod, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t), pInterpreterFrame, pThreadContext);
                     INTOP_NEXT;
                 }
+#ifdef INTERP_CALL_SHAPES
+INTOP_LABEL(CALL_SHAPE)
+                {
+                    pFrame->ip = ip;
+                    CallStubHeader::InvokeShape(pShape, VolatileLoadWithoutBarrier(&pShape[0]), LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t));
+                    INTOP_NEXT;
+                }
+#endif // INTERP_CALL_SHAPES
 #if !USE_HANDLER_FUNCTIONS
 PREPARE_AND_CALL_METHOD:
                     frameNeedsTailcallUpdate = false;

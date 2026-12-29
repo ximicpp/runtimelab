@@ -31,6 +31,7 @@ struct InterpCallShape
         FloatInt,   // xmm0, rax
         Buffer0,    // The address of the result is the first argument
         Buffer1,    // It is the second one, after the this pointer
+        Void,       // Leaves the slot for the result as it is. Only call stubs need this.
         NumResults
     };
 

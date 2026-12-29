@@ -144,6 +144,7 @@ FORCEINLINE Handler* GetHandler(const char* firstHandler, uint64_t slot)
     [[maybe_unused]] int32_t returnOffset, callArgsOffset, methodSlot; \
     [[maybe_unused]] bool frameNeedsTailcallUpdate, isGenericContinuation; \
     [[maybe_unused]] MethodDesc* targetMethod; \
+    [[maybe_unused]] const size_t* pShape; \
     [[maybe_unused]] ExceptionClauseArgs* const pExceptionClauseArgs = pInterpreterFrame->GetExceptionClauseArgs(); \
     [[maybe_unused]] const TADDR frameListEnd = (TADDR)pInterpreterFrame - INTERP_FRAME_LIST_SIZE;
 
@@ -297,6 +298,22 @@ FORCEINLINE Handler* GetHandler(const char* firstHandler, uint64_t slot)
 #define INTOP_LABEL_PREPARE_AND_CALL_OR_TAILCALL_METHOD INTOP_LABEL_CALL(PrepareAndCallMethod)
 #define INTOP_LABEL_CALL_COMPILED_METHOD INTOP_LABEL_CALL(CallCompiledMethod)
 
+#define INTOP_GOTO_CALL_SHAPE \
+    do \
+    { \
+        words1 = (uint64_t)pShape; \
+        words2 = (uint32_t)returnOffset | ((uint64_t)(uint32_t)callArgsOffset << 32); \
+        JUMP_TO_HANDLER(CallShape); \
+    } while (0)
+#define INTOP_LABEL_CALL_SHAPE \
+    } \
+    static NOINLINE HANDLER_FUNCTION CallShape(HANDLER_PARAMETERS) \
+    { \
+        HANDLER_LOCALS \
+        pShape = (const size_t*)words1; \
+        returnOffset = (int32_t)words2; \
+        callArgsOffset = (int32_t)(words2 >> 32);
+
 // These start with the first slots of the instruction like a handler. All but the first need to know which opcode it was.
 #define INTOP_GOTO_CALL_WITHOUT_CODE JUMP_TO_HANDLER(CallWithoutCode)
 #define INTOP_LABEL_CALL_WITHOUT_CODE \
@@ -336,6 +353,9 @@ FORCEINLINE Handler* GetHandler(const char* firstHandler, uint64_t slot)
 #include "intops.def"
 #undef OPDEF
 HANDLER_ALIGNMENT static Handler CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallWithoutCode, CallVirt, CallI, CallDelegate, HandleContinuation;
+#ifdef INTERP_CALL_SHAPES
+HANDLER_ALIGNMENT static Handler CallShape;
+#endif // INTERP_CALL_SHAPES
 
 // A handler that needs another InterpMethodContextFrame returns to InterpExecMethod, which adds one and calls the handler again
 #define INTOP_ENSURE_CHILD_FRAME(handler) \

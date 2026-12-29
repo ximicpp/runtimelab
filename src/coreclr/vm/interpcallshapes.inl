@@ -1,16 +1,13 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-// The functions that INTOP_J_CALL_<n> uses to call machine code, one for each InterpCallShape. Included in interpexec.cpp.
+// The functions that INTOP_J_CALL_<n> and call stubs use to call machine code, one for each InterpCallShape. Included in
+// interpexec.cpp.
 
 #include "interpcallshapes.h"
 
 #ifdef INTERP_CALL_SHAPES
 #include <immintrin.h>
-
-// The operands are the frame offsets of the values for the integer registers, for the floating-point registers and for
-// the stack, in this order.
-typedef void (*InterpShapeCaller)(PCODE target, const int32_t* operands, int8_t* stack, int8_t* result);
 
 template <InterpCallShape::Result> struct InterpCallResult          { typedef void Type; };
 template <> struct InterpCallResult<InterpCallShape::Int>           { typedef int64_t Type; };
@@ -93,7 +90,7 @@ struct InterpShapeCall<index, std::integer_sequence<int, I...>, std::integer_seq
     {
         const int32_t* floats = operands + Shape.ints;
         const int32_t* units  = floats + Shape.floats;
-        if constexpr (Shape.HasBuffer())
+        if constexpr (std::is_void_v<Result>)
         {
             ((Target)target)(LoadInt(stack, operands, result, I)..., LoadFloat(stack, floats[F])..., AnyValue(U)..., LoadUnit(stack, units[S])...);
         }
@@ -107,7 +104,7 @@ struct InterpShapeCall<index, std::integer_sequence<int, I...>, std::integer_seq
     {
         const int32_t* floats = operands + Shape.ints;
         const int32_t* units  = floats + Shape.floats;
-        if constexpr (Shape.HasBuffer())
+        if constexpr (std::is_void_v<Result>)
         {
             ((TargetOfPairs)target)(LoadInt(stack, operands, result, I)..., LoadFloat(stack, floats[F])..., AnyValue(U)..., LoadPair(stack, units + 2 * S)...);
         }
@@ -153,5 +150,11 @@ template <int... index> static constexpr InterpShapeCallers MakeShapeCallers(std
 }
 
 static constexpr InterpShapeCallers s_shapeCallers = MakeShapeCallers(std::make_integer_sequence<int, InterpCallShape::NumShapes>());
+
+InterpShapeCaller GetInterpShapeCaller(int index)
+{
+    LIMITED_METHOD_CONTRACT;
+    return s_shapeCallers.callers[index];
+}
 
 #endif // INTERP_CALL_SHAPES
