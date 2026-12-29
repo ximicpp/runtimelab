@@ -42,8 +42,8 @@ typedef float VectorRegister __attribute__((vector_size(8)));
 typedef HANDLER_FUNCTION Handler(HANDLER_PARAMETERS);
 
 // ip in a handler. Arm64 has the opcode and three operands in words1 and words2 when a handler starts. It loads them with one
-// instruction, which takes less time than one load for each of them. x64 has the opcode in words1, and the handler loads its first
-// operand to words2, see READ_FIRST_OPERAND.
+// instruction, which takes less time than one load for each of them. On x64, the handler loads its first operand to words2, see
+// READ_FIRST_OPERAND, and nothing passes the opcode: the handler knows it, see READ_OPCODE.
 class HandlerIP
 {
     const int32_t* m_ip;
@@ -67,9 +67,9 @@ public:
             return (int32_t)(((index < 2) ? m_words1 : m_words2) >> ((index & 1) * 32));
         }
 #else
-        if (__builtin_constant_p(index) && (index >= 0) && (index < 2) && !m_moved)
+        if (__builtin_constant_p(index) && (index == 1) && !m_moved)
         {
-            return (int32_t)((index == 0) ? m_words1 : m_words2);
+            return (int32_t)m_words2;
         }
 #endif
         return m_ip[index];
@@ -92,15 +92,31 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
     memcpy(&words, ip, sizeof(words));
     return words;
 }
-#define READ_WORDS2 words2 = ReadBytecodeWords(ip + 2)
+#define READ_WORDS words1 = ReadBytecodeWords(ip); words2 = ReadBytecodeWords(ip + 2)
+#define READ_OPCODE
 #define READ_FIRST_OPERAND(op)
 #define KEEP_JUMPS_APART(handler)
+// The position of the handler is in the bits above the opcode. It takes one instruction to add it.
+#define HANDLER_POSITION_BIT INTERP_OPCODE_BITS
+#define HANDLER_POSITION_UNIT 1
+#define NEXT_HANDLER GetHandler(firstHandler, words1)
 #else
 FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 {
     return (uint32_t)*ip;
 }
-#define READ_WORDS2 __asm__("" : "=r"(words2)) // not used, so any value will do
+#define READ_WORDS __asm__("" : "=r"(words1), "=r"(words2)) // not used, so any value will do
+#define READ_OPCODE words1 = (uint32_t)s_opcodeSlots[ownOpcode]
+
+// The position of the handler is in the upper half of the slot of the opcode. One instruction loads it, and one multiplies it by 8
+// and adds the address of the first handler. Without optimizations, the handlers are too large for this.
+#define HANDLER_POSITION_BIT 16
+#ifdef __OPTIMIZE__
+#define HANDLER_POSITION_UNIT 8
+#else
+#define HANDLER_POSITION_UNIT 64
+#endif
+#define NEXT_HANDLER ((Handler*)(firstHandler + (size_t)((const uint16_t*)(const int32_t*)ip)[1] * HANDLER_POSITION_UNIT))
 
 // The first instruction of a handler loads the first operand, which is the position of the result in most instructions. Intel
 // processors use the lowest bits of the address of a load instruction to remember whether it has to wait for the addresses of all
@@ -116,6 +132,12 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 // Without the asm, clang can use one jump for both ways of a conditional branch. The processor predicts two of them better.
 #define KEEP_JUMPS_APART(handler) __asm__("" : "+r"(handler))
 #endif
+
+// slot is the slot of an opcode, see InterpEncodeOpcode
+FORCEINLINE Handler* GetHandler(const char* firstHandler, uint64_t slot)
+{
+    return (Handler*)(firstHandler + (size_t)((uint32_t)slot >> HANDLER_POSITION_BIT) * HANDLER_POSITION_UNIT);
+}
 
 #define HANDLER_LOCALS \
     [[maybe_unused]] HandlerIP ip(currentIp, words1, words2); \
@@ -138,14 +160,14 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
     static HANDLER_FUNCTION Handler_ ## op(HANDLER_PARAMETERS) \
     { \
         READ_FIRST_OPERAND(op) \
+        [[maybe_unused]] constexpr InterpOpcode ownOpcode = op; \
         HANDLER_LOCALS
 
 #define INTOP_NEXT_USING(jump) \
     do \
     { \
-        words1 = ReadBytecodeWords(ip); \
-        READ_WORDS2; \
-        Handler* nextHandler = (Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS)); \
+        READ_WORDS; \
+        Handler* nextHandler = NEXT_HANDLER; \
         KEEP_JUMPS_APART(nextHandler); \
         jump(nextHandler); \
     } while (0)
@@ -165,9 +187,9 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
     do \
     { \
         uint32_t opcode = (uint32_t)(op); \
-        words1 = (ReadBytecodeWords(ip) >> 32 << 32) | opcode; \
-        READ_WORDS2; \
-        JUMP_TO_HANDLER((Handler*)(firstHandler + (opcode >> INTERP_OPCODE_BITS))); \
+        READ_WORDS; \
+        words1 = (words1 >> 32 << 32) | opcode; \
+        JUMP_TO_HANDLER(GetHandler(firstHandler, opcode)); \
     } while (0)
 
 // The method of the first frame returns, so InterpExecMethod does too
@@ -187,6 +209,7 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
         { \
             if (loopStart != POLLED) \
             { \
+                READ_OPCODE; \
                 JUMP_TO_HANDLER(PollThread); \
             } \
             loopStart = NULL; \
@@ -199,8 +222,8 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
     { \
         if (UNLIKELY(g_TrapReturningThreads)) \
         { \
+            READ_WORDS; \
             words1 = ReadBytecodeWords(ip); \
-            READ_WORDS2; \
             JUMP_TO_HANDLER(PollCallee); \
         } \
     } while (0)
@@ -209,8 +232,7 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 #define INTOP_CONTINUE_WITH(op) \
     do \
     { \
-        words1 = ReadBytecodeWords(ip); \
-        READ_WORDS2; \
+        READ_WORDS; \
         JUMP_TO_HANDLER(Handler_ ## op); \
     } while (0)
 
@@ -275,17 +297,17 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 #define INTOP_LABEL_PREPARE_AND_CALL_OR_TAILCALL_METHOD INTOP_LABEL_CALL(PrepareAndCallMethod)
 #define INTOP_LABEL_CALL_COMPILED_METHOD INTOP_LABEL_CALL(CallCompiledMethod)
 
-// These start with the first slots of the instruction like a handler
+// These start with the first slots of the instruction like a handler. All but the first need to know which opcode it was.
 #define INTOP_GOTO_CALL_WITHOUT_CODE JUMP_TO_HANDLER(CallWithoutCode)
 #define INTOP_LABEL_CALL_WITHOUT_CODE \
     } \
     static NOINLINE HANDLER_FUNCTION CallWithoutCode(HANDLER_PARAMETERS) \
     { \
         HANDLER_LOCALS
-#define INTOP_GOTO_CALLVIRT_OR_TAIL JUMP_TO_HANDLER(CallVirt)
-#define INTOP_GOTO_CALLI_OR_TAIL JUMP_TO_HANDLER(CallI)
-#define INTOP_GOTO_CALLDELEGATE_OR_TAIL JUMP_TO_HANDLER(CallDelegate)
-#define INTOP_GOTO_HANDLE_CONTINUATION JUMP_TO_HANDLER(HandleContinuation)
+#define INTOP_GOTO_CALLVIRT_OR_TAIL do { READ_OPCODE; JUMP_TO_HANDLER(CallVirt); } while (0)
+#define INTOP_GOTO_CALLI_OR_TAIL do { READ_OPCODE; JUMP_TO_HANDLER(CallI); } while (0)
+#define INTOP_GOTO_CALLDELEGATE_OR_TAIL do { READ_OPCODE; JUMP_TO_HANDLER(CallDelegate); } while (0)
+#define INTOP_GOTO_HANDLE_CONTINUATION do { READ_OPCODE; JUMP_TO_HANDLER(HandleContinuation); } while (0)
 #define INTOP_LABEL_OF_TWO(function, variable, op) \
     } \
     static NOINLINE HANDLER_FUNCTION function(HANDLER_PARAMETERS) \
@@ -338,7 +360,7 @@ static NOINLINE HANDLER_FUNCTION PollThread(HANDLER_PARAMETERS)
     const int32_t* ip = currentIp;
     loopStart = POLLED;
     // Not the opcode at ip, which can be a breakpoint
-    JUMP_TO_HANDLER((Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS)));
+    JUMP_TO_HANDLER(GetHandler(firstHandler, words1));
 }
 
 static NOINLINE HANDLER_FUNCTION PollCallee(HANDLER_PARAMETERS)
@@ -349,7 +371,7 @@ static NOINLINE HANDLER_FUNCTION PollCallee(HANDLER_PARAMETERS)
         pFrame->ip = ip;
         InterpHandleThreadTrap();
     }
-    JUMP_TO_HANDLER((Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS)));
+    JUMP_TO_HANDLER(GetHandler(firstHandler, words1));
 }
 
 #endif // _INTERPEXECHANDLERS_H_

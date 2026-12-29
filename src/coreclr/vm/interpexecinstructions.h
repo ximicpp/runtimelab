@@ -18,9 +18,10 @@
 #ifndef _INTERPEXECINSTRUCTIONS_H_
 #define _INTERPEXECINSTRUCTIONS_H_
 
+// UNLIKELY only has an effect on a condition in the same function, so the callers have it
 static FORCEINLINE bool IsNullAddress(char* address)
 {
-    return UNLIKELY((size_t)address < INTERP_NULL_AREA_SIZE);
+    return (size_t)address < INTERP_NULL_AREA_SIZE;
 }
 
 // Copy 8 bytes and a TSecond. The two can overlap.
@@ -246,7 +247,7 @@ struct InstructionOperands
     template <int Operand>
     FORCEINLINE RuntimeExceptionKind CheckNotNull() const
     {
-        return IsNullAddress(Var<Operand, char*>()) ? kNullReferenceException : kNoException;
+        return UNLIKELY(IsNullAddress(Var<Operand, char*>())) ? kNullReferenceException : kNoException;
     }
 
     // Reads the pointer in a field and leaves it in address. It must not be read again, another thread can change the field.
@@ -254,12 +255,12 @@ struct InstructionOperands
     FORCEINLINE RuntimeExceptionKind CheckIndirect(int32_t offset)
     {
         char* base = Var<Operand, char*>();
-        if (IsNullAddress(base))
+        if (UNLIKELY(IsNullAddress(base)))
         {
             return kNullReferenceException;
         }
         address = VolatileLoadWithoutBarrier((char**)(base + offset));
-        return IsNullAddress(address) ? kNullReferenceException : kNoException;
+        return UNLIKELY(IsNullAddress(address)) ? kNullReferenceException : kNoException;
     }
 
     template <int ArrayOperand, int IndexOperand>
@@ -331,7 +332,7 @@ static FORCEINLINE InstructionEnd RunLastInstruction(InstructionPointer ip, int8
     InstructionOperands<Start, Link, TInput, /* Store */ true, RegisterOperand, RegisterType> operands =
         { ip, stack, pFrame, input, last, Start + Instruction::Length, false, nullptr };
     RuntimeExceptionKind exception = Instruction::Check(operands);
-    if (exception != kNoException)
+    if (UNLIKELY(exception != kNoException))
     {
         return { Start, false, exception, last };
     }
@@ -367,7 +368,7 @@ struct CombinedInstructions
         constexpr bool store = (Link == INTERP_LINK_N) || ((Link & INTERP_LINK_KEEP) != 0);
         InstructionOperands<0, INTERP_LINK_N, NoResult, store> operands = { ip, stack, pFrame, NoResult(), last, First::Length, false, nullptr };
         RuntimeExceptionKind exception = First::Check(operands);
-        if (exception != kNoException)
+        if (UNLIKELY(exception != kNoException))
         {
             return { 0, false, exception, last };
         }
