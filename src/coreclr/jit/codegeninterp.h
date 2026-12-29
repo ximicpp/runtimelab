@@ -6,6 +6,7 @@
 
 #include "intopsshared.h"
 #include "interpcallshapes.h"
+#include "interpvectorops.h"
 
 struct InterpByteCodeStart;
 struct InterpAsyncSuspendData;
@@ -418,6 +419,7 @@ class InterpCodeGen
     void    EmitBoundsCheck64(int32_t index, int32_t length, bool isLength64);
     void    EmitIndexAddr(GenTreeIndexAddr* node, int32_t dst);
     void    EmitInitBlock(int32_t addr, GenTree* data, unsigned size);
+    void    EmitStructLoad(int32_t dst, const AddrMode& am, unsigned size);
     void    EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout);
     void    EmitBlockStore(GenTreeBlk* store);
     void    EmitBinary(GenTree* node, int32_t dst);
@@ -453,6 +455,26 @@ class InterpCodeGen
     void    CheckFrameGrowth();
     int32_t PlaceArg(int32_t* next, ClassLayout* structLayout);
     int32_t ArgumentSlot(int32_t index);
+
+    // Vectors, see codegeninterpvector.cpp
+    int32_t AllocBlockTemp(unsigned size);
+    int32_t UseVector(CallArg& arg, unsigned size);
+    void    EmitVectorStore(const AddrMode& am, int32_t src, unsigned size);
+    void    EmitVectorFill(int32_t dst, InterpVectorType type, int64_t value, unsigned size);
+    void    EmitVectorConstant(int32_t dst, const int32_t (&parts)[4], unsigned size);
+    bool    GetVectorConstant(CallArg** args, unsigned count, int32_t (&parts)[4]);
+    void    EmitVectorOp(
+           int32_t dst, InterpVectorOp op, InterpVectorType type, unsigned size, const int32_t (&operands)[3]);
+    void EmitVectorCall(GenTreeCall* call, int32_t dst);
+
+    // Released entries are encoded as kind << 28 | offset (or the index of a struct temp).
+    static int32_t EncodeRelease(int kind, int32_t value)
+    {
+        return (kind << 28) | value;
+    }
+
+    static InterpOpcode LocalLoadOp(var_types type);
+    static int64_t      ConstantBits(GenTree* node);
 
     void     FindUsedLocals();
     void     RecordAccess(const NodeInfo& info, int32_t index);

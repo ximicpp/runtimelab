@@ -11,6 +11,7 @@
 #include "interpexec.h"
 #include "interplookahead.h"
 #include "interptiering.h"
+#include "interpvectorops.h"
 #include "frames.h"
 #include "virtualcallstub.h"
 #include "comdelegate.h"
@@ -1382,6 +1383,7 @@ template <typename THelper> static THelper GetPossiblyIndirectHelper(const Inter
 
 template <int size> static FORCEINLINE void CopyBytes(void* dst, const void* src)
 {
+    static_assert((size % 16) == 0);
 #ifdef _MSC_VER
     struct { int8_t bytes[size]; } value;
     memcpy(&value, src, size);
@@ -1406,6 +1408,16 @@ static FORCEINLINE void CopyStruct(void* dst, const void* src, int32_t size)
 {
     switch (size)
     {
+        case 12:
+            // Two pieces, which don't overlap. A processor takes several times as long to read a value that is spread over
+            // two pieces that were just written.
+            {
+                const uint64_t first  = GET_UNALIGNED_VAL64(src);
+                const uint32_t second = GET_UNALIGNED_VAL32((const int8_t*)src + 8);
+                SET_UNALIGNED_VAL64(dst, first);
+                SET_UNALIGNED_VAL32((int8_t*)dst + 8, second);
+            }
+            break;
         case 16:
             CopyBytes<16>(dst, src);
             break;
@@ -1417,6 +1429,46 @@ static FORCEINLINE void CopyStruct(void* dst, const void* src, int32_t size)
             break;
         default:
             memmove(dst, src, size);
+            break;
+    }
+}
+
+template <int size> static FORCEINLINE void FillBytes(void* dst, uint64_t value)
+{
+#ifdef __GNUC__
+    // An array would be written in pieces of 8 bytes, and it takes a processor several times as long to read them as one
+    typedef uint64_t Vector __attribute__((vector_size(16)));
+    const Vector part = {value, value};
+#else
+    const uint64_t part[] = {value, value};
+#endif
+    for (int offset = 0; offset < size; offset += 16)
+    {
+        memcpy((int8_t*)dst + offset, &part, 16);
+    }
+}
+
+// Repeat 8 bytes until the vector is full
+static FORCEINLINE void FillStruct(int8_t* dst, uint64_t value, int32_t size)
+{
+    switch (size)
+    {
+        case 16:
+            FillBytes<16>(dst, value);
+            break;
+        case 32:
+            FillBytes<32>(dst, value);
+            break;
+        case 64:
+            FillBytes<64>(dst, value);
+            break;
+        default:
+            _ASSERTE((size == 8) || (size == 12));
+            memcpy(dst, &value, 8);
+            if (size == 12)
+            {
+                memcpy(dst + 8, &value, 4);
+            }
             break;
     }
 }

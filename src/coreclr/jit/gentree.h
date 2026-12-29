@@ -5091,6 +5091,9 @@ struct GenTreeCall final : public GenTree
     // Used to register callsites with the EE
     CORINFO_SIG_INFO* callSig;
 #endif
+#ifdef TARGET_INTERP
+    struct InterpVectorCall* gtInterpVectorCall = nullptr; // an operation on vectors that needs no call
+#endif
 
     union
     {

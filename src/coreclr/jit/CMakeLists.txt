@@ -328,6 +328,7 @@ set( JIT_WASM_SOURCES
 
 set( JIT_INTERP_SOURCES
   codegeninterp.cpp
+  codegeninterpvector.cpp
   emitinterp.cpp
   interpdump.cpp
   lowerinterp.cpp
@@ -531,6 +532,7 @@ set( JIT_WASM_HEADERS
 
 set( JIT_INTERP_HEADERS
     codegeninterp.h
+    codegeninterpvector.h
     emitfmtsinterp.h
     emitinterp.h
     instrsinterp.h

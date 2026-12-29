@@ -365,6 +365,7 @@ set(VM_SOURCES_WKS
     interpframeallocator.cpp
     interplookahead.cpp
     interptiering.cpp
+    interpvectorops.cpp
     invokeutil.cpp
     jithelpers.cpp
     jitinterfacegen.cpp

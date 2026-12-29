@@ -283,12 +283,6 @@ int32_t InterpCodeGen::AllocStructTemp(ClassLayout* layout)
     return (int32_t)m_structTemps.size() - 1;
 }
 
-// Released entries are encoded as kind << 28 | offset (or the index of a struct temp).
-static int32_t EncodeRelease(int kind, int32_t value)
-{
-    return (kind << 28) | value;
-}
-
 void InterpCodeGen::ReleaseConsumed(size_t mark)
 {
     while (m_toRelease.size() > mark)
@@ -648,7 +642,7 @@ void InterpCodeGen::EmitConstant(int32_t dst, int64_t value, bool is8)
     }
 }
 
-static int64_t ConstantBits(GenTree* node)
+int64_t InterpCodeGen::ConstantBits(GenTree* node)
 {
     if (node->OperIs(GT_CNS_INT))
     {
@@ -837,6 +831,12 @@ void InterpCodeGen::EmitFilterEntry(BasicBlock* block)
     }
 }
 
+static bool IsZeroExtension(GenTreeCast* cast)
+{
+    return !cast->gtOverflow() && cast->TypeIs(TYP_LONG) && cast->IsUnsigned() &&
+           (genActualType(cast->CastOp()) == TYP_INT);
+}
+
 //------------------------------------------------------------------------
 // Address modes: base + index * scale + offset
 //
@@ -862,8 +862,7 @@ bool InterpCodeGen::TryDecomposeScaled(GenTree* node, AddrMode* am)
         am->scale = c;
         node      = node->gtGetOp1();
     }
-    if (node->OperIs(GT_CAST) && !node->gtOverflow() && node->TypeIs(TYP_LONG) && node->IsUnsigned() &&
-        (genActualType(node->AsCast()->CastOp()) == TYP_INT))
+    if (node->OperIs(GT_CAST) && IsZeroExtension(node->AsCast()))
     {
         am->index   = node->AsCast()->CastOp();
         am->index64 = false;
@@ -1027,6 +1026,8 @@ static bool HasMemoryEffect(GenTree* node)
     switch (node->OperGet())
     {
         case GT_CALL:
+            return (node->AsCall()->gtInterpVectorCall == nullptr) ||
+                   node->AsCall()->gtInterpVectorCall->WritesMemory(node->AsCall());
         case GT_STOREIND:
         case GT_STORE_BLK:
         case GT_XADD:
@@ -1370,6 +1371,28 @@ void InterpCodeGen::AnalyzeBlock(BasicBlock* block)
             {
                 Contain(Info(retBuf->GetNode()), root);
             }
+            if (node->AsCall()->gtInterpVectorCall != nullptr)
+            {
+                GenTree* address = node->AsCall()->gtInterpVectorCall->GetAddress(node->AsCall());
+                if (address != nullptr)
+                {
+                    AddrMode am;
+                    MatchAddr(address, &am, false, root);
+                    if (!node->AsCall()->gtInterpVectorCall->hasIndex ||
+                        (!am.isLocal && !am.isAbs && (am.index == nullptr)))
+                    {
+                        am = AddrMode();
+                        MatchAddr(address, &am, true, root);
+                    }
+                    if (GenTree* index = node->AsCall()->gtInterpVectorCall->GetIndex(node->AsCall()))
+                    {
+                        if (index->OperIs(GT_CAST) && IsZeroExtension(index->AsCast()))
+                        {
+                            Contain(Info(index), root);
+                        }
+                    }
+                }
+            }
             if (node->AsCall()->IsHelperCall(CORINFO_HELP_ARRADDR_ST))
             {
                 GenTree* index = node->AsCall()->gtArgs.GetArgByIndex(1)->GetNode();
@@ -1432,7 +1455,7 @@ void InterpCodeGen::EmitStructMove(int32_t dst, int32_t src, unsigned size)
 }
 
 // Load a value of the given type from the frame. Small types are extended.
-static InterpOpcode LocalLoadOp(var_types type)
+InterpOpcode InterpCodeGen::LocalLoadOp(var_types type)
 {
     switch (type)
     {
@@ -1714,6 +1737,53 @@ void InterpCodeGen::EmitInitBlock(int32_t addr, GenTree* data, unsigned size)
     Emit(INTOP_INITBLK, addr, value, Constant((int64_t)size, /* is8 */ false));
 }
 
+// EmitStructLoad: Load a struct from an address into the frame
+void InterpCodeGen::EmitStructLoad(int32_t dst, const AddrMode& am, unsigned size)
+{
+    if (am.isLocal)
+    {
+        EmitStructMove(dst, am.localOffset, size);
+        return;
+    }
+    if ((size == 8) && IsScaledIndex(am, TYP_LONG))
+    {
+        EmitLoad(TYP_LONG, dst, am);
+        return;
+    }
+    if (am.isAbs && !IsNullPage(am.offset))
+    {
+        if ((size == 4) || (size == 8))
+        {
+            EmitLoad((size == 4) ? TYP_INT : TYP_LONG, dst, am);
+        }
+        else
+        {
+            Emit(INTOP_J_LDABS_VT, dst, (int32_t)am.offset, (int32_t)((int64_t)am.offset >> 32), (int32_t)size);
+        }
+        return;
+    }
+    int32_t offset;
+    int32_t base = EmitBase(am, &offset);
+    switch (size)
+    {
+        case 4:
+            Emit(INTOP_LDIND_I4, dst, base, offset);
+            break;
+        case 8:
+            Emit(INTOP_LDIND_I8, dst, base, offset);
+            break;
+        case 12:
+            Emit(INTOP_J_LDIND_12, dst, base, offset);
+            break;
+        case 16:
+            Emit(INTOP_J_LDIND_16, dst, base, offset);
+            break;
+        default:
+            Emit(INTOP_LDIND_VT, dst, base, offset, (int32_t)size);
+            break;
+    }
+}
+
 //------------------------------------------------------------------------
 // EmitStructTo: Copy a struct value into the frame at offset dst.
 //
@@ -1761,49 +1831,7 @@ void InterpCodeGen::EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout
     }
     if (data->OperIsIndir() && Info(data).contained)
     {
-        AddrMode am = GetAddr(data->AsIndir()->Addr());
-        if (am.isLocal)
-        {
-            EmitStructMove(dst, am.localOffset, size);
-            return;
-        }
-        if ((size == 8) && IsScaledIndex(am, TYP_LONG))
-        {
-            EmitLoad(TYP_LONG, dst, am);
-            return;
-        }
-        if (am.isAbs && !IsNullPage(am.offset))
-        {
-            if ((size == 4) || (size == 8))
-            {
-                EmitLoad((size == 4) ? TYP_INT : TYP_LONG, dst, am);
-            }
-            else
-            {
-                Emit(INTOP_J_LDABS_VT, dst, (int32_t)am.offset, (int32_t)((int64_t)am.offset >> 32), (int32_t)size);
-            }
-            return;
-        }
-        int32_t offset;
-        int32_t base = EmitBase(am, &offset);
-        switch (size)
-        {
-            case 4:
-                Emit(INTOP_LDIND_I4, dst, base, offset);
-                break;
-            case 8:
-                Emit(INTOP_LDIND_I8, dst, base, offset);
-                break;
-            case 12:
-                Emit(INTOP_J_LDIND_12, dst, base, offset);
-                break;
-            case 16:
-                Emit(INTOP_J_LDIND_16, dst, base, offset);
-                break;
-            default:
-                Emit(INTOP_LDIND_VT, dst, base, offset, (int32_t)size);
-                break;
-        }
+        EmitStructLoad(dst, GetAddr(data->AsIndir()->Addr()), size);
         return;
     }
     EmitStructMove(dst, Use(data), size);
@@ -2688,7 +2716,8 @@ int32_t InterpCodeGen::ArgumentSlot(int32_t index)
 {
     NodeInfo& info = m_nodes[index];
     GenTree*  user = m_nodes[info.user].node;
-    if (!user->IsCall() || user->IsHelperCall() || varTypeIsStruct(info.node))
+    if (!user->IsCall() || user->IsHelperCall() || varTypeIsStruct(info.node) ||
+        (user->AsCall()->gtInterpVectorCall != nullptr))
     {
         return -1;
     }
@@ -3452,6 +3481,14 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
             Emit(INTOP_STIND_VT_NOREF, addr, retTemp, 0, (int32_t)size);
         }
     };
+
+    if (call->gtInterpVectorCall != nullptr)
+    {
+        assert(!isTailCall);
+        EmitVectorCall(call, dst);
+        copyResult();
+        return;
+    }
 
     CORINFO_METHOD_HANDLE method = call->gtCallMethHnd;
     if (call->IsHelperCall())
@@ -6553,6 +6590,18 @@ void InterpCodeGen::CheckDeadRefTable()
                 visit(code[start + 1], 8, read);
                 visit(code[start + 2], 8, read);
                 break;
+            case INTOP_J_VECTOR:
+            {
+                const InterpVectorOp op         = (InterpVectorOp)(code[start + 5] / (int)InterpVectorType::Count);
+                const bool           hasVector  = op != InterpVectorOp::Create;
+                const bool           isShift    = (op == InterpVectorOp::ShiftLeft) || (op == InterpVectorOp::ShiftRight);
+                const int32_t        vectorSize = (int32_t)roundUp((unsigned)code[start + 6], 8u);
+                visit(code[start + 2], hasVector ? vectorSize : 8, read);
+                visit(code[start + 3], (hasVector && !isShift) ? vectorSize : 8, read);
+                visit(code[start + 4], hasVector ? vectorSize : 8, read);
+                visit(code[start + 1], (op <= InterpVectorOp::Normalize) ? vectorSize : 8, write);
+                break;
+            }
             case INTOP_J_HELPER_0:
             case INTOP_J_HELPER_1:
             case INTOP_J_HELPER_2:
@@ -6614,7 +6663,11 @@ void InterpCodeGen::CheckDeadRefTable()
                 break;
             case INTOP_LDIND_VT:
             case INTOP_J_LDABS_VT:
+            case INTOP_J_FILL:
                 resultSize = code[start + 4];
+                break;
+            case INTOP_J_LDC_16:
+                resultSize = 16;
                 break;
             case INTOP_STIND_VT_NOREF:
                 operandSize = code[start + 4];
@@ -6916,6 +6969,7 @@ void InterpCodeGen::CombineInstructions()
             case INTOP_STELEM_VT_NOREF:
             case INTOP_RET_VT:
             case INTOP_RET_VT_LOCALLOC:
+            case INTOP_J_VECTOR:
                 return tempCount;
             default:
                 return 1;

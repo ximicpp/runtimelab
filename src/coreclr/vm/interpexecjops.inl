@@ -56,6 +56,26 @@
                     ip += 5;
                     INTOP_NEXT;
                 }
+                INTOP_CASE(INTOP_J_VECTOR)
+                {
+                    g_interpVectorFunctions[ip[5]](LOCAL_VAR_ADDR(ip[1], int8_t), LOCAL_VAR_ADDR(ip[2], int8_t),
+                        LOCAL_VAR_ADDR(ip[3], int8_t), LOCAL_VAR_ADDR(ip[4], int8_t), (uint32_t)ip[6]);
+                    ip += 7;
+                    INTOP_NEXT;
+                }
+                INTOP_CASE(INTOP_J_LDC_16)
+                {
+                    CopyBytes<16>(LOCAL_VAR_ADDR(ip[1], void), (const int32_t*)ip + 2);
+                    ip += 6;
+                    INTOP_NEXT;
+                }
+                INTOP_CASE(INTOP_J_FILL)
+                {
+                    const uint64_t value = ((uint64_t)(uint32_t)ip[2]) | ((uint64_t)(uint32_t)ip[3] << 32);
+                    FillStruct(LOCAL_VAR_ADDR(ip[1], int8_t), value, ip[4]);
+                    ip += 5;
+                    INTOP_NEXT;
+                }
                 // Calls of JIT helpers with integer arguments
 #define J_HELPER(n, types, args) \
                 INTOP_CASE(INTOP_J_HELPER_ ## n) \

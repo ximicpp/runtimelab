@@ -837,6 +837,20 @@ var_types Compiler::impImportCall(OPCODE                  opcode,
         {
             call->AsCall()->gtCallMoreFlags |= GTF_CALL_M_SPECIAL_INTRINSIC;
         }
+
+#ifdef TARGET_INTERP
+        if (((mflags & CORINFO_FLG_INTRINSIC) != 0) && (callInfo->kind == CORINFO_CALL) &&
+            ((tailCallFlags & PREFIX_TAILCALL_EXPLICIT) == 0))
+        {
+            InterpVectorCall* vectorCall       = impGetInterpVectorCall(methHnd, sig);
+            call->AsCall()->gtInterpVectorCall = vectorCall;
+            if (vectorCall != nullptr)
+            {
+                canTailCall             = false;
+                szCanTailCallFailReason = "the call is not necessary";
+            }
+        }
+#endif // TARGET_INTERP
     }
     assert(sig);
     assert(clsHnd || (opcode == CEE_CALLI)); // We're never verifying for CALLI, so this is not set.

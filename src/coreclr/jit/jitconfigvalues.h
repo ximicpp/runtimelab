@@ -945,6 +945,8 @@ RELEASE_CONFIG_INTEGER(JitInterpLastResult, "JitInterpLastResult", 1)
 CONFIG_INTEGER(JitInterpOsrPoison, "JitInterpOsrPoison", 0)
 // Call methods that have machine code without a call stub, if their arguments fit
 CONFIG_INTEGER(JitInterpDirectCalls, "JitInterpDirectCalls", 1)
+// Use the instruction for vectors instead of calls, see codegeninterpvector.cpp
+RELEASE_CONFIG_INTEGER(JitInterpVectors, "JitInterpVectors", 1)
 // Use the instructions that swap bytes, also for integers that shifts and ORs put together from bytes
 CONFIG_INTEGER(JitInterpByteOrder, "JitInterpByteOrder", 1)
 // Keep small fields of promoted structs as 32-bit values, and remove casts of small integers that change nothing

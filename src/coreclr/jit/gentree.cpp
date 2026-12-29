@@ -12319,6 +12319,9 @@ GenTreeCall* Compiler::gtCloneExprCallHelper(GenTreeCall* tree)
     // (Note that this still holds even if the tree we are cloning was created by an inlinee compiler,
     // because the inlinee still uses the inliner's memory allocator anyway.)
     INDEBUG_OR_WASM(copy->callSig = tree->callSig;)
+#ifdef TARGET_INTERP
+    copy->gtInterpVectorCall = tree->gtInterpVectorCall;
+#endif
 
     if (tree->IsUnmanaged())
     {

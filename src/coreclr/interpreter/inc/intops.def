@@ -685,6 +685,12 @@ OPDEF(INTOP_J_CALL_16, "j.call.16", 20, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_RET_4, "j.ret.4", 2, 0, 1, InterpOpNoArgs)
 OPDEF(INTOP_J_RET_SUSPEND, "j.ret.suspend", 2, 0, 0, InterpOpInt)
 OPDEF(INTOP_J_THROW_EXACT, "j.throw.exact", 2, 0, 1, InterpOpNoArgs)
+// Result, three operands, function and size, see interpvectorops.h
+OPDEF(INTOP_J_VECTOR, "j.vector", 7, 0, 0, InterpOpThreeInts)
+// Result, 8 bytes that are repeated, size (a multiple of 4)
+OPDEF(INTOP_J_FILL, "j.fill", 5, 1, 0, InterpOpLongInt)
+// Result, 16 bytes
+OPDEF(INTOP_J_LDC_16, "j.ldc.16", 6, 1, 0, InterpOpLongInt)
 
 // IROPS, instructions that are not emitted/executed. An exception is INTOP_NOP, which the optimizing compiler emits.
 OPDEF(INTOP_NOP, "nop", 1, 0, 0, InterpOpNoArgs)

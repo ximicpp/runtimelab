@@ -65,6 +65,9 @@ inline var_types genActualType(T value);
 
 #include "hwintrinsic.h"
 #include "simd.h"
+#ifdef TARGET_INTERP
+#include "codegeninterpvector.h"
+#endif
 
 #include "jitmetadata.h"
 
@@ -5667,6 +5670,9 @@ public:
     NamedIntrinsic resolveNamedIntrinsic(CORINFO_METHOD_HANDLE method, NamedIntrinsic intrinsic);
 #ifdef TARGET_INTERP
     static bool    impDependsOnHardware(NamedIntrinsic ni);
+
+    InterpVectorCall* impGetInterpVectorCall(CORINFO_METHOD_HANDLE method, CORINFO_SIG_INFO* sig);
+    bool              impGetInterpVectorType(CORINFO_CLASS_HANDLE cls, InterpVectorType* type, unsigned* size);
 #endif
     void impBeginTreeList();
     void impEndTreeList(BasicBlock* block, Statement* firstStmt, Statement* lastStmt);
