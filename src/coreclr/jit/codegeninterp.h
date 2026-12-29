@@ -394,6 +394,7 @@ class InterpCodeGen
     void ContainAddr(GenTree* addr, GenTree* user, int32_t root);
 
     // Nodes
+    void    RemoveRedundantCasts();
     void    ForwardLocals();
     void    StartRefTemp(int32_t offset);
     void    EndCallSite();

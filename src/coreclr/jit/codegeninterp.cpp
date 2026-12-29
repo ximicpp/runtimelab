@@ -1912,10 +1912,32 @@ void InterpCodeGen::EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout
     }
     if (data->OperIs(GT_FIELD_LIST))
     {
-        for (GenTreeFieldList::Use& use : data->AsFieldList()->Uses())
+        auto isConstant = [](GenTreeFieldList::Use* field, unsigned fieldSize) {
+            return (field != nullptr) && (genTypeSize(field->GetType()) == fieldSize) &&
+                   field->GetNode()->OperIs(GT_CNS_INT, GT_CNS_DBL) && (genTypeSize(field->GetNode()) == fieldSize);
+        };
+        for (GenTreeFieldList::Use* field = data->AsFieldList()->Uses().GetHead(); field != nullptr;
+             field                        = field->GetNext())
         {
-            size_t   mark   = m_toRelease.size();
-            unsigned offset = use.GetOffset();
+            GenTreeFieldList::Use& use    = *field;
+            size_t                 mark   = m_toRelease.size();
+            unsigned               offset = use.GetOffset();
+            GenTreeFieldList::Use* next   = use.GetNext();
+            if (isConstant(&use, 8))
+            {
+                EmitConstant(dst + (int32_t)offset, ConstantBits(use.GetNode()), /* is8 */ true);
+                continue;
+            }
+            if (isConstant(&use, 4) && isConstant(next, 4) && ((offset % 8) == 0) && (next->GetOffset() == offset + 4))
+            {
+                // Both in one piece
+                const int64_t bits =
+                    (int64_t)(uint32_t)ConstantBits(use.GetNode()) | (ConstantBits(next->GetNode()) << 32);
+                EmitConstant(dst + (int32_t)offset, bits, /* is8 */ true);
+                field = next;
+                continue;
+            }
+
             bool     alone  = (genTypeSize(use.GetType()) == 4) && ((offset % 8) == 0) && (offset + 8 <= size);
             for (GenTreeFieldList::Use& other : data->AsFieldList()->Uses())
             {
@@ -1924,6 +1946,10 @@ void InterpCodeGen::EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout
             if (alone)
             {
                 EmitToSlot(dst + (int32_t)offset, use.GetNode()); // for example the length of a span
+            }
+            else if (isConstant(&use, 4))
+            {
+                EmitConstant(dst + (int32_t)offset, ConstantBits(use.GetNode()), /* is8 */ false);
             }
             else
             {
@@ -8209,6 +8235,50 @@ void InterpCodeGen::BuildGCInfo(uint32_t codeSizeBytes)
 }
 
 //------------------------------------------------------------------------
+// FitsInSmallType: Does the value of an int32 node stay the same if it is cast to a small type?
+//
+static bool FitsInSmallType(Compiler* comp, GenTree* node, var_types type)
+{
+    if (node->OperIs(GT_OR, GT_XOR))
+    {
+        return FitsInSmallType(comp, node->gtGetOp1(), type) && FitsInSmallType(comp, node->gtGetOp2(), type);
+    }
+    return IntegralRange::ForType(type).Contains(IntegralRange::ForNode(node, comp));
+}
+
+//------------------------------------------------------------------------
+// RemoveRedundantCasts: Remove casts to small types that don't change the value.
+//
+// Notes:
+//    An example is `result ^= Compare(a, b)` for two values of type bool. Native code often gets such a cast for free.
+//
+void InterpCodeGen::RemoveRedundantCasts()
+{
+    for (BasicBlock* const block : m_compiler->Blocks())
+    {
+        LIR::Range& range = LIR::AsRange(block);
+        GenTree*    next  = nullptr;
+        for (GenTree* node = range.FirstNode(); node != nullptr; node = next)
+        {
+            next = node->gtNext;
+            if (!node->OperIs(GT_CAST) || node->gtOverflow() || !varTypeIsSmall(node->CastToType()))
+            {
+                continue;
+            }
+            GenTree* const op = node->AsCast()->CastOp();
+            LIR::Use       use;
+            if ((genActualType(op) == TYP_INT) && FitsInSmallType(m_compiler, op, node->CastToType()) &&
+                range.TryGetUse(node, &use))
+            {
+                JITDUMP("Remove the redundant cast [%06u]\n", Compiler::dspTreeID(node));
+                use.ReplaceWith(op);
+                range.Remove(node);
+            }
+        }
+    }
+}
+
+//------------------------------------------------------------------------
 // ForwardLocals: Remove locals that only take a value from one node to a later one in the same block.
 //
 // Notes:
@@ -8312,6 +8382,7 @@ void InterpCodeGen::CompileMethod(void** methodCodePtr, uint32_t* methodCodeSize
 
     if (comp->opts.OptimizationEnabled())
     {
+        RemoveRedundantCasts();
         comp->fgLateLiveness();
         if (!comp->compJmpOpUsed) // GT_JMP uses all parameters
         {
