@@ -355,10 +355,12 @@ public unsafe class InterpreterDirectCalls
     [Fact]
     public static void SmallCallees()
     {
+        int[] integers = new int[3];
         Repeat(i =>
         {
             CallChecksArgument(i);
             CallForwards(i);
+            CallConvertsToSpan(integers);
             CallChecksForNull(i);
             CallSmall(i);
         });
@@ -366,6 +368,7 @@ public unsafe class InterpreterDirectCalls
         {
             Assert.Equal(nameof(CallChecksArgument), CallChecksArgument(1));
             Assert.Equal(nameof(CallForwards), CallForwards(1));
+            Assert.Equal(nameof(CallConvertsToSpan), CallConvertsToSpan(integers));
             Assert.Equal(nameof(CallChecksForNull), CallChecksForNull(1));
             Assert.Equal(nameof(CallSmall), CallSmall(1));
         }
@@ -450,6 +453,9 @@ public unsafe class InterpreterDirectCalls
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static string CallForwards(int i) => Compiled.ForwardsToChecksArgument(i);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string CallConvertsToSpan(int[] x) => Compiled.ConvertsToSpan(x);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static string CallLoop(int i) => Compiled.Loop(i & 3);

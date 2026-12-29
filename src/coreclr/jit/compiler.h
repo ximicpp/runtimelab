@@ -2910,6 +2910,7 @@ public:
 
 private:
     void     AddCall(CORINFO_METHOD_HANDLE method, unsigned attribs);
+    bool     IsArrayToSpan(const CORINFO_RESOLVED_TOKEN& method);
     bool     MayCallBytecode(CORINFO_RESOLVED_TOKEN* method);
     bool     NeedsCallStub();
     void     EndPath();
@@ -2927,6 +2928,9 @@ private:
     unsigned  m_numCalls        = 0;
     bool      m_mayCallBytecode = false;
     bool      m_containsCopy    = false; // the machine code of the callee can contain another method
+
+    // The last call was RuntimeHelpers.IsReferenceOrContainsReferences<T>, whose result is a constant
+    bool m_isLastCallConstant = false;
 };
 #endif // TARGET_INTERP
 

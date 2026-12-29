@@ -3619,9 +3619,11 @@ CompiledCalleeCost::CompiledCalleeCost(Compiler* compiler, unsigned methAttr)
 //
 void CompiledCalleeCost::NoteCall(OPCODE opcode, CORINFO_RESOLVED_TOKEN* method, bool isIntrinsic)
 {
+    m_isLastCallConstant = false;
     if (isIntrinsic)
     {
         const NamedIntrinsic ni = m_compiler->lookupNamedIntrinsic(method->hMethod);
+        m_isLastCallConstant = (ni == NI_System_Runtime_CompilerServices_RuntimeHelpers_IsReferenceOrContainsReferences);
         if (((ni >= NI_System_Type_get_IsEnum) && (ni <= NI_System_Type_GetGenericTypeDefinition)) ||
             (ni == NI_System_Runtime_CompilerServices_RuntimeHelpers_IsReferenceOrContainsReferences) ||
             (ni == NI_System_Runtime_CompilerServices_RuntimeHelpers_IsKnownConstant) || (ni == NI_SRCS_UNSAFE_As) ||
@@ -3635,6 +3637,12 @@ void CompiledCalleeCost::NoteCall(OPCODE opcode, CORINFO_RESOLVED_TOKEN* method,
             m_cost++;
             return;
         }
+    }
+
+    if (IsArrayToSpan(*method))
+    {
+        m_cost++;
+        return;
     }
 
     const unsigned attribs = m_compiler->info.compCompHnd->getMethodAttribs(method->hMethod);
@@ -3667,9 +3675,35 @@ void CompiledCalleeCost::NoteNewObj(const BYTE* token, const BYTE* codeEnd)
     {
         CORINFO_RESOLVED_TOKEN constructor;
         m_compiler->impResolveToken(token, &constructor, CORINFO_TOKENKIND_NewObj);
+        if (IsArrayToSpan(constructor))
+        {
+            return;
+        }
         AddCall(constructor.hMethod, m_compiler->info.compCompHnd->getMethodAttribs(constructor.hMethod));
         m_discount = 0;
     }
+}
+
+//------------------------------------------------------------------------
+// IsArrayToSpan: Check for a constructor or conversion operator that creates a span of a whole array. The interpreter
+// has one instruction for it.
+//
+// Notes:
+//   Span<T> checks the type of the array if T is a reference type.
+//
+bool CompiledCalleeCost::IsArrayToSpan(const CORINFO_RESOLVED_TOKEN& method)
+{
+    ICorJitInfo* const jitInfo = m_compiler->info.compCompHnd;
+    if (!m_compiler->isSpanClass(method.hClass))
+    {
+        return false;
+    }
+    CORINFO_SIG_INFO sig;
+    jitInfo->getMethodSig(method.hMethod, &sig, method.hClass);
+    CORINFO_CLASS_HANDLE element = jitInfo->getTypeInstantiationArgument(method.hClass, 0);
+    CORINFO_CLASS_HANDLE argClass;
+    return (sig.numArgs == 1) && (strip(jitInfo->getArgType(&sig, sig.args, &argClass)) == CORINFO_TYPE_CLASS) &&
+           (element != NO_CLASS_HANDLE) && ((jitInfo->getClassAttribs(element) & CORINFO_FLG_VALUECLASS) != 0);
 }
 
 //------------------------------------------------------------------------
@@ -3743,7 +3777,7 @@ void CompiledCalleeCost::NoteOpcode(OPCODE opcode, OPCODE prevOpcode)
         case CEE_BRFALSE:
         case CEE_BRFALSE_S:
             // `box T, brtrue` has a constant result if T is a value type. Otherwise, it's a check for null.
-            m_cost += (prevOpcode == CEE_BOX) ? 0 : 1;
+            m_cost += ((prevOpcode == CEE_BOX) || ((prevOpcode == CEE_CALL) && m_isLastCallConstant)) ? 0 : 1;
             m_branchCost = m_cost;
             break;
 

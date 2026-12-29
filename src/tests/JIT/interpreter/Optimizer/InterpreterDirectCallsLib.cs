@@ -330,6 +330,16 @@ public static class Compiled
     // The machine code contains the other method, but the optimizer decides about that one again
     public static string ForwardsToChecksArgument(int x) => ChecksArgument(x);
 
+    // The constructor is large, but the interpreter has one instruction for it
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static string ConvertsToSpan(int[] x)
+    {
+        _ = new Span<int>(x);
+        string name = CallerName();
+        s_name = name; // not a tail call
+        return name;
+    }
+
     // Large, but the checks need no code if T is a value type
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static string ChecksForNull<T>(T x, T y, T z)
