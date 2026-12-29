@@ -27,21 +27,10 @@ static FORCEINLINE bool IsNullAddress(char* address)
 template <typename TSecond>
 static FORCEINLINE void CopyStruct(void* destination, const void* source)
 {
-    int64_t first = MEMORY(const int64_t, source);
-    TSecond second = MEMORY(const TSecond, (const int64_t*)source + 1);
+    int64_t first = LoadToRegister<int64_t>(source);
+    TSecond second = LoadToRegister<TSecond>((const int64_t*)source + 1);
     MEMORY(int64_t, destination) = first;
     MEMORY(TSecond, (int64_t*)destination + 1) = second;
-}
-
-template <int Count>
-static FORCEINLINE void CopySlots(void* destination, const void* source)
-{
-    struct Slots
-    {
-        int64_t values[Count];
-    };
-    Slots slots = MEMORY(const Slots, source);
-    MEMORY(Slots, destination) = slots;
 }
 
 // Neighbouring 4-byte fields and the neighbouring slots of their values, copied one after the other

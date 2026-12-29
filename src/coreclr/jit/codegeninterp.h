@@ -334,6 +334,7 @@ class InterpCodeGen
     bool      IsInParent(LclVarDsc* varDsc);
     int32_t   OsrSlot(unsigned lclNum);
     bool      StaysInOsrSlot(unsigned lclNum);
+    bool      IsAloneInParentSlot(LclVarDsc* varDsc);
     bool      IsLiveAtOsrEntry(unsigned lclNum);
     bool      HasLocallocMemory();
     // The registers and stack slots for the arguments of a call of machine code
@@ -407,7 +408,9 @@ class InterpCodeGen
     int32_t DestFor(int32_t index);
     void    EmitValue(GenTree* node, int32_t dst);
     void    EmitMove(var_types type, int32_t dst, int32_t src);
-    void    EmitStructMove(int32_t dst, int32_t src, unsigned size);
+    void    EmitStructMove(int32_t dst, int32_t src, ClassLayout* layout);
+    bool    HasSpanLayout(ClassLayout* layout);
+    bool    IsVector(ClassLayout* layout);
     void    EmitLoad(var_types type, int32_t dst, const AddrMode& am, bool singleUse = false);
     void    EmitStore(var_types type, const AddrMode& am, int32_t src, bool barrier);
     int32_t EmitBase(const AddrMode& am, int32_t* offset);
@@ -418,7 +421,8 @@ class InterpCodeGen
     void    EmitBoundsCheck64(int32_t index, int32_t length, bool isLength64);
     void    EmitIndexAddr(GenTreeIndexAddr* node, int32_t dst);
     void    EmitInitBlock(int32_t addr, GenTree* data, unsigned size);
-    void    EmitStructLoad(int32_t dst, const AddrMode& am, unsigned size);
+    void    EmitStructLoad(int32_t dst, const AddrMode& am, unsigned size, ClassLayout* layout);
+    void    EmitVectorMove(int32_t dst, int32_t src, unsigned size);
     void    EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout);
     void    EmitBlockStore(GenTreeBlk* store);
     void    EmitBinary(GenTree* node, int32_t dst);
@@ -433,7 +437,7 @@ class InterpCodeGen
     void    EmitReturnFrom(int32_t src);
     void    EmitReturnSuspend(GenTree* continuation);
     int32_t AsyncResumeInfoItem(size_t state);
-    void    EmitReturnStruct(int32_t src, unsigned size);
+    void    EmitReturnStruct(int32_t src, ClassLayout* layout);
     int32_t ParentFrame();
     void    EmitParentLoad(var_types type, int32_t dst, GenTreeLclVarCommon* lcl, unsigned size);
     void    EmitParentStore(GenTreeLclVarCommon* store);
@@ -449,7 +453,8 @@ class InterpCodeGen
     void    EmitShapeCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const CallShape& shape);
     int32_t RegisterOperand(int32_t slot, bool isFourBytes);
     void    EmitHelperCall(int32_t dst, const CORINFO_CONST_LOOKUP& target, const int32_t* args, int count);
-    void    EmitArg(int32_t dst, CallArg& arg);
+    void    EmitArg(int32_t dst, CallArg& arg, bool toMachineCode = false);
+    void    EmitToSlot(int32_t dst, GenTree* node);
     void    CheckFrameSize(int32_t size);
     void    CheckFrameGrowth();
     int32_t PlaceArg(int32_t* next, ClassLayout* structLayout);

@@ -21,6 +21,11 @@ INSTRUCTION_VALUE(MOV_I4_I1, int32_t, VAR(2, int8_t))
 INSTRUCTION_VALUE(MOV_I4_U1, int32_t, VAR(2, uint8_t))
 INSTRUCTION_VALUE(MOV_I4_I2, int32_t, VAR(2, int16_t))
 INSTRUCTION_VALUE(MOV_I4_U2, int32_t, VAR(2, uint16_t))
+// Small integers for machine code, which loads whole slots
+INSTRUCTION_VALUE(J_MOV_I8_I1, int64_t, VAR(2, int8_t))
+INSTRUCTION_VALUE(J_MOV_I8_U1, int64_t, VAR(2, uint8_t))
+INSTRUCTION_VALUE(J_MOV_I8_I2, int64_t, VAR(2, int16_t))
+INSTRUCTION_VALUE(J_MOV_I8_U2, int64_t, VAR(2, uint16_t))
 INSTRUCTION_VALUE(LDC_I4, int32_t, IMM(2))
 INSTRUCTION_VALUE(LDC_I4_0, int32_t, 0)
 INSTRUCTION_VALUE(LDC_I8_0, int64_t, 0)
@@ -164,19 +169,19 @@ CHECKED_INSTRUCTION(STIND_O, NOT_NULL(1),
     SetObjectReferenceUnchecked((OBJECTREF*)(VAR(1, char*) + IMM(3)), ObjectToOBJECTREF(VAR(2, Object*)));
     NO_RESULT)
 
-// Structs without references. Vectors are often loaded and then read in one piece. A processor takes several times as long
-// for that if they were written in two pieces.
-#define INSTRUCTION_STRUCT(size, second, load) \
+// Structs without references. Vectors use the instructions with a size, see InterpCodeGen::IsVector.
+#define INSTRUCTION_STRUCT(size, second) \
     INSTRUCTION(J_MOV_ ## size, CopyStruct<second>(LOCAL_SLOT(1), LOCAL_SLOT(2)); NO_RESULT) \
     CHECKED_INSTRUCTION(J_LDIND_ ## size, NOT_NULL(2), \
-        load(LOCAL_SLOT(1), VAR(2, char*) + IMM(3)); \
+        CopyStruct<second>(LOCAL_SLOT(1), VAR(2, char*) + IMM(3)); \
         NO_RESULT) \
     CHECKED_INSTRUCTION(J_STIND_ ## size, NOT_NULL(1), \
         CopyStruct<second>(VAR(1, char*) + IMM(3), LOCAL_SLOT(2)); \
         NO_RESULT)
-INSTRUCTION_STRUCT(12, int32_t, CopyStruct<int32_t>)
-INSTRUCTION_STRUCT(16, int64_t, CopySlots<2>)
+INSTRUCTION_STRUCT(12, int32_t)
+INSTRUCTION_STRUCT(16, int64_t)
 #undef INSTRUCTION_STRUCT
+INSTRUCTION(J_MOV_SPAN, CopySpan(LOCAL_SLOT(1), LOCAL_SLOT(2)); NO_RESULT)
 INSTRUCTION(J_MOV_24, CopySlots<3>(LOCAL_SLOT(1), LOCAL_SLOT(2)); NO_RESULT)
 INSTRUCTION(J_MOV_32, CopySlots<4>(LOCAL_SLOT(1), LOCAL_SLOT(2)); NO_RESULT)
 #define INSTRUCTION_FIELDS(count) \

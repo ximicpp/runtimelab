@@ -519,6 +519,30 @@ bool InterpCodeGen::IsInParent(LclVarDsc* varDsc)
             (m_compiler->lvaGetPromotionType(varDsc->lvParentLcl) == Compiler::PROMOTION_TYPE_DEPENDENT));
 }
 
+// Is this a field of 4 bytes in a struct, with nothing but padding in the other half of its slot? Then a store can
+// write the whole slot, see EmitToSlot. For example, this is the length of a span.
+bool InterpCodeGen::IsAloneInParentSlot(LclVarDsc* varDsc)
+{
+    if (!IsInParent(varDsc) || (genTypeSize(varDsc) != 4) || ((varDsc->lvFldOffset % 8) != 0))
+    {
+        return false;
+    }
+    LclVarDsc* parent = m_compiler->lvaGetDesc(varDsc->lvParentLcl);
+    if ((varDsc->lvFldOffset + 8u) > parent->lvExactSize())
+    {
+        return false;
+    }
+    for (unsigned i = 0; i < parent->lvFieldCnt; i++)
+    {
+        LclVarDsc* other = m_compiler->lvaGetDesc(parent->lvFieldLclStart + i);
+        if ((other != varDsc) && ((other->lvFldOffset / 8) == (varDsc->lvFldOffset / 8)))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 //------------------------------------------------------------------------
 // On-stack replacement
 //
@@ -1416,10 +1440,41 @@ void InterpCodeGen::EmitMove(var_types type, int32_t dst, int32_t src)
     }
 }
 
-void InterpCodeGen::EmitStructMove(int32_t dst, int32_t src, unsigned size)
+// Is this a struct of 16 bytes that ends with 4 bytes of padding, like a span?
+bool InterpCodeGen::HasSpanLayout(ClassLayout* layout)
+{
+    for (const SegmentList::Segment& nonPadding : layout->GetNonPadding(m_compiler))
+    {
+        if (nonPadding.End > 12)
+        {
+            return false;
+        }
+    }
+    return layout->GetSize() == 16;
+}
+
+// Is this a vector, for example Vector128<T> or Vector4? Machine code reads and writes it in one piece. To load a
+// vector that was just written in several pieces takes a processor many times as long. INTOP_MOV_VT, INTOP_LDIND_VT and
+// INTOP_STIND_VT_NOREF copy it in one piece. The instructions for structs of 16 bytes and more copy slots, because
+// interpreted code writes each field on its own.
+bool InterpCodeGen::IsVector(ClassLayout* layout)
+{
+    return (layout->GetSize() >= 16) && !layout->HasGCPtr() && (layout->GetClassHandle() != NO_CLASS_HANDLE) &&
+           ((m_compiler->info.compCompHnd->getClassAttribs(layout->GetClassHandle()) & CORINFO_FLG_INTRINSIC_TYPE) !=
+            0) &&
+           !HasSpanLayout(layout);
+}
+
+void InterpCodeGen::EmitStructMove(int32_t dst, int32_t src, ClassLayout* layout)
 {
     if (dst == src)
     {
+        return;
+    }
+    const unsigned size = layout->GetSize();
+    if (IsVector(layout))
+    {
+        Emit(INTOP_MOV_VT, dst, src, (int32_t)size);
         return;
     }
     switch (size)
@@ -1440,7 +1495,7 @@ void InterpCodeGen::EmitStructMove(int32_t dst, int32_t src, unsigned size)
             Emit(INTOP_J_MOV_12, dst, src);
             break;
         case 16:
-            Emit(INTOP_J_MOV_16, dst, src);
+            Emit(HasSpanLayout(layout) ? INTOP_J_MOV_SPAN : INTOP_J_MOV_16, dst, src);
             break;
         case 24:
             Emit(INTOP_J_MOV_24, dst, src);
@@ -1737,12 +1792,19 @@ void InterpCodeGen::EmitInitBlock(int32_t addr, GenTree* data, unsigned size)
     Emit(INTOP_INITBLK, addr, value, Constant((int64_t)size, /* is8 */ false));
 }
 
-// EmitStructLoad: Load a struct from an address into the frame
-void InterpCodeGen::EmitStructLoad(int32_t dst, const AddrMode& am, unsigned size)
+// EmitStructLoad: Load a struct from an address into the frame. Without a layout, it is a vector.
+void InterpCodeGen::EmitStructLoad(int32_t dst, const AddrMode& am, unsigned size, ClassLayout* layout)
 {
     if (am.isLocal)
     {
-        EmitStructMove(dst, am.localOffset, size);
+        if (layout == nullptr)
+        {
+            EmitVectorMove(dst, am.localOffset, size);
+        }
+        else
+        {
+            EmitStructMove(dst, am.localOffset, layout);
+        }
         return;
     }
     if ((size == 8) && IsScaledIndex(am, TYP_LONG))
@@ -1776,7 +1838,14 @@ void InterpCodeGen::EmitStructLoad(int32_t dst, const AddrMode& am, unsigned siz
             Emit(INTOP_J_LDIND_12, dst, base, offset);
             break;
         case 16:
-            Emit(INTOP_J_LDIND_16, dst, base, offset);
+            if ((layout == nullptr) || IsVector(layout))
+            {
+                Emit(INTOP_LDIND_VT, dst, base, offset, (int32_t)size);
+            }
+            else
+            {
+                Emit(INTOP_J_LDIND_16, dst, base, offset);
+            }
             break;
         default:
             Emit(INTOP_LDIND_VT, dst, base, offset, (int32_t)size);
@@ -1818,8 +1887,21 @@ void InterpCodeGen::EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout
     {
         for (GenTreeFieldList::Use& use : data->AsFieldList()->Uses())
         {
-            size_t mark = m_toRelease.size();
-            EmitLocalStore(use.GetType(), dst + (int32_t)use.GetOffset(), Use(use.GetNode()));
+            size_t   mark   = m_toRelease.size();
+            unsigned offset = use.GetOffset();
+            bool     alone  = (genTypeSize(use.GetType()) == 4) && ((offset % 8) == 0) && (offset + 8 <= size);
+            for (GenTreeFieldList::Use& other : data->AsFieldList()->Uses())
+            {
+                alone &= (&other == &use) || ((other.GetOffset() / 8) != (offset / 8));
+            }
+            if (alone)
+            {
+                EmitToSlot(dst + (int32_t)offset, use.GetNode()); // for example the length of a span
+            }
+            else
+            {
+                EmitLocalStore(use.GetType(), dst + (int32_t)offset, Use(use.GetNode()));
+            }
             ReleaseConsumed(mark);
         }
         return;
@@ -1831,10 +1913,10 @@ void InterpCodeGen::EmitStructTo(int32_t dst, GenTree* data, ClassLayout* layout
     }
     if (data->OperIsIndir() && Info(data).contained)
     {
-        EmitStructLoad(dst, GetAddr(data->AsIndir()->Addr()), size);
+        EmitStructLoad(dst, GetAddr(data->AsIndir()->Addr()), size, layout);
         return;
     }
-    EmitStructMove(dst, Use(data), size);
+    EmitStructMove(dst, Use(data), layout);
 }
 
 void InterpCodeGen::EmitBlockStore(GenTreeBlk* store)
@@ -1926,7 +2008,14 @@ void InterpCodeGen::EmitBlockStore(GenTreeBlk* store)
             Emit(INTOP_J_STIND_12, base, src, offset);
             break;
         case 16:
-            Emit(INTOP_J_STIND_16, base, src, offset);
+            if (IsVector(layout))
+            {
+                Emit(INTOP_STIND_VT_NOREF, base, src, offset, (int32_t)size);
+            }
+            else
+            {
+                Emit(INTOP_J_STIND_16, base, src, offset);
+            }
             break;
         default:
             Emit(INTOP_STIND_VT_NOREF, base, src, offset, (int32_t)size);
@@ -2612,7 +2701,9 @@ void InterpCodeGen::EmitIntrinsic(GenTreeIntrinsic* node, int32_t dst)
 //------------------------------------------------------------------------
 // Calls
 //
-void InterpCodeGen::EmitArg(int32_t dst, CallArg& arg)
+// EmitArg: Compute an argument in its slot. If the callee has machine code, it gets whole slots.
+//
+void InterpCodeGen::EmitArg(int32_t dst, CallArg& arg, bool toMachineCode)
 {
     GenTree*  node = arg.GetNode();
     var_types type = arg.GetSignatureType();
@@ -2639,7 +2730,26 @@ void InterpCodeGen::EmitArg(int32_t dst, CallArg& arg)
     else if (varTypeIsSmall(type))
     {
         // The callee expects small integers to be extended.
-        Emit(LocalLoadOp(type), dst, Use(node));
+        if (toMachineCode && node->OperIs(GT_CNS_INT))
+        {
+            EmitToSlot(dst, node);
+        }
+        else if (toMachineCode)
+        {
+            Emit((type == TYP_BYTE)    ? INTOP_J_MOV_I8_I1
+                 : (type == TYP_UBYTE) ? INTOP_J_MOV_I8_U1
+                 : (type == TYP_SHORT) ? INTOP_J_MOV_I8_I2
+                                       : INTOP_J_MOV_I8_U2,
+                 dst, Use(node));
+        }
+        else
+        {
+            Emit(LocalLoadOp(type), dst, Use(node));
+        }
+    }
+    else if (toMachineCode && (genTypeSize(type) == 4))
+    {
+        EmitToSlot(dst, node);
     }
     else if (node->OperIs(GT_CNS_INT, GT_CNS_DBL) && !m_inLoop && !IsWidened(type, node))
     {
@@ -2658,6 +2768,26 @@ void InterpCodeGen::EmitArg(int32_t dst, CallArg& arg)
         }
     }
     ReleaseConsumed(mark);
+}
+
+//------------------------------------------------------------------------
+// EmitToSlot: Store a value of 4 bytes to a slot that contains nothing else, and write the other 4 bytes too. Machine
+// code and copies of structs load the whole slot. To load 8 bytes that were just written as 4 takes a processor many
+// times as long.
+//
+void InterpCodeGen::EmitToSlot(int32_t dst, GenTree* node)
+{
+    if (node->OperIs(GT_CNS_INT, GT_CNS_DBL))
+    {
+        EmitConstant(dst, ConstantBits(node), /* is8 */ true);
+        return;
+    }
+    // The value can be in this slot already, see ArgumentSlot. A call has written all of it.
+    int32_t src = Use(node);
+    if ((src != dst) || !node->IsCall())
+    {
+        Emit(INTOP_CONV_I8_U4, dst, src);
+    }
 }
 
 //------------------------------------------------------------------------
@@ -3469,7 +3599,7 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         unsigned size = retBufLayout->GetSize();
         if (retAddr.isLocal)
         {
-            EmitStructMove(retAddr.localOffset, retTemp, size);
+            EmitStructMove(retAddr.localOffset, retTemp, retBufLayout);
             return;
         }
         int32_t addr = Use(retBuf->GetNode());
@@ -3531,6 +3661,11 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         Bailout("indirect call without target");
     }
 
+    // The target of a virtual call isn't known here. It often has machine code.
+    bool toMachineCode = call->IsHelperCall() || call->IsVirtual() || call->IsUnmanaged() || call->IsPInvoke() ||
+                         ((call->gtCallType == CT_USER_FUNC) && (call->gtControlExpr == nullptr) &&
+                          ((m_compiler->info.compCompHnd->getMethodAttribs(method) & CORINFO_FLG_COMPILED) != 0));
+
     int32_t next = m_callArgs;
     // For delegates: the size of the arguments after the first one, up to the first argument that is aligned to
     // INTERP_STACK_ALIGNMENT
@@ -3552,7 +3687,7 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         }
         ClassLayout* layout = varTypeIsStruct(arg.GetSignatureType()) ? arg.GetSignatureLayout() : nullptr;
         bool         first  = (next == m_callArgs);
-        EmitArg(PlaceArg(&next, layout), arg);
+        EmitArg(PlaceArg(&next, layout), arg, toMachineCode);
         if (!first && !foundAligned)
         {
             foundAligned = (InterpClassifier::ArgAlignment(m_compiler, layout) == INTERP_STACK_ALIGNMENT);
@@ -3713,7 +3848,7 @@ void InterpCodeGen::EmitJmp(GenTreeVal* jmp)
         assert(!varDsc->lvPromoted);
         if (layout != nullptr)
         {
-            EmitStructMove(offset, m_lclOffset[lclNum], layout->GetSize());
+            EmitStructMove(offset, m_lclOffset[lclNum], layout);
         }
         else
         {
@@ -3816,9 +3951,25 @@ bool InterpCodeGen::HasLocallocMemory()
     return m_compiler->compLocallocUsed || (m_compiler->opts.IsOSR() && m_compiler->compLocallocSeen);
 }
 
-void InterpCodeGen::EmitReturnStruct(int32_t src, unsigned size)
+void InterpCodeGen::EmitReturnStruct(int32_t src, ClassLayout* layout)
 {
-    Emit(HasLocallocMemory() ? INTOP_RET_VT_LOCALLOC : INTOP_RET_VT, src, (int32_t)size);
+    const unsigned size = layout->GetSize();
+    if (HasLocallocMemory())
+    {
+        Emit(INTOP_RET_VT_LOCALLOC, src, (int32_t)size);
+    }
+    else if (size == 8)
+    {
+        Emit(INTOP_RET, src);
+    }
+    else if ((size >= 16) && (size <= 32) && ((size % 8) == 0) && !IsVector(layout))
+    {
+        Emit(INTOP_J_RET_SLOTS, src, HasSpanLayout(layout) ? 0 : (int32_t)(size / 8));
+    }
+    else
+    {
+        Emit(INTOP_RET_VT, src, (int32_t)size);
+    }
 }
 
 void InterpCodeGen::EmitReturn(GenTree* node)
@@ -3826,7 +3977,7 @@ void InterpCodeGen::EmitReturn(GenTree* node)
     Compiler* comp = m_compiler;
     if (m_retLayout != nullptr)
     {
-        EmitReturnStruct(m_retHome, m_retLayout->GetSize());
+        EmitReturnStruct(m_retHome, m_retLayout);
         return;
     }
     GenTree* value = node->AsOp()->GetReturnValue();
@@ -3851,7 +4002,7 @@ void InterpCodeGen::EmitReturn(GenTree* node)
         {
             src = Use(value);
         }
-        EmitReturnStruct(src, layout->GetSize());
+        EmitReturnStruct(src, layout);
         return;
     }
     if (value->IsIntegralConst(0) && (comp->info.compMethodInfo->args.retTypeClass != NO_CLASS_HANDLE) &&
@@ -3866,7 +4017,7 @@ void InterpCodeGen::EmitReturn(GenTree* node)
         {
             Emit(INTOP_LDC_I8_0, src + (int32_t)offset);
         }
-        EmitReturnStruct(src, layout->GetSize());
+        EmitReturnStruct(src, layout);
         return;
     }
     EmitReturnFrom(Use(value));
@@ -3879,7 +4030,7 @@ void InterpCodeGen::EmitReturnFrom(int32_t src)
     if (m_retLayout != nullptr)
     {
         assert(src == m_retHome);
-        EmitReturnStruct(m_retHome, m_retLayout->GetSize());
+        EmitReturnStruct(m_retHome, m_retLayout);
         return;
     }
     switch (comp->info.compRetType)
@@ -3900,7 +4051,7 @@ void InterpCodeGen::EmitReturnFrom(int32_t src)
             Emit(INTOP_RET_U2, src);
             break;
         case TYP_STRUCT:
-            EmitReturnStruct(src, comp->info.compCompHnd->getClassSize(comp->info.compMethodInfo->args.retTypeClass));
+            EmitReturnStruct(src, comp->typGetObjLayout(comp->info.compMethodInfo->args.retTypeClass));
             break;
         default:
             if (HasLocallocMemory())
@@ -4298,8 +4449,15 @@ void InterpCodeGen::EmitNode(int32_t index)
             }
             else
             {
-                EmitLocalStore(IsSmallInPlace(varDsc) ? varDsc->TypeGet() : genActualType(store), dst,
-                               UseAs(genActualType(store), store->Data()));
+                int32_t src = UseAs(genActualType(store), store->Data());
+                if (IsAloneInParentSlot(varDsc))
+                {
+                    Emit(INTOP_CONV_I8_U4, dst, src);
+                }
+                else
+                {
+                    EmitLocalStore(IsSmallInPlace(varDsc) ? varDsc->TypeGet() : genActualType(store), dst, src);
+                }
             }
             break;
         }
@@ -4494,7 +4652,7 @@ void InterpCodeGen::EmitNode(int32_t index)
                         EmitParentLoad(TYP_STRUCT, dst, node->AsLclVarCommon(), layout->GetSize());
                         break;
                     }
-                    EmitStructMove(dst, LocalOffset(node->AsLclVarCommon()), layout->GetSize());
+                    EmitStructMove(dst, LocalOffset(node->AsLclVarCommon()), layout);
                 }
                 else
                 {
@@ -6396,7 +6554,7 @@ void InterpCodeGen::EmitOsrEntry()
         assert(dst >= comp->info.compPatchpointInfo->TotalFrameSize());
         if (varTypeIsStruct(varDsc))
         {
-            EmitStructMove(dst, src, varDsc->GetLayout()->GetSize());
+            EmitStructMove(dst, src, varDsc->GetLayout());
         }
         else
         {
@@ -6633,6 +6791,7 @@ void InterpCodeGen::CheckDeadRefTable()
 #endif
             case INTOP_J_MOV_12:
             case INTOP_J_MOV_16:
+            case INTOP_J_MOV_SPAN:
             case INTOP_J_LDIND_I4_X2:
             case INTOP_J_STIND_I4_X2:
             case INTOP_J_LDIND_12:
@@ -6654,6 +6813,9 @@ void InterpCodeGen::CheckDeadRefTable()
             case INTOP_RET_VT:
             case INTOP_RET_VT_LOCALLOC:
                 operandSize = code[start + 2];
+                break;
+            case INTOP_J_RET_SLOTS:
+                operandSize = (code[start + 2] == 0) ? 16 : code[start + 2] * 8;
                 break;
             case INTOP_MOV_VT:
                 resultSize = operandSize = code[start + 3];
@@ -6971,6 +7133,7 @@ void InterpCodeGen::CombineInstructions()
             case INTOP_J_CALL_4:
             case INTOP_J_CALL_8:
             case INTOP_J_CALL_16:
+            case INTOP_J_MOV_SPAN:
                 return 2;
             case INTOP_J_STIND_I4_X3:
             case INTOP_J_MOV_24:
@@ -6986,6 +7149,7 @@ void InterpCodeGen::CombineInstructions()
             case INTOP_RET_VT:
             case INTOP_RET_VT_LOCALLOC:
             case INTOP_J_VECTOR:
+            case INTOP_J_RET_SLOTS:
                 return tempCount;
             default:
                 return 1;

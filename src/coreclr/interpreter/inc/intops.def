@@ -691,6 +691,12 @@ OPDEF(INTOP_J_VECTOR, "j.vector", 7, 0, 0, InterpOpThreeInts)
 OPDEF(INTOP_J_FILL, "j.fill", 5, 1, 0, InterpOpLongInt)
 // Result, 16 bytes
 OPDEF(INTOP_J_LDC_16, "j.ldc.16", 6, 1, 0, InterpOpLongInt)
+OPDEF(INTOP_J_RET_SLOTS, "j.ret.slots", 3, 0, 1, InterpOpInt)
+OPDEF(INTOP_J_MOV_SPAN, "j.mov.span", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_MOV_I8_I1, "j.mov.i8.i1", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_MOV_I8_U1, "j.mov.i8.u1", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_MOV_I8_I2, "j.mov.i8.i2", 3, 1, 1, InterpOpNoArgs)
+OPDEF(INTOP_J_MOV_I8_U2, "j.mov.i8.u2", 3, 1, 1, InterpOpNoArgs)
 
 // IROPS, instructions that are not emitted/executed. An exception is INTOP_NOP, which the optimizing compiler emits.
 OPDEF(INTOP_NOP, "nop", 1, 0, 0, InterpOpNoArgs)

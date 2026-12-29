@@ -556,7 +556,7 @@ int32_t InterpCodeGen::UseVector(CallArg& arg, unsigned size)
             return am.localOffset;
         }
         const int32_t temp = AllocBlockTemp(size);
-        EmitStructLoad(temp, am, size);
+        EmitStructLoad(temp, am, size, nullptr);
         return temp;
     }
     if (node->OperIs(GT_FIELD_LIST) || (varTypeIsStruct(arg.GetSignatureType()) && node->IsIntegralConst(0)))
@@ -568,11 +568,35 @@ int32_t InterpCodeGen::UseVector(CallArg& arg, unsigned size)
     return Use(node);
 }
 
+// EmitVectorMove: Copy a vector in the frame in one piece, see IsVector
+void InterpCodeGen::EmitVectorMove(int32_t dst, int32_t src, unsigned size)
+{
+    if (dst == src)
+    {
+        return;
+    }
+    switch (size)
+    {
+        case 4:
+            Emit(INTOP_MOV_4, dst, src);
+            break;
+        case 8:
+            Emit(INTOP_MOV_8, dst, src);
+            break;
+        case 12:
+            Emit(INTOP_J_MOV_12, dst, src);
+            break;
+        default:
+            Emit(INTOP_MOV_VT, dst, src, (int32_t)size);
+            break;
+    }
+}
+
 void InterpCodeGen::EmitVectorStore(const AddrMode& am, int32_t src, unsigned size)
 {
     if (am.isLocal)
     {
-        EmitStructMove(am.localOffset, src, size);
+        EmitVectorMove(am.localOffset, src, size);
         return;
     }
     int32_t       offset;
@@ -584,9 +608,6 @@ void InterpCodeGen::EmitVectorStore(const AddrMode& am, int32_t src, unsigned si
             break;
         case 12:
             Emit(INTOP_J_STIND_12, base, src, offset);
-            break;
-        case 16:
-            Emit(INTOP_J_STIND_16, base, src, offset);
             break;
         default:
             Emit(INTOP_STIND_VT_NOREF, base, src, offset, (int32_t)size);
@@ -688,7 +709,7 @@ void InterpCodeGen::EmitVectorCall(GenTreeCall* call, int32_t dst)
     auto finish = [&]() {
         if (target != dst)
         {
-            EmitStructMove(dst, target, resultSize);
+            EmitVectorMove(dst, target, resultSize);
         }
     };
 
@@ -714,7 +735,7 @@ void InterpCodeGen::EmitVectorCall(GenTreeCall* call, int32_t dst)
             if (varTypeIsStruct(call->gtReturnType) || (call->gtRetClsHnd != NO_CLASS_HANDLE))
             {
                 avoid(src, resultSize, true);
-                EmitStructMove(target, src, resultSize);
+                EmitVectorMove(target, src, resultSize);
                 finish();
                 return;
             }
@@ -757,7 +778,7 @@ void InterpCodeGen::EmitVectorCall(GenTreeCall* call, int32_t dst)
             }
             else
             {
-                EmitStructLoad(dst, am, vector.size);
+                EmitStructLoad(dst, am, vector.size, nullptr);
             }
             return;
         }
@@ -821,7 +842,7 @@ void InterpCodeGen::EmitVectorCall(GenTreeCall* call, int32_t dst)
                 const var_types type = args[i]->GetSignatureType();
                 if (varTypeIsStruct(type))
                 {
-                    EmitStructMove(offset, sources[i], argSize(i));
+                    EmitVectorMove(offset, sources[i], argSize(i));
                 }
                 else
                 {
@@ -849,7 +870,7 @@ void InterpCodeGen::EmitVectorCall(GenTreeCall* call, int32_t dst)
             }
             else if (target != dst)
             {
-                EmitStructMove(dst, target, size);
+                EmitVectorMove(dst, target, size);
             }
             return;
         }

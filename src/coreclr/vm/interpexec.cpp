@@ -1385,6 +1385,40 @@ template <typename THelper> static THelper GetPossiblyIndirectHelper(const Inter
     return (THelper)addr;
 }
 
+// Load a value into a general-purpose register. The compiler would copy neighbouring slots with a vector register, but it takes a
+// processor many times as long to load 16 bytes that were just written as two slots.
+template <typename T> static FORCEINLINE T LoadToRegister(const void* source)
+{
+    T value = MEMORY(const T, source);
+#if defined(__GNUC__) && defined(HOST_64BIT)
+    __asm__("" : "+r"(value));
+#endif // __GNUC__ && HOST_64BIT
+    return value;
+}
+
+// Copy slots that can overlap
+template <int Count> static FORCEINLINE void CopySlots(void* destination, const void* source)
+{
+    int64_t slots[Count];
+    for (int i = 0; i < Count; i++)
+    {
+        slots[i] = LoadToRegister<int64_t>((const int64_t*)source + i);
+    }
+    for (int i = 0; i < Count; i++)
+    {
+        MEMORY(int64_t, (int64_t*)destination + i) = slots[i];
+    }
+}
+
+// Copy a struct of 16 bytes that ends with 4 bytes of padding. The two stores that wrote it often had 8 and 4 bytes.
+static FORCEINLINE void CopySpan(void* destination, const void* source)
+{
+    int64_t first = MEMORY(const int64_t, source);
+    uint64_t second = MEMORY(const uint32_t, (const int64_t*)source + 1);
+    MEMORY(int64_t, destination) = first;
+    MEMORY(uint64_t, (int64_t*)destination + 1) = second;
+}
+
 template <int size> static FORCEINLINE void CopyBytes(void* dst, const void* src)
 {
     static_assert((size % 16) == 0);
@@ -1407,26 +1441,31 @@ template <int size> static FORCEINLINE void CopyBytes(void* dst, const void* src
 #endif // _MSC_VER
 }
 
-// Copy a struct to or from a frame. The sizes of the vector types don't need the call of memmove.
+// Copy a struct to or from a frame. The most frequent sizes don't need the call of memmove. If the size is 16, 32 or 64, this can
+// be a vector. Machine code reads and writes it in one piece, so it is copied with vector registers, not slot by slot.
 static FORCEINLINE void CopyStruct(void* dst, const void* src, int32_t size)
 {
     switch (size)
     {
-        case 12:
-            // Two pieces, which don't overlap. A processor takes several times as long to read a value that is spread over
-            // two pieces that were just written.
-            {
-                const uint64_t first  = GET_UNALIGNED_VAL64(src);
-                const uint32_t second = GET_UNALIGNED_VAL32((const int8_t*)src + 8);
-                SET_UNALIGNED_VAL64(dst, first);
-                SET_UNALIGNED_VAL32((int8_t*)dst + 8, second);
-            }
+        case 12: // Vector3
+        {
+            int64_t first = LoadToRegister<int64_t>(src);
+            int32_t second = LoadToRegister<int32_t>((const int64_t*)src + 1);
+            MEMORY(int64_t, dst) = first;
+            MEMORY(int32_t, (int64_t*)dst + 1) = second;
             break;
+        }
         case 16:
             CopyBytes<16>(dst, src);
             break;
+        case 24:
+            CopySlots<3>(dst, src);
+            break;
         case 32:
             CopyBytes<32>(dst, src);
+            break;
+        case 40:
+            CopySlots<5>(dst, src);
             break;
         case 64:
             CopyBytes<64>(dst, src);
@@ -1475,6 +1514,30 @@ static FORCEINLINE void FillStruct(int8_t* dst, uint64_t value, int32_t size)
             }
             break;
     }
+}
+
+// Zero a struct, without a call of memset if it's small
+static FORCEINLINE void ZeroStruct(void* start, int32_t size)
+{
+#ifndef _MSC_VER
+    if ((size <= 64) && ((size % 8) == 0))
+    {
+        typedef uint8_t Chunk __attribute__((vector_size(16), aligned(1), may_alias));
+        int8_t* next = (int8_t*)start;
+        for (; size >= 16; size -= 16)
+        {
+            *(Chunk*)next = Chunk{};
+            next += 16;
+            __asm__ volatile("" : "+r"(next)); // The compiler would call memset
+        }
+        if (size != 0)
+        {
+            MEMORY(int64_t, next) = 0;
+        }
+        return;
+    }
+#endif // !_MSC_VER
+    memset(start, 0, size);
 }
 
 // Load the value for an integer register. If it has only 4 bytes, the lowest bit of the offset is set: to load 8 bytes
@@ -2749,7 +2812,7 @@ SWITCH_OPCODE:
                     INTOP_NEXT;
 #endif // DEBUGGING_SUPPORTED
                 INTOP_CASE(INTOP_INITLOCALS)
-                    memset(LOCAL_VAR_ADDR(ip[1], void), 0, ip[2]);
+                    ZeroStruct(LOCAL_VAR_ADDR(ip[1], void), ip[2]);
                     ip += 3;
                     INTOP_NEXT;
                 INTOP_CASE(INTOP_NOP) // only the optimizing compiler leaves these in the bytecode
@@ -2841,6 +2904,24 @@ SWITCH_OPCODE:
                     INTOP_EXIT_FRAME;
                 INTOP_CASE(INTOP_RET_VT)
                     CopyStruct(pFrame->pRetVal, LOCAL_VAR_ADDR(ip[1], void), ip[2]);
+                    INTOP_EXIT_FRAME_NO_LOCALLOC;
+                INTOP_CASE(INTOP_J_RET_SLOTS)
+                    // Return a struct that isn't a vector
+                    switch (ip[2])
+                    {
+                        case 0:
+                            CopySpan(pFrame->pRetVal, LOCAL_VAR_ADDR(ip[1], void));
+                            break;
+                        case 2:
+                            CopySlots<2>(pFrame->pRetVal, LOCAL_VAR_ADDR(ip[1], void));
+                            break;
+                        case 3:
+                            CopySlots<3>(pFrame->pRetVal, LOCAL_VAR_ADDR(ip[1], void));
+                            break;
+                        default:
+                            CopySlots<4>(pFrame->pRetVal, LOCAL_VAR_ADDR(ip[1], void));
+                            break;
+                    }
                     INTOP_EXIT_FRAME_NO_LOCALLOC;
                 INTOP_CASE(INTOP_RET_LOCALLOC)
                     MEMORY(int64_t, pFrame->pRetVal) = LOCAL_VAR(ip[1], int64_t);
@@ -4525,7 +4606,7 @@ INTOP_LABEL(PREPARE_AND_CALL_OR_TAILCALL_METHOD)
                 {
                     void* dst = LOCAL_VAR(ip[1], void*);
                     NULL_CHECK_SMALL(dst);
-                    memset(dst, 0, ip[2]);
+                    ZeroStruct(dst, ip[2]);
                     ip += 3;
                     INTOP_NEXT;
                 }
