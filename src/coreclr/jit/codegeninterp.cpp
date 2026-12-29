@@ -2906,6 +2906,7 @@ bool InterpCodeGen::TryEmitDirectCall(GenTreeCall* call, int32_t dst)
         m_compiler->info.compCompHnd->getFunctionEntryPoint(call->gtCallMethHnd, &lookup);
         m_directTargets.push_back(lookup);
     }
+    assert(m_directTargetCount < m_directTargets.size());
     const CORINFO_CONST_LOOKUP target = m_directTargets[m_directTargetCount++];
     if (target.addr == nullptr)
     {
@@ -3518,7 +3519,6 @@ void InterpCodeGen::EmitCall(GenTreeCall* call, int32_t dst)
         return;
     }
 
-    m_mayCallBytecode = true;
 
     // The target of an indirect call must be computed before the arguments are moved.
     int32_t target = -1;
@@ -3697,8 +3697,7 @@ void InterpCodeGen::EmitJmp(GenTreeVal* jmp)
     Compiler*             comp   = m_compiler;
     CORINFO_METHOD_HANDLE method = (CORINFO_METHOD_HANDLE)jmp->gtVal1;
 
-    m_hasCall         = true;
-    m_mayCallBytecode = true;
+    m_hasCall = true;
     int32_t dst       = AllocReturnHome();
     int32_t next      = m_callArgs;
     size_t  numRanges = m_argRanges.size();
@@ -6475,19 +6474,17 @@ void InterpCodeGen::EmitAll()
         m_blockOffset[i] = -1;
     }
 
-    // A method that calls no bytecode can only be part of a recursion that goes through machine code. The GC poll is
-    // where machine code calls bytecode then.
     if (comp->opts.IsOSR())
     {
         EmitOsrEntry();
     }
-    else if (m_mayCallBytecode || (m_zeroStart != m_zeroEnd))
+    else if (m_zeroStart != m_zeroEnd)
     {
         Emit(INTOP_J_ENTRY, m_zeroStart, (m_zeroEnd - m_zeroStart) / 8);
     }
     else
     {
-        m_pollOnEntry = true;
+        m_pollOnEntry = true; // The call does this
     }
     if (comp->opts.IsReversePInvoke() && comp->compHasSecretStubArgument() &&
         (m_lclOffset[comp->lvaGetSecretStubArgumentVar()] >= 0))
@@ -6849,9 +6846,24 @@ static constexpr InterpRegisterForm s_registerForms[] = {
 #include "interpregisterforms.def"
 #undef INTERP_REGISTER_FORM
 };
+
+// An opcode that continues with the handler of the next instruction, whose opcode can be one from this table too
+struct InterpFusion
+{
+    uint16_t opcode;
+    uint16_t first;
+    uint16_t second;
+};
+
+static constexpr InterpFusion s_fusions[] = {
+#define INTERP_FUSION(length, first, second) {INTOP_X_##first##_##second, INTOP_##first, INTOP_##second},
+#include "interpfusions.def"
+#undef INTERP_FUSION
+};
 static_assert((s_combinations[0].opcode + ArrLen(s_combinations) == s_registerForms[0].opcode) &&
-                  (s_registerForms[0].opcode + ArrLen(s_registerForms) == INTOP_LAST),
-              "The combinations and the register forms have to be the last opcodes");
+                  (s_registerForms[0].opcode + ArrLen(s_registerForms) == s_fusions[0].opcode) &&
+                  (s_fusions[0].opcode + ArrLen(s_fusions) == INTOP_LAST),
+              "The combinations, the register forms and the fusions have to be the last opcodes");
 
 // For each opcode, the position of the first entry in a table that starts with it or with a later opcode
 struct InterpOpcodeIndex
@@ -6875,6 +6887,7 @@ struct InterpOpcodeIndex
 };
 static constexpr InterpOpcodeIndex s_combinationIndex(s_combinations);
 static constexpr InterpOpcodeIndex s_registerFormIndex(s_registerForms);
+static constexpr InterpOpcodeIndex s_fusionIndex(s_fusions);
 
 // The InterpResultType of each instruction
 struct InterpResultTypes
@@ -6955,6 +6968,9 @@ void InterpCodeGen::CombineInstructions()
             case INTOP_J_STIND_16:
             case INTOP_J_MOV_12:
             case INTOP_J_MOV_16:
+            case INTOP_J_CALL_4:
+            case INTOP_J_CALL_8:
+            case INTOP_J_CALL_16:
                 return 2;
             case INTOP_J_STIND_I4_X3:
             case INTOP_J_MOV_24:
@@ -7053,6 +7069,20 @@ void InterpCodeGen::CombineInstructions()
             {
                 instr.gain   = gain;
                 instr.opcode = (InterpOpcode)combination.opcode;
+            }
+        }
+        for (unsigned n = s_fusionIndex.first[opcode]; n < s_fusionIndex.first[opcode + 1]; n++)
+        {
+            const int32_t second = s_fusions[n].second;
+            if ((second != (int32_t)instrs[i + 1].opcode) && (second != code[next]))
+            {
+                continue;
+            }
+            const int32_t gain = DispatchGain + gainFrom((second == (int32_t)instrs[i + 1].opcode) ? (i + 1) : (i + 2));
+            if (gain > instr.gain)
+            {
+                instr.gain   = gain;
+                instr.opcode = (InterpOpcode)s_fusions[n].opcode;
             }
         }
     }

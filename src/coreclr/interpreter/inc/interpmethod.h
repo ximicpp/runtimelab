@@ -46,7 +46,7 @@ struct InterpMethod
     bool publishSecretStubParam;
     bool isOptimized; // Made by the JIT, not by the interpreter's own compiler
     bool hasCombinedInstructions; // See interpcombinations.def and interpregisterforms.def. Breakpoints need separate instructions.
-    // Set if optimized bytecode doesn't start with INTOP_J_ENTRY, which polls for a GC. Then this happens when machine code calls it.
+    // Set if optimized bytecode doesn't start with INTOP_J_ENTRY, which polls for a GC. Then the call does it.
     bool pollOnEntry;
     int32_t codeSize; // size in int32_t slots
     // Counts down with calls and loop iterations; at zero the runtime is told that the method runs often. Several

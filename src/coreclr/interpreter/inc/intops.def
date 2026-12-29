@@ -711,3 +711,9 @@ OPDEF(INTOP_LDIND_THIS_OFFSET, "ldind.this.off", 4, 1, 1, InterpOpNoArgs)
     OPDEF(INTOP_R_ ## name ## _ ## operand, #name ".r" #operand, length, 0, 0, InterpOpNoArgs)
 #include "interpregisterforms.def"
 #undef INTERP_REGISTER_FORM
+
+// Instructions that continue with the handler of the next one, see interpfusions.def
+#define INTERP_FUSION(length, first, second) \
+    OPDEF(INTOP_X_ ## first ## _ ## second, #first "," #second, length, 0, 0, InterpOpNoArgs)
+#include "interpfusions.def"
+#undef INTERP_FUSION

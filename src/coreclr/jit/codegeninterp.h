@@ -272,7 +272,6 @@ class InterpCodeGen
     size_t                               m_directTargetCount = 0;
 
     bool        m_hasCall              = false;
-    bool        m_mayCallBytecode      = false;
     bool        m_usesRetBufAddr       = false;
     bool        m_pollOnEntry          = false;
     bool        m_inLoop               = false;

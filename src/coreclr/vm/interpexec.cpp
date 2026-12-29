@@ -1232,6 +1232,8 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
 #define INTOP_JUMP(offset) do { ip += (offset); INTOP_NEXT; } while (0)
 #define INTOP_LOOP(offset) INTOP_JUMP(offset)
 #define INTOP_POLL() do { if (UNLIKELY(g_TrapReturningThreads)) { pFrame->ip = ip; InterpHandleThreadTrap(); } } while (0)
+// For a method that has just been called, see InterpMethod::pollOnEntry
+#define INTOP_POLL_CALLEE() do { if (UNLIKELY(g_TrapReturningThreads) && pMethod->pollOnEntry) { pFrame->ip = ip; InterpHandleThreadTrap(); } } while (0)
 #define INTOP_GOTO(label) goto label
 #define INTOP_LABEL(label) label:
 // Adds an InterpMethodContextFrame if pFrame is the last one
@@ -1262,6 +1264,7 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
             stack = (pArgs); \
             assert(((size_t)stack % INTERP_STACK_ALIGNMENT) == 0); \
             ip = (pTargetIp)->GetByteCodes(); \
+            INTOP_POLL_CALLEE(); \
             INTOP_NEXT; \
         } \
     } while (0)
@@ -1287,6 +1290,7 @@ static_assert(USE_INSTRUCTION_CLASSES || !USE_HANDLER_FUNCTIONS, "Combinations n
             stack = (pArgs); \
             assert(((size_t)stack % INTERP_STACK_ALIGNMENT) == 0); \
             ip = (pTargetIp)->GetByteCodes(); \
+            INTOP_POLL_CALLEE(); \
             INTOP_NEXT; \
         } \
     } while (0)
@@ -2360,6 +2364,11 @@ static InterpOpcode GetFirstInstruction(InterpOpcode opcode)
             return INTOP_ ## name;
 #include "interpregisterforms.def"
 #undef INTERP_REGISTER_FORM
+#define INTERP_FUSION(length, first, second) \
+        case INTOP_X_ ## first ## _ ## second: \
+            return INTOP_ ## first;
+#include "interpfusions.def"
+#undef INTERP_FUSION
         default:
             return opcode;
     }
@@ -4298,17 +4307,23 @@ INTOP_LABEL(CALLDELEGATE_OR_TAIL)
 
                 INTOP_CASE(INTOP_CALL)
                 {
+                    InterpCallTarget* pTarget = (InterpCallTarget*)&pMethod->pDataItems[ip[3]];
+                    InterpByteCodeStart* pTargetIp = VolatileLoadWithoutBarrier(&pTarget->pCode);
+                    if (LIKELY(pTargetIp != NULL))
+                    {
+                        int8_t* pArgs = LOCAL_VAR_ADDR(ip[2], int8_t);
+                        INTOP_ENTER_REMEMBERED_CODE(pTargetIp, pArgs, LOCAL_VAR_ADDR(ip[1], int8_t), ip + 4);
+                    }
+                    INTOP_GOTO(CALL_WITHOUT_CODE);
+                }
+INTOP_LABEL(CALL_WITHOUT_CODE)
+                {
                     returnOffset = ip[1];
                     callArgsOffset = ip[2];
                     InterpCallTarget* pTarget = (InterpCallTarget*)&pMethod->pDataItems[ip[3]];
                     ip += 4;
-                    InterpByteCodeStart* pTargetIp = VolatileLoadWithoutBarrier(&pTarget->pCode);
-                    if (LIKELY(pTargetIp != NULL))
-                    {
-                        INTOP_ENTER_REMEMBERED_CODE(pTargetIp, LOCAL_VAR_ADDR(callArgsOffset, int8_t), LOCAL_VAR_ADDR(returnOffset, int8_t), ip);
-                    }
                     targetMethod = pTarget->methodHnd;
-                    pTargetIp = targetMethod->GetInterpreterCodeOrPoison();
+                    InterpByteCodeStart* pTargetIp = targetMethod->GetInterpreterCodeOrPoison();
                     if ((TADDR)pTargetIp == INTERPRETER_CODE_POISON)
                     {
                         INTOP_GOTO(CALL_COMPILED_METHOD);
@@ -4433,6 +4448,7 @@ INTOP_LABEL(PREPARE_AND_CALL_OR_TAILCALL_METHOD)
                         UNREACHABLE();
                     }
                     pThreadContext->pStackPointer = stack + pMethod->allocaSize;
+                    INTOP_POLL_CALLEE();
                     INTOP_NEXT;
                 }
                 INTOP_CASE(INTOP_NEWOBJ_GENERIC)
@@ -5683,6 +5699,20 @@ INTOP_LABEL(HANDLE_CONTINUATION)
 #include "interpregisterforms.def"
 #undef INTERP_REGISTER_FORM
 #undef RUN_INSTRUCTIONS
+#if USE_HANDLER_FUNCTIONS
+#define MOV_AND_CONTINUE(size, second) \
+                INTOP_CASE(INTOP_X_MOV_ ## size ## _ ## second) \
+                { \
+                    SingleInstruction<Instruction_MOV_ ## size>::Run(ip, stack, pFrame, LAST_RESULT); \
+                    ip += 3; \
+                    INTOP_CONTINUE_WITH(INTOP_ ## second); \
+                }
+                MOV_AND_CONTINUE(4, CALL)
+                MOV_AND_CONTINUE(8, CALL)
+                MOV_AND_CONTINUE(8, X_MOV_4_CALL)
+                MOV_AND_CONTINUE(8, X_MOV_8_CALL)
+#undef MOV_AND_CONTINUE
+#endif // USE_HANDLER_FUNCTIONS
 #else // USE_INSTRUCTION_CLASSES
 #define INSTRUCTION_OF_KIND(kind, name, check, ...) \
                 INTOP_CASE(INTOP_ ## name) \

@@ -193,6 +193,27 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
         } \
     } while (0)
 
+// The same for a method that has just been called, see InterpMethod::pollOnEntry
+#define INTOP_POLL_CALLEE() \
+    do \
+    { \
+        if (UNLIKELY(g_TrapReturningThreads)) \
+        { \
+            words1 = ReadBytecodeWords(ip); \
+            READ_WORDS2; \
+            JUMP_TO_HANDLER(PollCallee); \
+        } \
+    } while (0)
+
+// Continues with the instruction at ip, whose handler is known
+#define INTOP_CONTINUE_WITH(op) \
+    do \
+    { \
+        words1 = ReadBytecodeWords(ip); \
+        READ_WORDS2; \
+        JUMP_TO_HANDLER(Handler_ ## op); \
+    } while (0)
+
 // Jumps to ip + offset. There is no conditional move in a conditional branch, so ip doesn't depend on the operands of the comparison.
 #define INTOP_JUMP(offset) \
     do \
@@ -255,6 +276,12 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 #define INTOP_LABEL_CALL_COMPILED_METHOD INTOP_LABEL_CALL(CallCompiledMethod)
 
 // These start with the first slots of the instruction like a handler
+#define INTOP_GOTO_CALL_WITHOUT_CODE JUMP_TO_HANDLER(CallWithoutCode)
+#define INTOP_LABEL_CALL_WITHOUT_CODE \
+    } \
+    static NOINLINE HANDLER_FUNCTION CallWithoutCode(HANDLER_PARAMETERS) \
+    { \
+        HANDLER_LOCALS
 #define INTOP_GOTO_CALLVIRT_OR_TAIL JUMP_TO_HANDLER(CallVirt)
 #define INTOP_GOTO_CALLI_OR_TAIL JUMP_TO_HANDLER(CallI)
 #define INTOP_GOTO_CALLDELEGATE_OR_TAIL JUMP_TO_HANDLER(CallDelegate)
@@ -286,7 +313,7 @@ FORCEINLINE uint64_t ReadBytecodeWords(const int32_t* ip)
 #define OPDEF(a,b,c,d,e,f) HANDLER_SECTION HANDLER_ALIGNMENT static Handler Handler_ ## a;
 #include "intops.def"
 #undef OPDEF
-HANDLER_ALIGNMENT static Handler CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallVirt, CallI, CallDelegate, HandleContinuation;
+HANDLER_ALIGNMENT static Handler CallMethod, PrepareAndCallMethod, CallCompiledMethod, CallWithoutCode, CallVirt, CallI, CallDelegate, HandleContinuation;
 
 // A handler that needs another InterpMethodContextFrame returns to InterpExecMethod, which adds one and calls the handler again
 #define INTOP_ENSURE_CHILD_FRAME(handler) \
@@ -311,6 +338,17 @@ static NOINLINE HANDLER_FUNCTION PollThread(HANDLER_PARAMETERS)
     const int32_t* ip = currentIp;
     loopStart = POLLED;
     // Not the opcode at ip, which can be a breakpoint
+    JUMP_TO_HANDLER((Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS)));
+}
+
+static NOINLINE HANDLER_FUNCTION PollCallee(HANDLER_PARAMETERS)
+{
+    const int32_t* ip = currentIp;
+    if (pMethod->pollOnEntry)
+    {
+        pFrame->ip = ip;
+        InterpHandleThreadTrap();
+    }
     JUMP_TO_HANDLER((Handler*)(firstHandler + ((uint32_t)words1 >> INTERP_OPCODE_BITS)));
 }
 
