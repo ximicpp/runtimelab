@@ -496,10 +496,11 @@ InterpVectorCall* Compiler::impGetInterpVectorCall(CORINFO_METHOD_HANDLE method,
             return nullptr;
         }
 
-        if (IsFloating(call.type) && ((call.op == Op::Sum) || (call.op == Op::Dot)) &&
-            (strcmp(className, "Vector64") == 0))
+        if (IsFloating(call.type) &&
+            ((call.op == Op::Sum) || ((call.op == Op::Dot) && (strcmp(className, "Vector64") == 0))))
         {
-            return nullptr; // The sum of negative zeros depends on whether the processor has such vectors
+            // The order of the additions depends on whether the method was compiled for processors with such vectors
+            return nullptr;
         }
 
         // Use the type that has a function

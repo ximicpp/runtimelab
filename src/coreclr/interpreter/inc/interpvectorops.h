@@ -63,7 +63,7 @@ enum class InterpVectorType : uint8_t
     INTERP_VECTOR_OP(ShiftRight, Signed | Unsigned) \
     INTERP_VECTOR_OP(Create, Signed) /* all elements have the same value */ \
     INTERP_VECTOR_OP(Normalize, Floating) \
-    INTERP_VECTOR_OP(Sum, Signed | Unsigned | Floating) \
+    INTERP_VECTOR_OP(Sum, Signed | Unsigned) \
     INTERP_VECTOR_OP(Dot, Signed | Unsigned | Floating) \
     INTERP_VECTOR_OP(Length, Floating) \
     INTERP_VECTOR_OP(DistanceSquared, Floating) \
